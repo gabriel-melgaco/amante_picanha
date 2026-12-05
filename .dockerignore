@@ -1,0 +1,17 @@
+.git
+.gitignore
+.worktrees
+.superpowers
+backups
+docs
+tools
+web/node_modules
+web/dist
+web/.env
+web/.env.*
+!web/.env.example
+.env
+.env.*
+!deploy/.env.example
+Gemini_Generated_Image_*.jpeg
+knife-model.jpg
