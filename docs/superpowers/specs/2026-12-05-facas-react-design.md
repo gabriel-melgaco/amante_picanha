@@ -1,7 +1,7 @@
 # Facas page in React, ready for a Django REST API
 
 Date: 2026-12-05
-Status: approved
+Status: implemented
 Approach: React app with the existing Three.js scene preserved (option 1)
 
 ## Why
@@ -321,3 +321,28 @@ unit tests.
 - Mock delay value and fixture ordering.
 - Test file layout and exact assertions.
 - Vite `server.fs.allow` and proxy configuration details.
+
+## Implementation notes
+
+- Product buttons use one uniform accessible label that includes the detail:
+  `Adicionar ao carrinho — {name}, {detail}`, on every card. The original page
+  omitted the detail for a few products; this is a small accessibility
+  improvement with no visual change.
+- The catalog fetches only the first DRF page. If a saved cart item is not in
+  that page's `results`, the successful response makes its slug unknown and
+  the cart prunes it. This is an accepted scope limit, documented in
+  `web/README.md`; pagination is not implemented.
+- No favicon is shipped. Browsers may request `/favicon.ico` and log a 404;
+  the original page behaves the same way. Cosmetic and accepted.
+- `npm run lint` exits 0 with four warnings caused by the specified design:
+  three `react(set-state-in-effect)` warnings (`useProducts` loading reset,
+  `CartContext` prune effect, `Collection` clamp effect) and one
+  `react(only-export-components)` warning for `useCart` sharing
+  `CartContext.jsx` with the provider. Accepted; tests and build are clean.
+- Non-current cards pass `inert` as a boolean. React 19 rejects the
+  empty-string form of a boolean attribute; the intended behavior is
+  preserved (center card `inert === false`, all others `true`).
+- Final checks on 2026-12-05: `npm test` 5 files / 12 tests passed,
+  `npm run build` exited 0, `npm run preview` served the built page and
+  assets, and the cart, failure, reduced-motion, no-WebGL, mobile and
+  StrictMode checks were reproduced on the final head.
