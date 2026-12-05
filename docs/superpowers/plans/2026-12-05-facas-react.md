@@ -22,7 +22,7 @@
 - `VITE_USE_MOCKS` defaults to true; `VITE_API_URL` defaults to `/api/produtos/`; the dev proxy targets `http://localhost:8000`.
 - `file://` support is dropped. The app runs through Vite or a static server.
 - Preserve every existing CSS selector, ID and class that the current page uses.
-- There is no git repository. Each task ends with its verification commands instead of a commit; if a repository is created later, commit after every task.
+- The Git repository exists on branch `facas-react` in this worktree, based on `develop`. Commit after every task; do not push or merge.
 
 ## Review Focus
 

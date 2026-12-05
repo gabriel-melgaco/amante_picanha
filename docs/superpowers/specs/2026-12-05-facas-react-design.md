@@ -25,7 +25,7 @@ result, copy, scroll story and 3D scene must stay as they are.
 | `assets/knife-no7.glb`, `assets/knife-no7.glb.js` | GLB model and base64 wrapper; scripts are loaded but **not used** by the current page, which still renders the procedural knife |
 | `docs/superpowers/specs/2026-11-21-knife-glb-design.md` | approved-pending design to replace the procedural knife; not implemented |
 
-There is no npm project, no package manifest and no git repository.
+There is no npm project and no package manifest. The Git repository was initialized on `develop`; this work runs in the `facas-react` worktree.
 
 ## Goals
 
