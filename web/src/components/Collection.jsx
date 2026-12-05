@@ -1,0 +1,152 @@
+import { useEffect, useRef, useState } from 'react'
+import { carouselPosition, wrapIndex } from '../lib/carousel.js'
+import ProductCard from './ProductCard.jsx'
+
+const DRAG_START_PX = 7
+const DRAG_STEP_PX = 40
+const MAX_DRAG_PX = 150
+const DRAG_SCALE = 0.65
+
+/**
+ * @param {{ slug: string, title: string, products: import('../data/mock-products.js').Product[] }} props
+ */
+export default function Collection({ slug, title, products }) {
+  const total = products.length
+  const carousel = total >= 2
+  const [current, setCurrent] = useState(0)
+  const trackRef = useRef(null)
+  /** @type {import('react').MutableRefObject<{ id: number, x: number, y: number, moved: boolean }|null>} */
+  const dragRef = useRef(null)
+  const suppressClickRef = useRef(false)
+  const focusNextRef = useRef(false)
+
+  useEffect(() => {
+    setCurrent(value => Math.min(value, Math.max(total - 1, 0)))
+  }, [total])
+
+  useEffect(() => {
+    if (!carousel) return
+
+    function move(event) {
+      const drag = dragRef.current
+      const track = trackRef.current
+      if (!drag || !track || event.pointerId !== drag.id) return
+      const dx = event.clientX - drag.x
+      if (!drag.moved) {
+        if (Math.abs(dx) < DRAG_START_PX || Math.abs(dx) < Math.abs(event.clientY - drag.y)) return
+        drag.moved = true
+        track.classList.add('dragging')
+      }
+      const offset = Math.max(-MAX_DRAG_PX, Math.min(MAX_DRAG_PX, dx * DRAG_SCALE))
+      track.style.setProperty('--drag-x', `${offset}px`)
+    }
+
+    function finishDrag(event) {
+      const drag = dragRef.current
+      if (!drag || event.pointerId !== drag.id) return
+      const dx = event.clientX - drag.x
+      suppressClickRef.current = drag.moved
+      if (event.type === 'pointerup' && drag.moved && Math.abs(dx) > DRAG_STEP_PX) {
+        setCurrent(value => wrapIndex(value + (dx < 0 ? 1 : -1), total))
+      }
+      dragRef.current = null
+      trackRef.current?.classList.remove('dragging')
+      trackRef.current?.style.removeProperty('--drag-x')
+    }
+
+    function cancelDrag() {
+      const drag = dragRef.current
+      if (!drag) return
+      suppressClickRef.current = drag.moved
+      dragRef.current = null
+      trackRef.current?.classList.remove('dragging')
+      trackRef.current?.style.removeProperty('--drag-x')
+    }
+
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', finishDrag)
+    window.addEventListener('pointercancel', finishDrag)
+    window.addEventListener('blur', cancelDrag)
+    return () => {
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', finishDrag)
+      window.removeEventListener('pointercancel', finishDrag)
+      window.removeEventListener('blur', cancelDrag)
+    }
+  }, [carousel, total])
+
+  useEffect(() => {
+    if (!focusNextRef.current) return
+    focusNextRef.current = false
+    trackRef.current?.children[current]?.querySelector('[data-product]')?.focus({ preventScroll: true })
+  }, [current])
+
+  function select(step) {
+    setCurrent(value => wrapIndex(value + step, total))
+  }
+
+  function handleKeyDown(event) {
+    if (!carousel || (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')) return
+    event.preventDefault()
+    focusNextRef.current = Boolean(trackRef.current?.contains(document.activeElement))
+    select(event.key === 'ArrowRight' ? 1 : -1)
+  }
+
+  function handlePointerDown(event) {
+    if (!event.isPrimary || event.button !== 0) return
+    suppressClickRef.current = false
+    if (event.pointerType === 'mouse' && !event.target.closest('button')) event.preventDefault()
+    dragRef.current = { id: event.pointerId, x: event.clientX, y: event.clientY, moved: false }
+  }
+
+  function handleClickCapture(event) {
+    if (!suppressClickRef.current || !event.detail) return
+    event.preventDefault()
+    event.stopPropagation()
+  }
+
+  return (
+    <section
+      id={slug}
+      className={carousel ? 'collection carousel' : 'collection'}
+      aria-label={title}
+      aria-roledescription={carousel ? 'carrossel' : undefined}
+      onKeyDown={handleKeyDown}
+    >
+      <header><h2>{title}</h2><p>Catálogo demonstrativo · Preços ilustrativos</p></header>
+      {carousel ? (
+        <>
+          <div className="carousel-stage">
+            <div
+              className="grid"
+              ref={trackRef}
+              onPointerDown={handlePointerDown}
+              onDragStart={event => event.preventDefault()}
+              onClickCapture={handleClickCapture}
+            >
+              {products.map((product, index) => (
+                <ProductCard
+                  key={product.slug}
+                  product={product}
+                  position={carouselPosition(index, current, total)}
+                  inert={index !== current}
+                />
+              ))}
+            </div>
+            <button type="button" className="carousel-edge" aria-label="Produto anterior" onClick={() => select(-1)}>‹</button>
+            <button type="button" className="carousel-edge" aria-label="Próximo produto" onClick={() => select(1)}>›</button>
+          </div>
+          <div className="carousel-controls">
+            <button type="button" aria-label="Produto anterior" onClick={() => select(-1)}>‹</button>
+            <span role="status">{current + 1} de {total}</span>
+            <button type="button" aria-label="Próximo produto" onClick={() => select(1)}>›</button>
+          </div>
+        </>
+      ) : (
+        <div className="grid">
+          {products.map(product => <ProductCard key={product.slug} product={product} />)}
+        </div>
+      )}
+    </section>
+  )
+}

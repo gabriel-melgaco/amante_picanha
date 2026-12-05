@@ -22,7 +22,7 @@ export default function App() {
       <Chapters />
       <CartDialog status={status} onRetry={retry} />
       <main id="story" />
-      <Catalog />
+      <Catalog products={products} status={status} retry={retry} />
     </CartProvider>
   )
 }

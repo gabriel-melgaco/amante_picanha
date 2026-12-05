@@ -55,6 +55,8 @@ nav .links a{padding:.6rem 0;color:var(--accent);transition:color .4s}nav .links
 .collection header{display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:.5rem 2rem;border-bottom:1px solid var(--line);padding-bottom:1rem;margin-bottom:1.5rem}
 #catalog h2{font-size:clamp(2.25rem,4vw,3.75rem)}
 .collection header p{font-size:.8rem;color:var(--mut)}
+#catalog .catalog-status{margin:0 0 2rem;color:var(--mut);line-height:1.6}
+#catalog .catalog-status button{min-height:44px;padding:0 .85rem;border:1px solid var(--line);border-radius:.45rem;background:var(--surface);color:var(--fg);font:inherit;cursor:pointer}
 .grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:clamp(.9rem,2vw,1.7rem)}
 #facas .grid{grid-template-columns:repeat(4,minmax(0,1fr))}
 .card{overflow:hidden;display:flex;flex-direction:column;border:1px solid var(--line);border-radius:.6rem;background:var(--surface)}
