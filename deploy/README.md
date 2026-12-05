@@ -1,0 +1,202 @@
+# Deploy com Docker e Cloudflare Tunnel
+
+Este diretório descreve como rodar a página React em Docker no `melgaserver` e
+publicá-la por um Cloudflare Tunnel. O padrão usa dados mockados e não abre
+porta pública no host.
+
+## O que roda
+
+- `web`: imagem estática (build Vite + Nginx), escutando na porta 80 do
+  container e publicada em `127.0.0.1:8080` no host.
+- `cloudflared`: opcional, no profile `tunnel`, conecta o hostname público do
+  Cloudflare ao serviço `web:80` dentro da rede do Compose.
+- O catálogo é demonstrativo (`VITE_USE_MOCKS=true`). Não há autenticação,
+  checkout ou API DRF nesta versão.
+
+## Pré-requisitos
+
+No `melgaserver`: Docker 24+ e Docker Compose v2. O servidor atual tem Docker
+28 e Compose 2.34. Para um tunnel nomeado, é preciso uma conta Cloudflare com
+um domínio e um tunnel criado no Zero Trust.
+
+```bash
+ssh melgaserver
+docker --version
+docker compose version
+```
+
+## Caminho no servidor
+
+O caminho pedido é `/home/amante_picanha`. Ele ainda não existe e o `sudo` pede
+senha:
+
+```bash
+sudo mkdir -p /home/amante_picanha
+sudo chown "$USER:$USER" /home/amante_picanha
+cd /home/amante_picanha
+```
+
+Se não quiser usar `sudo`, use `~/amante_picanha` no lugar do caminho acima.
+
+## Obter o código
+
+A branch `develop` está local no seu computador; ela ainda não foi enviada ao
+GitHub. Escolha uma das opções:
+
+**Via Git** — envie a branch primeiro e clone no servidor:
+
+```bash
+# no seu computador, na raiz do repositório
+git push origin develop
+
+# no servidor
+git clone --branch develop https://github.com/gabriel-melgaco/amante_picanha.git /home/amante_picanha
+```
+
+**Via rsync** — copie a árvore de trabalho atual:
+
+```bash
+# no seu computador, na raiz do repositório
+rsync -az \
+  --exclude .git \
+  --exclude .worktrees \
+  --exclude node_modules \
+  --exclude web/dist \
+  --exclude .env \
+  ./ melgaserver:/home/amante_picanha/
+```
+
+O `rsync` não usa `--delete`; arquivos antigos podem ficar no servidor. O
+diretório remoto precisa existir e ser gravável pelo usuário.
+
+## Configurar o ambiente
+
+Na raiz do projeto no servidor:
+
+```bash
+cp deploy/.env.example .env
+chmod 600 .env
+${EDITOR:-nano} .env
+```
+
+Valores:
+
+- `VITE_USE_MOCKS=true`: mantém o catálogo demonstrativo.
+- `VITE_API_URL=/api/produtos/`: só é usado quando os mocks são desligados.
+- `WEB_BIND=127.0.0.1:8080`: porta do host; mantenha em localhost.
+- `TUNNEL_TOKEN=`: preencha apenas para o tunnel nomeado.
+
+As variáveis `VITE_*` são gravadas no build. Depois de alterá-las, rode
+`docker compose up -d --build web`.
+
+## Subir a aplicação
+
+```bash
+docker compose up -d --build web
+docker compose ps
+curl -I http://127.0.0.1:8080
+```
+
+O `web` fica `healthy` no primeiro intervalo do healthcheck (30 s). O
+`cloudflared` não sobe sem o profile `tunnel`.
+
+Para ver logs:
+
+```bash
+docker compose logs -f web
+```
+
+## Tunnel nomeado (URL estável)
+
+1. No Cloudflare Zero Trust, abra **Networks → Tunnels → Create a tunnel**.
+2. Escolha **Cloudflared**, dê um nome (por exemplo, `amante-picanha`) e copie
+   o token.
+3. Adicione um **Public Hostname** com o subdomínio desejado; em **Service**,
+   use `HTTP` e `web:80` (não `localhost`, porque o `cloudflared` roda na rede
+   do Compose).
+4. Coloque o token no `.env`:
+
+   ```bash
+   TUNNEL_TOKEN=cole-o-token-aqui
+   ```
+
+5. Suba o profile:
+
+   ```bash
+   docker compose --profile tunnel up -d --build
+   docker compose logs -f cloudflared
+   ```
+
+6. A Cloudflare cria o DNS do hostname. O site fica disponível em
+   `https://seu-subdominio.seudominio.com`.
+
+Se `cloudflared` reiniciar em loop, confira o token e o hostname público. O
+serviço local do tunnel é `web:80`; a porta `127.0.0.1:8080` do host não é
+usada por esse container.
+
+## Quick tunnel (demo temporária)
+
+Sem conta, domínio ou token. Mantenha o `web` rodando e inicie o `cloudflared`
+no host:
+
+```bash
+docker compose up -d --build web
+docker run --rm --network host cloudflare/cloudflared:latest \
+  tunnel --url http://127.0.0.1:8080
+```
+
+A URL `https://algo-aleatorio.trycloudflare.com` aparece no log. Ela muda a
+cada execução, não tem SLA e serve só para demonstração. O processo precisa
+ficar rodando; use `tmux`/`screen` ou um serviço se quiser mantê-lo.
+
+## Atualizar o deploy
+
+Com Git:
+
+```bash
+git pull --ff-only
+docker compose up -d --build
+```
+
+Com rsync, repita a cópia e depois:
+
+```bash
+docker compose up -d --build
+```
+
+O `web` é recriado; o volume não guarda dados, então não há migração.
+
+## Saúde e diagnóstico
+
+```bash
+docker compose ps
+docker compose logs -f web
+docker compose logs -f cloudflared
+docker inspect --format '{{.State.Health.Status}}' "$(docker compose ps -q web)"
+```
+
+Problemas comuns:
+
+- **Build não acha `assets/`**: rode o build na raiz do repositório, não em
+  `web/`; o Dockerfile usa a raiz como contexto.
+- **Porta em uso**: troque `WEB_BIND` no `.env`.
+- **Tunnel 502**: o hostname público precisa apontar para `http://web:80` e o
+  `web` precisa estar `healthy`.
+- **Catálogo com erro**: se `VITE_USE_MOCKS=false`, não há API neste deploy;
+  volte para `true` ou configure uma URL acessível.
+- **Token inválido**: gere um novo token no tunnel e recrie o container.
+
+## Segurança e limites
+
+- O `.env` contém o token do tunnel; nunca o commite. O arquivo é ignorado pelo
+  Git e deve ficar com permissão `600`.
+- O padrão `127.0.0.1:8080` não expõe a aplicação na rede. Só o tunnel publica.
+- A Cloudflare termina o TLS; não há certificado no host.
+- A página é pública, sem login e com preços ilustrativos. Não coloque dados
+  pessoais ou segredos no frontend.
+- O build atual não tem proxy `/api` no Nginx. Quando o DRF existir, use uma
+  `VITE_API_URL` absoluta com CORS ou adicione um proxy em uma mudança
+  separada.
+- As imagens `node:24-alpine`, `nginx:stable-alpine` e
+  `cloudflare/cloudflared:latest` podem ser fixadas em versões específicas se
+  você quiser builds mais reprodutíveis.
