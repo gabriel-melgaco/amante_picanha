@@ -40,34 +40,44 @@ Se não quiser usar `sudo`, use `~/amante_picanha` no lugar do caminho acima.
 
 ## Obter o código
 
-A branch `develop` está local no seu computador; ela ainda não foi enviada ao
-GitHub. Escolha uma das opções:
+Os arquivos Docker vivem na branch `docker-cloudflare` até este trabalho ser
+mergeado. Use a branch que contém `Dockerfile` e `compose.yaml`: depois do
+merge, `develop`; antes dele, `docker-cloudflare`.
 
-**Via Git** — envie a branch primeiro e clone no servidor:
+**Via Git** — envie a branch que contém os arquivos e clone no servidor:
 
 ```bash
 # no seu computador, na raiz do repositório
+# depois do merge:
 git push origin develop
+# ou, antes do merge:
+git push origin docker-cloudflare
 
-# no servidor
+# no servidor (use a mesma branch enviada)
 git clone --branch develop https://github.com/gabriel-melgaco/amante_picanha.git /home/amante_picanha
+# ou: git clone --branch docker-cloudflare ...
 ```
 
-**Via rsync** — copie a árvore de trabalho atual:
+**Via rsync** — rode a partir do diretório que contém `Dockerfile` e
+`compose.yaml` (a raiz da `develop` depois do merge, ou o worktree
+`docker-cloudflare` antes dele):
 
 ```bash
-# no seu computador, na raiz do repositório
 rsync -az \
   --exclude .git \
   --exclude .worktrees \
+  --exclude .superpowers \
   --exclude node_modules \
   --exclude web/dist \
   --exclude .env \
+  --exclude 'web/.env*' \
   ./ melgaserver:/home/amante_picanha/
 ```
 
-O `rsync` não usa `--delete`; arquivos antigos podem ficar no servidor. O
-diretório remoto precisa existir e ser gravável pelo usuário.
+Rodar o `rsync` na raiz da `develop` antes do merge não leva os arquivos
+Docker, porque eles estão no worktree e `.worktrees` é excluído. O `rsync` não
+usa `--delete`; arquivos antigos podem ficar no servidor. O diretório remoto
+precisa existir e ser gravável pelo usuário.
 
 ## Configurar o ambiente
 
@@ -92,13 +102,13 @@ As variáveis `VITE_*` são gravadas no build. Depois de alterá-las, rode
 ## Subir a aplicação
 
 ```bash
-docker compose up -d --build web
+docker compose up -d --build --wait web
 docker compose ps
 curl -I http://127.0.0.1:8080
 ```
 
-O `web` fica `healthy` no primeiro intervalo do healthcheck (30 s). O
-`cloudflared` não sobe sem o profile `tunnel`.
+O `--wait` só retorna quando o healthcheck do `web` fica `healthy` (o intervalo
+é de 30 s). O `cloudflared` não sobe sem o profile `tunnel`.
 
 Para ver logs:
 
@@ -155,13 +165,13 @@ Com Git:
 
 ```bash
 git pull --ff-only
-docker compose up -d --build
+docker compose up -d --build --wait
 ```
 
 Com rsync, repita a cópia e depois:
 
 ```bash
-docker compose up -d --build
+docker compose up -d --build --wait
 ```
 
 O `web` é recriado; o volume não guarda dados, então não há migração.

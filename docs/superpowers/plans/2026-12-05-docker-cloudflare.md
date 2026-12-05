@@ -240,22 +240,23 @@ services:
 
 ```bash
 docker compose --env-file deploy/.env.example config >/tmp/opencode/compose-config.yml
-grep -F '127.0.0.1:8080' /tmp/opencode/compose-config.yml
-grep -F 'profiles:' /tmp/opencode/compose-config.yml
+grep -F 'host_ip: 127.0.0.1' /tmp/opencode/compose-config.yml
+grep -F 'published: "8080"' /tmp/opencode/compose-config.yml
+docker compose --profile tunnel --env-file deploy/.env.example config | grep -F 'cloudflared:'
 ```
 
-Expected: config exits 0, the published host is `127.0.0.1:8080`, and only the `cloudflared` service has the `tunnel` profile.
+Expected: config exits 0, the published host is `host_ip: 127.0.0.1` with `published: "8080"`, and the `cloudflared` service appears only when `--profile tunnel` is selected.
 
 - [ ] **Step 4: Run the Compose stack on a test port**
 
 ```bash
-WEB_BIND=127.0.0.1:18081 docker compose --env-file deploy/.env.example up -d --build web
-sleep 2
+WEB_BIND=127.0.0.1:18081 docker compose --env-file deploy/.env.example up -d --build --wait web
 curl -fsSI http://127.0.0.1:18081/ | head -1
+docker inspect --format '{{.State.Health.Status}}' "$(docker compose --env-file deploy/.env.example ps -q web)"
 docker compose --env-file deploy/.env.example ps
 ```
 
-Expected: 200 from the page; `web` is running (healthy after the first interval). The `cloudflared` service is absent because no profile was selected.
+Expected: 200 from the page, health status `healthy` (the `--wait` waits through the 30 s interval), and no `cloudflared` service because no profile was selected.
 
 - [ ] **Step 5: Confirm no token is committed or baked in**
 
@@ -294,14 +295,14 @@ Cover, with exact commands:
 1. **What runs:** Nginx static image, default `127.0.0.1:8080`, mock data, no auth/checkout.
 2. **Prerequisites:** Docker + Compose on `melgaserver`; SSH access; Cloudflare account/domain only for a named tunnel.
 3. **Server path:** `sudo mkdir -p /home/amante_picanha && sudo chown "$USER:$USER" /home/amante_picanha`; alternative `~/amante_picanha`.
-4. **Get the code:** `git push origin develop` then clone with `--branch develop`, or from the local repo:
+4. **Get the code:** the Docker files are on `docker-cloudflare` until merged. Use that branch, or merge into `develop` first. Then `git push origin <branch>` and clone with `--branch <branch>`, or run this from the directory that contains `Dockerfile`/`compose.yaml`:
    ```bash
-   rsync -az --exclude .git --exclude .worktrees --exclude node_modules --exclude web/dist --exclude .env \
+   rsync -az --exclude .git --exclude .worktrees --exclude .superpowers --exclude node_modules --exclude web/dist --exclude .env --exclude 'web/.env*' \
      ./ melgaserver:/home/amante_picanha/
    ```
-   Note that `develop` is currently local-only until pushed.
+   Note that the files are not on `develop` until the feature branch is merged.
 5. **Environment:** `cp deploy/.env.example .env`, `chmod 600 .env`, edit the values. Keep `VITE_USE_MOCKS=true` until the API exists.
-6. **Build and run:** `docker compose up -d --build web`, `docker compose ps`, `curl -I http://127.0.0.1:8080`.
+6. **Build and run:** `docker compose up -d --build --wait web`, `docker compose ps`, `curl -I http://127.0.0.1:8080`. Expected: `web` healthy after the 30 s healthcheck interval.
 7. **Named tunnel:** create the tunnel in Cloudflare Zero Trust, add a public hostname whose service is `http://web:80`, copy the token into `TUNNEL_TOKEN`, run `docker compose --profile tunnel up -d --build`, and check `docker compose logs -f cloudflared`. Cloudflare creates the DNS record.
 8. **Quick tunnel:** keep `web` up and run
    ```bash
@@ -330,19 +331,19 @@ Expected: 15/15 tests, successful build, valid Compose config and Docker image.
 - [ ] **Step 4: Verify the documented default path once more**
 
 ```bash
-WEB_BIND=127.0.0.1:18082 docker compose --env-file deploy/.env.example up -d --build web
-sleep 2
+WEB_BIND=127.0.0.1:18082 docker compose --env-file deploy/.env.example up -d --build --wait web
 curl -fsSI http://127.0.0.1:18082/ | head -1
+docker inspect --format '{{.State.Health.Status}}' "$(docker compose --env-file deploy/.env.example ps -q web)"
 docker compose --env-file deploy/.env.example down
 ```
 
-Expected: 200; no `cloudflared` started; no `.env` created by the test.
+Expected: 200, `healthy`; no `cloudflared` started; no `.env` created by the test.
 
 - [ ] **Step 5: Check the final tree and commit**
 
 ```bash
 git status --short
-git grep -n 'TUNNEL_TOKEN=' -- ':!deploy/.env.example' ':!docs' ':!web/node_modules' || true
+git grep -n 'TUNNEL_TOKEN=.' -- ':!deploy/.env.example' ':!deploy/README.md' ':!docs' ':!web/node_modules' || true
 git add README.md deploy/README.md
 git commit -m "docs: add Docker and Cloudflare Tunnel runbook"
 ```
