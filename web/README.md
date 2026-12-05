@@ -3,7 +3,8 @@
 Vite + React port of `FERRO — Chef’s Knife No. 7.html`. The original HTML file
 stays at the repository root, untouched, as the reference page.
 
-Node.js 22.12 or newer is required (Vitest 5).
+Node.js `^22.12.0 || ^24.0.0 || >=26.0.0` is required (Vitest 5; the odd
+23 and 25 releases are excluded). Node 24 LTS is recommended.
 
 ## Commands
 
@@ -31,14 +32,16 @@ VITE_API_URL=/api/produtos/
 - `VITE_USE_MOCKS` defaults to true. Only the exact string `false` switches to
   the API; any other value keeps the mocks.
 - `VITE_API_URL` defaults to `/api/produtos/`.
-- `npm run dev` proxies `/api` to `http://localhost:8000`, so a local DRF
-  server needs no CORS change. The proxy is dev-only; production must serve
-  the API from the same origin (see Deployment).
+- `npm run dev` and `npm run preview` proxy `/api` to
+  `http://localhost:8000` (the preview server inherits `server.proxy`), so a
+  local DRF server needs no CORS change. A plain static production server has
+  no proxy: production must serve the API from the same origin (see
+  Deployment).
 - Restart the dev server after changing an environment variable.
 
 ## API response
 
-`GET {VITE_API_URL}` must return a DRF paginated list:
+`GET {VITE_API_URL}` must return a DRF paginated object or a plain array:
 
 ```json
 {
@@ -60,11 +63,13 @@ VITE_API_URL=/api/produtos/
 ```
 
 - `price` is a decimal string, as DRF returns for `DecimalField`. The UI
-  converts it to cents only for cart totals.
+  converts it to integer cents for both formatting (`formatBRL` calls
+  `priceCents`; cards and per-unit cart rows use it) and cart totals.
 - `image` must be a ready-to-use URL. The page does not build image paths.
 - `category` is a slug: `facas`, `tabuas` or `diversos`. Unknown slugs are
   grouped at the end using the slug as the section title.
-- A plain array is also accepted instead of the paginated object.
+- A plain array of product objects is also accepted instead of the paginated
+  object.
 - Only the first page is requested. The app does not follow `next` (see
   Pagination limitation).
 
@@ -99,6 +104,15 @@ one page (for example with a larger page size on the endpoint) until
 pagination is implemented.
 
 ## Deployment
+
+Produce a build for the API with `VITE_USE_MOCKS=false`:
+
+```bash
+VITE_USE_MOCKS=false npm run build
+```
+
+Vite bakes environment variables at build time and mocks are the default, so
+changing `.env` after the build has no effect.
 
 The build assumes the app is served from the root of its origin (`base: '/'`)
 and that the API is on the same origin. Under that assumption, `/api/produtos/`

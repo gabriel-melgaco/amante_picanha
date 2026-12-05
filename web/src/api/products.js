@@ -17,5 +17,7 @@ export async function listProducts() {
   if (!response.ok) throw new Error('Falha ao carregar produtos')
 
   const data = await response.json()
-  return Array.isArray(data) ? data : data.results
+  const products = Array.isArray(data) ? data : data?.results
+  if (!Array.isArray(products)) throw new Error('Falha ao carregar produtos')
+  return products
 }
