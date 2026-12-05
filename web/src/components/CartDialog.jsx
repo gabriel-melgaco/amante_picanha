@@ -1,0 +1,71 @@
+import { useEffect, useRef } from 'react'
+import { formatBRL, formatCents } from '../lib/cart.js'
+import { useCart } from '../lib/CartContext.jsx'
+
+/**
+ * @param {{ status: 'loading'|'success'|'error', onRetry: () => void }} props
+ */
+export default function CartDialog({ status, onRetry }) {
+  const { productBySlug, quantities, subtotalCents, change, remove } = useCart()
+  const pendingFocus = useRef(null)
+
+  const entries = Object.entries(quantities).filter(([slug]) => productBySlug.has(slug))
+
+  useEffect(() => {
+    const pending = pendingFocus.current
+    if (!pending) return
+    pendingFocus.current = null
+    const dialog = document.getElementById('cart')
+    const rows = dialog?.querySelectorAll('#cart-items li')
+    if (!dialog || !rows) return
+    const row = rows[pending.index] ?? rows[rows.length - 1]
+    const target = row?.querySelector(`[data-change="${pending.change}"]`) ?? dialog.querySelector('form button')
+    target?.focus()
+  })
+
+  function handleRowClick(event) {
+    const button = event.currentTarget
+    const row = button.closest('li')
+    const index = Array.from(row.parentElement.children).indexOf(row)
+    const slug = row.dataset.product
+    const action = button.dataset.change
+    pendingFocus.current = { index, change: action }
+    if (action === 'remove') remove(slug)
+    else change(slug, Number(action))
+  }
+
+  return (
+    <dialog id="cart" aria-labelledby="cart-title">
+      <header><h2 id="cart-title">Seu carrinho</h2><form method="dialog"><button autoFocus>Fechar</button></form></header>
+      {status === 'loading' && (
+        <p className="cart-status">Carregando detalhes do carrinho…</p>
+      )}
+      {status === 'error' && (
+        <p className="cart-status">Não foi possível carregar os detalhes do carrinho.{' '}<button type="button" onClick={onRetry}>Tentar de novo</button></p>
+      )}
+      {status === 'success' && (
+        <>
+          <p id="cart-empty" hidden={entries.length > 0}>Seu carrinho está vazio.</p>
+          <ul id="cart-items">
+            {entries.map(([slug, count]) => {
+              const product = productBySlug.get(slug)
+              return (
+                <li key={slug} data-product={slug}>
+                  <strong className="cart-name">{product.name}</strong>
+                  <small className="cart-detail">{product.detail} · {formatBRL(product.price)} por unidade</small>
+                  <div className="cart-controls">
+                    <button type="button" data-change="-1" aria-label={`Diminuir quantidade — ${product.name}, ${product.detail}`} onClick={handleRowClick}>−</button>
+                    <span>{count}</span>
+                    <button type="button" data-change="1" aria-label={`Aumentar quantidade — ${product.name}, ${product.detail}`} onClick={handleRowClick}>+</button>
+                    <button type="button" data-change="remove" aria-label={`Remover — ${product.name}, ${product.detail}`} onClick={handleRowClick}>Remover</button>
+                  </div>
+                </li>
+              )
+            })}
+          </ul>
+          <p className="cart-total">Subtotal ilustrativo <strong id="cart-total">{formatCents(subtotalCents)}</strong></p>
+        </>
+      )}
+    </dialog>
+  )
+}

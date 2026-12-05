@@ -130,3 +130,4 @@ nav .logo img{width:96px}
 #cart-items small{display:block;margin:.25rem 0 .5rem;color:var(--mut)}
 .cart-controls{justify-content:flex-start;flex-wrap:wrap}
 #cart button:hover,#cart button:focus-visible{border-color:var(--accent)}
+#cart .cart-status{margin-top:1rem;border-top:1px solid var(--line);padding-top:1rem;color:var(--mut)}
