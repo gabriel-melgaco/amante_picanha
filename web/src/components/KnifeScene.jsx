@@ -4,9 +4,11 @@ import finish from '../../../assets/finish.webp'
 import { initKnifeScene } from '../scene/knife-scene.js'
 import { KNIFE_TEAMS } from '../data/knife-teams.js'
 
-export default function KnifeScene() {
+export default function KnifeScene({ onReady }) {
   const ref = useRef(null)
   const scene = useRef(null)
+  const onReadyRef = useRef(onReady)
+  onReadyRef.current = onReady
   const [selection, setSelection] = useState(KNIFE_TEAMS[0])
   const [active, setActive] = useState(null)
   const [status, setStatus] = useState('Carregando Cruzeiro…')
@@ -22,11 +24,13 @@ export default function KnifeScene() {
     scene.current.selectModel(selection).then(applied => {
       if (cancelled || !applied) return
       setReady(true)
+      onReadyRef.current?.()
       setActive(selection)
       setStatus(selection ? `Faca do ${selection.name}` : 'Modelo original')
     }).catch(() => {
       if (!cancelled) {
         setReady(true)
+        onReadyRef.current?.()
         setStatus('Não foi possível carregar a faca. Tente novamente.')
       }
     })
