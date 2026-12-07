@@ -21,7 +21,7 @@ services:
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-amante_picanha}
       POSTGRES_USER: ${POSTGRES_USER:-amante}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-amante}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?defina no .env — cp deploy/.env.example}
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -38,7 +38,7 @@ services:
     command: server /data --console-address ":9001"
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-amante}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-amante-minio}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?defina no .env — cp deploy/.env.example}
     volumes:
       - minio_data:/data
     ports:
@@ -58,7 +58,7 @@ services:
     restart: "no"
     entrypoint: >
       /bin/sh -c "
-      mc alias set local http://minio:9000 ${MINIO_ROOT_USER:-amante} ${MINIO_ROOT_PASSWORD:-amante-minio} &&
+      mc alias set local http://minio:9000 ${MINIO_ROOT_USER:-amante} ${MINIO_ROOT_PASSWORD:?defina no .env — cp deploy/.env.example} &&
       mc mb --ignore-existing local/${S3_BUCKET:-amante-picanha}
       "
 
