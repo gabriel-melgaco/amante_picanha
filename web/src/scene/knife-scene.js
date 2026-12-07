@@ -7,7 +7,7 @@ export function initKnifeScene({ canvas, logoSrc, finishSrc }) {
     renderer = new window.THREE.WebGLRenderer({ canvas, alpha: true, antialias: true, powerPreference: 'high-performance' })
   } catch {
     document.body.classList.add('nogl')
-    return () => document.body.classList.remove('nogl')
+    return { dispose: () => document.body.classList.remove('nogl'), selectModel: async () => false }
   }
   const T = window.THREE
   const motionPreference = matchMedia('(prefers-reduced-motion: reduce)')
@@ -83,24 +83,25 @@ export function initKnifeScene({ canvas, logoSrc, finishSrc }) {
   const tang = new T.MeshStandardMaterial({ color: 0x98918a, metalness: .76, roughness: .36 })
 
   // Pixel coordinates locate the upper and lower outlines independently.
-  function surfaceMesh(sections, handle) {
+  function surfaceMesh(sections, handle, profile, group = fallback, faceMaterial = handle ? grip : steel) {
     const positions = [], uv = [], indices = [], metalIndices = []
     const segments = 48, geometry = new T.BufferGeometry()
+    const [left, uvTop, uvWidth, uvHeight] = profile?.uvBox ?? [120, 298, 1808, 332]
     for (const [topX, top, bottomX, bottom, width] of sections) {
       for (let j = 0; j <= segments; j++) {
         const angle = j / segments * Math.PI * 2, depth = Math.sin(angle)
         const v = (1 - Math.cos(angle)) / 2
         const x = topX + (bottomX - topX) * v, y = top + (bottom - top) * v
         const z = handle ? depth * width : Math.sign(depth) * width * Math.min(1, Math.abs(depth) * 3) * (1 - .78 * v)
-        positions.push((1024 - x) * .003, (465 - y) * .003, z * .003)
-        uv.push((x - 120) / 1808, 1 - (y - 298) / 332)
+        positions.push((profile ? x - 1024 : 1024 - x) * .003, ((profile?.originY ?? 465) - y) * .003, z * .003)
+        uv.push((x - left) / uvWidth, 1 - (y - uvTop) / uvHeight)
       }
     }
     for (let i = 0; i < sections.length - 1; i++) {
       for (let j = 0; j < segments; j++) {
         const a = i * (segments + 1) + j, b = a + segments + 1
         const spine = handle && (j === 0 || j === segments - 1 || Math.abs(j + .5 - segments / 2) < 1);
-        (spine ? metalIndices : indices).push(a, b, a + 1, b, b + 1, a + 1)
+        (spine ? metalIndices : indices).push(...(profile ? [a, a + 1, b, b, a + 1, b + 1] : [a, b, a + 1, b, b + 1, a + 1]))
       }
     }
     geometry.setAttribute('position', new T.Float32BufferAttribute(positions, 3))
@@ -109,7 +110,7 @@ export function initKnifeScene({ canvas, logoSrc, finishSrc }) {
     geometry.addGroup(0, indices.length, 0)
     if (metalIndices.length) geometry.addGroup(indices.length, metalIndices.length, 1)
     geometry.computeVertexNormals()
-    knife.add(new T.Mesh(geometry, [handle ? grip : steel, tang]))
+    group.add(new T.Mesh(geometry, [faceMaterial, tang]))
   }
   const blade = [[125, 444, 125, 444, 0], [200, 432, 200, 509, 4], [300, 415, 300, 558, 10], [420, 395, 420, 594, 13], [535, 376, 535, 609, 15], [680, 352, 680, 601, 16], [795, 333, 795, 594, 17], [817, 348, 817, 593, 17], [850, 358, 850, 590, 17], [880, 358, 880, 588, 17]]
   for (let x = 890; x < 1087; x += 3) {
@@ -119,6 +120,58 @@ export function initKnifeScene({ canvas, logoSrc, finishSrc }) {
   blade.push([1090, 344, 1099, 624, 17], [1102, 378, 1125, 607, 16], [1120, 424, 1121, 576, 16], [1140, 459, 1131, 532, 16], [1164, 496, 1164, 496, 0])
   surfaceMesh(blade, false)
   surfaceMesh([[1090, 344, 1164, 496, 0], [1096, 343, 1171, 492, 46], [1140, 337, 1208, 483, 62], [1200, 328, 1260, 486, 71], [1280, 319, 1310, 494, 65], [1370, 308, 1390, 503, 82], [1450, 303, 1454, 506, 90], [1480, 303, 1497, 505, 88], [1578, 311, 1590, 490, 78], [1660, 323, 1660, 484, 73], [1740, 334, 1740, 496, 71], [1800, 334, 1809, 551, 80], [1850, 328, 1850, 515, 84], [1890, 318, 1890, 462, 76], [1910, 314, 1910, 418, 57], [1918, 337, 1918, 389, 36], [1922, 364, 1922, 364, 0]], true)
+
+  let teamGroup, teamTexture, currentTeam = null, selectionId = 0, disposed = false
+  function clearTeam() {
+    if (!teamGroup) return
+    knife.remove(teamGroup)
+    const materials = new Set()
+    teamGroup.traverse(object => {
+      object.geometry?.dispose()
+      for (const material of object.material ?? []) if (material !== tang) materials.add(material)
+    })
+    for (const material of materials) material.dispose()
+    teamTexture.dispose()
+    teamGroup = null
+  }
+  async function selectModel(team) {
+    const request = ++selectionId
+    if (disposed) return false
+    if (!team) {
+      clearTeam()
+      currentTeam = null
+      fallback.visible = true
+      return true
+    }
+    const texture = await new Promise((resolve, reject) => new T.TextureLoader().load(team.finishSrc, resolve, undefined, reject))
+    if (disposed || request !== selectionId) { texture.dispose(); return false }
+    texture.encoding = T.sRGBEncoding
+    texture.anisotropy = surface.anisotropy
+    const bladeMaterial = new T.MeshStandardMaterial({ map: texture, color: 0xffffff, metalness: .42, roughness: .48 })
+    const [left, top, width, height] = team.uvBox
+    const [x0, y0, x1, y1] = team.cutoutBox
+    bladeMaterial.onBeforeCompile = shader => {
+      shader.uniforms.cutoutBounds = { value: new T.Vector4((x0 - left) / width, 1 - (y1 - top) / height, (x1 - left) / width, 1 - (y0 - top) / height) }
+      shader.fragmentShader = 'uniform vec4 cutoutBounds;\n' + shader.fragmentShader.replace(
+        '#include <map_fragment>', `
+          #include <map_fragment>
+          bool inCutout = all(greaterThanEqual(vUv, cutoutBounds.xy)) && all(lessThanEqual(vUv, cutoutBounds.zw));
+          float ink = dot(texture2D(map, vUv).rgb, vec3(.2126, .7152, .0722));
+          if (inCutout && ink < .5) discard;
+        `)
+    }
+    // shortcut: both faces share one reference texture; bake a reverse map for distinct back designs.
+    const handleMaterial = new T.MeshPhysicalMaterial({ map: texture, color: 0xffffff, roughness: .36, clearcoat: .3, clearcoatRoughness: .3 })
+    clearTeam()
+    teamGroup = new T.Group()
+    teamTexture = texture
+    surfaceMesh(team.blade, false, team, teamGroup, bladeMaterial)
+    surfaceMesh(team.handle, true, team, teamGroup, handleMaterial)
+    knife.add(teamGroup)
+    fallback.visible = false
+    currentTeam = team
+    return true
+  }
   /* Dust: gives parallax so Z-travel reads as depth */
   const N = 380, pa = new Float32Array(N * 3)
   for (let i = 0; i < N; i++) { pa[i * 3] = (Math.random() - .5) * 22; pa[i * 3 + 1] = (Math.random() - .5) * 10; pa[i * 3 + 2] = -8 + Math.random() * 24 }
@@ -215,9 +268,16 @@ export function initKnifeScene({ canvas, logoSrc, finishSrc }) {
     step(mx, mxT, dt, 7, 4.2); step(my, myT, dt, 7, 4.2)
 
     camPath.getPoint(p, tp); tgtPath.getPoint(p, tt)
+    const direction = currentTeam && currentTeam.tip[0] < 1024 ? -1 : 1
+    tp.x *= direction; tt.x *= direction
     tp.multiplyScalar(fit)
     // Keep the full blade and handle in the opening portrait frame.
-    tp.z += Math.max(0, 9.6 / camera.aspect - 9.2 * fit) * (1 - clamp(p * 6))
+    const portraitDistance = Math.max(0, 9.6 / camera.aspect - 9.2 * fit) * (1 - clamp(p * 6))
+    tp.z += portraitDistance
+    scene.fog.near = 11 + portraitDistance
+    scene.fog.far = 26 + portraitDistance
+    const portraitLift = innerWidth < 700 ? 1.6 * (1 - clamp(p * 6)) : 0
+    tp.y -= portraitLift; tt.y -= portraitLift
     tp.x += mx.x * .35; tp.y += -my.x * .2
     camera.position.copy(tp); camera.lookAt(tt)
 
@@ -230,6 +290,8 @@ export function initKnifeScene({ canvas, logoSrc, finishSrc }) {
       rig.rotation.z += alignment * .18
       camera.updateMatrixWorld()
       rig.updateMatrixWorld(true)
+      if (currentTeam) bladeTip.set((currentTeam.tip[0] - 1024) * .003, (currentTeam.originY - currentTeam.tip[1]) * .003, 0)
+      else bladeTip.set((1024 - 125) * .003, (465 - 444) * .003, 0)
       projectedTip.copy(bladeTip).applyMatrix4(knife.matrixWorld).project(camera)
       targetTip.set(2 * tipX / document.documentElement.clientWidth - 1, 1 - 2 * tipY / innerHeight, projectedTip.z)
       rig.position.copy(targetTip.unproject(camera)).sub(projectedTip.unproject(camera)).multiplyScalar(alignment)
@@ -247,7 +309,9 @@ export function initKnifeScene({ canvas, logoSrc, finishSrc }) {
   }
   frame()
 
-  return () => {
+  return { selectModel, dispose: () => {
+    disposed = true
+    clearTeam()
     cancelAnimationFrame(frameId)
     window.removeEventListener('scroll', readScroll)
     window.removeEventListener('pointermove', onPointerMove)
@@ -278,5 +342,5 @@ export function initKnifeScene({ canvas, logoSrc, finishSrc }) {
     for (const geometry of geometries) geometry.dispose()
     envTarget.dispose()
     renderer.dispose()
-  }
+  } }
 }

@@ -31,12 +31,13 @@ export default function Catalog({ products, status, retry }) {
       {status === 'error' && (
         <p className="catalog-status" role="alert">Não foi possível carregar os produtos.{' '}<button type="button" onClick={retry}>Tentar de novo</button></p>
       )}
-      {status === 'success' && (
-        <>
-          {groups.map(group => <Collection key={group.slug} slug={group.slug} title={group.title} products={group.products} />)}
-          <Footer />
-        </>
-      )}
+      {status === 'success' && groups.map(group => <Collection key={group.slug} slug={group.slug} title={group.title} products={group.products} />)}
+      <aside className="custom-order" aria-labelledby="custom-order-title">
+        <h2 id="custom-order-title">Não encontrou o que procurava?</h2>
+        <p>Fale com nossa equipe e encomende uma faca personalizada do seu jeito.</p>
+        <a href={`https://api.whatsapp.com/send?phone=5522981866809&text=${encodeURIComponent('Olá! Gostaria de encomendar uma faca personalizada. Podem me ajudar?')}`} target="_blank" rel="noopener noreferrer">Encomendar faca personalizada</a>
+      </aside>
+      {status === 'success' && <Footer />}
     </section>
   )
 }

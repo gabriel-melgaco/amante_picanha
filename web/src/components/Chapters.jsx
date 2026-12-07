@@ -13,12 +13,12 @@ export default function Chapters() {
       <section className="chap mid R" data-c="0.5">
         <div className="eyebrow">O perfil</div>
         <h2>O dorso da faca.</h2>
-        <p className="d">Vista de lado, a lâmina é larga junto ao cabo e se estreita em direção à ponta. Pequenos recortes marcam o dorso perto da empunhadura. Logo abaixo deles aparece a gravação da Amante da Picanha.</p>
+        <p className="d">Vista de lado, a lâmina é larga junto ao cabo e se estreita em direção à ponta. A câmera revela o perfil, a espessura e os detalhes da versão escolhida.</p>
       </section>
       <section className="chap mid L" data-c="0.8333">
         <div className="eyebrow">A empunhadura</div>
         <h2>Os detalhes do cabo.</h2>
-        <p className="d">Os veios castanhos da primeira parte do cabo contrastam com a peça clara na extremidade. Entre as duas, uma faixa escura com detalhes em tom de cobre acompanha o contorno arredondado da empunhadura.</p>
+        <p className="d">As cores, os materiais e os desenhos acompanham o contorno arredondado da empunhadura. Escolha um time para explorar sua personalização na lâmina e no cabo.</p>
       </section>
       <div id="cut-glint" aria-hidden="true"></div>
 

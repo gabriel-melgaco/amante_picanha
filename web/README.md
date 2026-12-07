@@ -19,6 +19,30 @@ npm run preview    # serves web/dist, default http://localhost:4173
 
 Run `npm run build` before `npm run preview`. `npm run lint` is also available.
 
+## Team knife previews
+
+The introductory 3D knife opens with Cruzeiro. Other team textures load on
+selection; the shop badge restores the original. Mobile uses two rows.
+Team badges use the SVGs in `assets/facas/svg/`, with Cruzeiro first and the
+original model selector last.
+`assets/facas/models/` contains the baked WebP textures, badges and mesh
+profiles. Regenerate them from the JPEG references with
+`python3 tools/build_team_knives.py` from the repository root (requires Pillow).
+Run it with `--check` to validate the generated assets. Both mesh faces share
+the upper reference view; depth is approximated from its outline.
+Team names and badges on the blade act as through-cut masks on both faces.
+Their reference pixel bounds live in `src/data/knife-teams.js`; dark pixels
+inside those bounds reveal the background. The grip keeps its printed design.
+
+With Vite on port 5173 and Chrome running with `--remote-debugging-port=9333`,
+`node tools/check_team_knives.mjs` checks all teams, deferred loading, stale
+responses, retry, the mobile layout and catalog visibility. Screenshots are
+written to `/tmp/knife-*.png`.
+
+The end of the catalog offers personalized orders through the existing team
+WhatsApp contact, with a prefilled message. The contact stays available if
+the product list cannot load.
+
 ## Mock data or the API
 
 The app uses mocks by default. Copy `.env.example` to `.env.local` and edit it

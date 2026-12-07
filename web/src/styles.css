@@ -34,6 +34,17 @@ nav .links a{padding:.6rem 0;color:var(--accent);transition:color .4s}nav .links
 .R p.d{margin-left:auto}
 .cue{font-size:.72rem;letter-spacing:.24em;text-transform:uppercase;color:var(--mut)}
 #z{position:fixed;right:6vw;bottom:calc(4vh + env(safe-area-inset-bottom,0px));z-index:3;font-size:.68rem;letter-spacing:.2em;color:var(--mut);font-variant-numeric:tabular-nums}
+.knife-selector{position:fixed;z-index:3;left:6vw;bottom:calc(1rem + env(safe-area-inset-bottom,0px));max-width:88vw}
+.knife-selection-status{min-height:1.4em;margin-bottom:.5rem;color:var(--fg);font-size:.72rem;text-shadow:0 1px 5px var(--bg)}
+.knife-team-buttons{display:flex;gap:6px;overflow-x:auto;padding:3px;max-width:100%;border-radius:12px}
+.knife-team-buttons button{display:grid;place-items:center;flex:0 0 44px;width:44px;height:44px;padding:5px;border:1px solid transparent;border-radius:9px;background:transparent;cursor:pointer}
+.knife-team-buttons button[aria-pressed=true]{border:2px solid var(--accent)}
+.knife-team-buttons button:hover{border-color:var(--accent)}
+.knife-team-buttons button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.knife-team-buttons img{width:30px;height:34px;object-fit:contain;border-radius:3px}
+.knife-team-buttons .original-knife-badge{width:34px}
+.catalog-open .knife-selector,.cutting .knife-selector,.nogl .knife-selector{visibility:hidden;pointer-events:none}
+@media(max-width:1000px){.knife-selector{bottom:calc(4.5rem + env(safe-area-inset-bottom,0px))}}
 .scroll-cue:not([hidden]){display:flex}
 .scroll-cue{position:fixed;z-index:3;left:50%;bottom:calc(.75rem + env(safe-area-inset-bottom,0px));transform:translateX(-50%);flex-direction:column;align-items:center;gap:.2rem;min-height:44px;padding:.4rem .9rem;border:0;background:transparent;color:var(--fg);font:500 .68rem/1.4 Inter,system-ui,sans-serif;letter-spacing:.2em;text-transform:uppercase;white-space:nowrap;text-shadow:0 1px 5px var(--bg);cursor:pointer}
 .scroll-cue svg{color:var(--accent);filter:drop-shadow(0 1px 2px var(--bg))}
@@ -52,6 +63,10 @@ nav .links a{padding:.6rem 0;color:var(--accent);transition:color .4s}nav .links
 #cut-glint{position:fixed;z-index:4;pointer-events:none;height:1px;left:0;transform-origin:left center;background:linear-gradient(90deg,transparent,var(--accent) 80%,#fff);opacity:0}
 #catalog .collection{max-width:1380px;margin-inline:auto;scroll-margin-top:7.2rem}
 .collection+.collection{margin-top:clamp(4rem,8vw,8rem)}
+.custom-order{max-width:1380px;margin:clamp(4rem,8vw,8rem) auto 0;padding:clamp(1.5rem,4vw,3rem);border:1px solid var(--line);border-radius:.6rem;background:var(--surface)}
+.custom-order p{margin-top:1rem;color:var(--mut);line-height:1.6}
+.custom-order a{display:inline-flex;align-items:center;justify-content:center;min-height:44px;max-width:100%;margin-top:1.25rem;padding:.85rem 1.25rem;border-radius:.3rem;background:var(--accent);color:var(--bg);font-size:.9rem;font-weight:500;text-align:center;text-decoration:none}
+.custom-order a:hover,.custom-order a:focus-visible{background:#abd4f3}
 .collection header{display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:.5rem 2rem;border-bottom:1px solid var(--line);padding-bottom:1rem;margin-bottom:1.5rem}
 #catalog h2{font-size:clamp(2.25rem,4vw,3.75rem)}
 .collection header p{font-size:.8rem;color:var(--mut)}
@@ -81,7 +96,8 @@ nav{padding-inline:4vw;letter-spacing:.08em}
 nav .logo img{width:96px}
 }
 @media(max-width:700px){
-.chap{max-width:none;left:6vw!important;right:6vw!important;top:auto!important;bottom:12vh;--ty:0px!important;text-align:left!important}
+.chap{max-width:none;left:6vw!important;right:6vw!important;top:auto!important;bottom:max(12vh,14.5rem);--ty:0px!important;text-align:left!important}
+.knife-team-buttons{display:grid;grid-template-columns:repeat(4,44px);width:max-content}
 .C{text-align:center!important}.R p.d{margin-left:0}
 #z{display:none}
 }
