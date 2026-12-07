@@ -34,7 +34,7 @@ export default function App() {
       {!loaderGone && <Loader hiding={sceneReady} />}
       <SvgDefs />
       <Backdrop />
-      <KnifeScene onReady={setSceneReady} />
+      <KnifeScene onReady={() => setSceneReady(true)} />
       <Nav onSearch={handleSearch} search={search} />
       <Socials />
       <Chapters />

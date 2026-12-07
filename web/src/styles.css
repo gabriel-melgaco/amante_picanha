@@ -155,7 +155,8 @@ nav .logo img{width:96px}
 #cart button:hover,#cart button:focus-visible{border-color:var(--accent)}
 #cart .cart-status{margin-top:1rem;border-top:1px solid var(--line);padding-top:1rem;color:var(--mut)}
 #loader{position:fixed;inset:0;z-index:9999;background:var(--bg);display:flex;flex-direction:column;gap:16px;align-items:center;justify-content:center;transition:opacity .3s ease}
-#loader img{width:min(60vw,240px);height:auto;animation:loader-pulse 1.6s ease-in-out infinite alternate}
+#loader img{width:min(60vw,240px);height:auto}
+@media(prefers-reduced-motion:no-preference){#loader img{animation:loader-pulse 1.6s ease-in-out infinite alternate}}
 #loader p{color:var(--mut)}
 .loader--hiding{opacity:0;pointer-events:none}
 @keyframes loader-pulse{from{opacity:.6}to{opacity:1}}
