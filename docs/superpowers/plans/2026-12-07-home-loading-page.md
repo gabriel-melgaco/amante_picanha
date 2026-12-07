@@ -43,7 +43,7 @@
 
 - [ ] **Step 1: Add `onReady` to KnifeScene**
 
-Add prop `onReady`. To avoid re-running the selection `useEffect` (dep array `[selection]`) when App re-renders with a new callback identity, read the latest callback through a ref: `const onReadyRef = useRef(onReady); onReadyRef.current = onReady;`. Call `onReadyRef.current?.()` at both existing `setReady(true)` sites in the selection `useEffect` — the success path and the `catch` path — inside the existing `!cancelled` guards. No dep-array change.
+Add prop `onReady`. To avoid re-running the selection `useEffect` (dep array `[selection]`) when App re-renders with a new callback identity, read the latest callback through a ref: `const onReadyRef = useRef(onReady); onReadyRef.current = onReady;`. Call `onReadyRef.current?.()` at both existing `setReady(true)` sites in the selection `useEffect` — the success path and the `catch` path — inside the existing `!cancelled` guards, **and** on the falsy-`applied` path: the early return becomes `if (cancelled) return; if (!applied) { onReadyRef.current?.(); return }` — the no-WebGL stub (`knife-scene.js`) resolves `false`, and the loader must dismiss there too. No dep-array change.
 
 - [ ] **Step 2: Create `web/src/components/Loader.jsx`**
 
@@ -62,7 +62,7 @@ export default function Loader({ hiding }) {
 
 - [ ] **Step 3: Wire in `App.jsx`**
 
-`const [sceneReady, setSceneReady] = useState(false)` and `const [loaderGone, setLoaderGone] = useState(false)`; a `useEffect` that, when `sceneReady && !loaderGone`, sets a 300ms `setTimeout(() => setLoaderGone(true))` with cleanup clearing the timer. Render `{!loaderGone && <Loader hiding={sceneReady} />}` as the first child inside `CartProvider` (z-index puts it above everything anyway). Pass `onReady={setSceneReady}` to `KnifeScene` — repeat calls are harmless.
+`const [sceneReady, setSceneReady] = useState(false)` and `const [loaderGone, setLoaderGone] = useState(false)`; a `useEffect` that, when `sceneReady && !loaderGone`, sets a 300ms `setTimeout(() => setLoaderGone(true))` with cleanup clearing the timer. Render `{!loaderGone && <Loader hiding={sceneReady} />}` as the first child inside `CartProvider` (z-index puts it above everything anyway). Pass `onReady={() => setSceneReady(true)}` to `KnifeScene` — the callback must carry the boolean: a state setter invoked with no argument sets state to `undefined` (falsy). Repeat calls are harmless.
 
 - [ ] **Step 4: Append loader CSS to `styles.css`**
 
