@@ -9,12 +9,19 @@ import Chapters from './components/Chapters.jsx'
 import CartDialog from './components/CartDialog.jsx'
 import Catalog from './components/Catalog.jsx'
 import { CartProvider } from './lib/CartContext.jsx'
+import { searchProducts } from './lib/search.js'
 import { useProducts } from './hooks/useProducts.js'
 
 export default function App() {
   const { products, status, retry } = useProducts()
   const [sceneReady, setSceneReady] = useState(false)
   const [loaderGone, setLoaderGone] = useState(false)
+  const [search, setSearch] = useState(null)
+
+  function handleSearch(query) {
+    if (!query.trim()) return
+    setSearch({ query, result: searchProducts(products, query) })
+  }
 
   useEffect(() => {
     if (!sceneReady || loaderGone) return
@@ -28,12 +35,12 @@ export default function App() {
       <SvgDefs />
       <Backdrop />
       <KnifeScene onReady={setSceneReady} />
-      <Nav />
+      <Nav onSearch={handleSearch} search={search} />
       <Socials />
       <Chapters />
       <CartDialog status={status} onRetry={retry} />
       <main id="story" />
-      <Catalog products={products} status={status} retry={retry} />
+      <Catalog products={products} status={status} retry={retry} searchHit={search?.result} />
     </CartProvider>
   )
 }

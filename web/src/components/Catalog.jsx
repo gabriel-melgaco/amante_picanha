@@ -4,9 +4,9 @@ import Collection from './Collection.jsx'
 import Footer from './Footer.jsx'
 
 /**
- * @param {{ products: import('../data/mock-products.js').Product[], status: 'loading'|'success'|'error', retry: () => void }} props
+ * @param {{ products: import('../data/mock-products.js').Product[], status: 'loading'|'success'|'error', retry: () => void, searchHit: { slug: string, productSlug?: string }|null }} props
  */
-export default function Catalog({ products, status, retry }) {
+export default function Catalog({ products, status, retry, searchHit }) {
   const ref = useRef(null)
   const groups = useMemo(() => groupProducts(products), [products])
 
@@ -31,7 +31,7 @@ export default function Catalog({ products, status, retry }) {
       {status === 'error' && (
         <p className="catalog-status" role="alert">Não foi possível carregar os produtos.{' '}<button type="button" onClick={retry}>Tentar de novo</button></p>
       )}
-      {status === 'success' && groups.map(group => <Collection key={group.slug} slug={group.slug} title={group.title} products={group.products} />)}
+      {status === 'success' && groups.map(group => <Collection key={group.slug} slug={group.slug} title={group.title} products={group.products} searchHit={searchHit} />)}
       <aside className="custom-order" aria-labelledby="custom-order-title">
         <h2 id="custom-order-title">Não encontrou o que procurava?</h2>
         <p>Fale com nossa equipe e encomende uma faca personalizada do seu jeito.</p>

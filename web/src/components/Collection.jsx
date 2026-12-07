@@ -8,12 +8,13 @@ const MAX_DRAG_PX = 150
 const DRAG_SCALE = 0.65
 
 /**
- * @param {{ slug: string, title: string, products: import('../data/mock-products.js').Product[] }} props
+ * @param {{ slug: string, title: string, products: import('../data/mock-products.js').Product[], searchHit: { slug: string, productSlug?: string }|null }} props
  */
-export default function Collection({ slug, title, products }) {
+export default function Collection({ slug, title, products, searchHit }) {
   const total = products.length
   const carousel = total >= 2
   const [current, setCurrent] = useState(0)
+  const sectionRef = useRef(null)
   const trackRef = useRef(null)
   /** @type {import('react').MutableRefObject<{ id: number, x: number, y: number, moved: boolean }|null>} */
   const dragRef = useRef(null)
@@ -23,6 +24,14 @@ export default function Collection({ slug, title, products }) {
   useEffect(() => {
     setCurrent(value => Math.min(value, Math.max(total - 1, 0)))
   }, [total])
+
+  useEffect(() => {
+    if (!searchHit || searchHit.slug !== slug) return
+    sectionRef.current?.scrollIntoView({ behavior: 'smooth' })
+    if (!searchHit.productSlug) return
+    const index = products.findIndex(p => p.slug === searchHit.productSlug)
+    if (index >= 0) setCurrent(index)
+  }, [searchHit, slug, products])
 
   useEffect(() => {
     if (!carousel) return
@@ -108,6 +117,7 @@ export default function Collection({ slug, title, products }) {
   return (
     <section
       id={slug}
+      ref={sectionRef}
       className={carousel ? 'collection carousel' : 'collection'}
       aria-label={title}
       aria-roledescription={carousel ? 'carrossel' : undefined}
