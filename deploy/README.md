@@ -265,7 +265,10 @@ docker compose exec api python manage.py createsuperuser
 O deploy automático (CI/CD) continua subindo **apenas o `web`** no
 melgaserver; o stack da API vai pra produção quando surgir o primeiro
 endpoint. O CI valida o `api` em todo push com Postgres service
-container (`manage.py check` + `migrate`).
+container (`manage.py check` + `migrate`). Nota: o nginx já faz proxy de
+`/api/` para `api:8000`; enquanto o serviço `api` não existir no
+servidor, chamadas a `/api/` retornam 502 — o site segue nos mocks
+(`VITE_USE_MOCKS=true`), sem impacto.
 
 ## Segurança e limites
 
