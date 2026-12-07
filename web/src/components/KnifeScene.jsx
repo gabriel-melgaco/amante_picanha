@@ -22,7 +22,8 @@ export default function KnifeScene({ onReady }) {
   useEffect(() => {
     let cancelled = false
     scene.current.selectModel(selection).then(applied => {
-      if (cancelled || !applied) return
+      if (cancelled) return
+      if (!applied) { onReadyRef.current?.(); return }
       setReady(true)
       onReadyRef.current?.()
       setActive(selection)
