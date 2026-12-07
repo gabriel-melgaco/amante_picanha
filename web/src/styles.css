@@ -155,8 +155,19 @@ nav .logo img{width:96px}
 #cart button:hover,#cart button:focus-visible{border-color:var(--accent)}
 #cart .cart-status{margin-top:1rem;border-top:1px solid var(--line);padding-top:1rem;color:var(--mut)}
 #loader{position:fixed;inset:0;z-index:9999;background:var(--bg);display:flex;flex-direction:column;gap:16px;align-items:center;justify-content:center;transition:opacity .3s ease}
-#loader img{width:min(60vw,240px);height:auto}
-@media(prefers-reduced-motion:no-preference){#loader img{animation:loader-pulse 1.6s ease-in-out infinite alternate}}
+#loader img{width:min(60vw,240px);height:auto;filter:url(#touro-vermelho)}
+.loader-logo{position:relative;display:inline-block}
+.loader-shine{position:absolute;inset:0;pointer-events:none;background:linear-gradient(105deg,transparent 42%,rgba(255,255,255,.35) 50%,transparent 58%);background-size:250% 100%;-webkit-mask-size:100% 100%;mask-size:100% 100%;-webkit-mask-repeat:no-repeat;mask-repeat:no-repeat}
+#loader .loader-dots span{display:inline-block}
+@media(prefers-reduced-motion:no-preference){
+#loader img{animation:loader-pulse 1.6s ease-in-out infinite alternate}
+.loader-shine{animation:loader-shine 1.6s linear infinite}
+#loader .loader-dots span{animation:loader-dot 1.2s ease-in-out infinite}
+#loader .loader-dots span:nth-child(2){animation-delay:.2s}
+#loader .loader-dots span:nth-child(3){animation-delay:.4s}
+}
 #loader p{color:var(--mut)}
 .loader--hiding{opacity:0;pointer-events:none}
-@keyframes loader-pulse{from{opacity:.6}to{opacity:1}}
+@keyframes loader-pulse{from{opacity:.8;transform:scale(.97)}to{opacity:1;transform:scale(1.03)}}
+@keyframes loader-shine{from{background-position:120% 0}to{background-position:-120% 0}}
+@keyframes loader-dot{from{opacity:.2}to{opacity:1}}
