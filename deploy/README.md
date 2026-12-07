@@ -196,6 +196,45 @@ Problemas comuns:
   volte para `true` ou configure uma URL acessível.
 - **Token inválido**: gere um novo token no tunnel e recrie o container.
 
+## CI/CD (GitHub Actions)
+
+Todo push para `develop` ou `main`, e todo PR, roda o CI no GitHub:
+`npm ci`, testes (vitest), lint (oxlint) e build (Vite). No **push para
+`develop`**, após o CI passar, o deploy roda sozinho no servidor.
+
+O job de deploy executa em um **runner self-hosted** no `melgaserver`
+(label `melgaserver`), instalado em `~/actions-runner` como serviço
+systemd de usuário (`actions-runner.service`, sem sudo — requer
+`Linger` habilitado). Ele faz exatamente o passo manual:
+
+```bash
+cd ~/amante_picanha && git pull && docker compose up -d --build
+```
+
+Segurança (repo público + self-hosted):
+
+- PRs — inclusive de forks — só rodam em runners do GitHub, nunca no
+  servidor. O job `deploy` exige `github.event_name == 'push'`, então
+  só quem tem acesso de escrita dispara código no servidor.
+
+Administração do runner:
+
+```bash
+systemctl --user status actions-runner     # estado
+systemctl --user restart actions-runner    # reiniciar
+journalctl --user -u actions-runner -f      # logs de serviço
+tail -f ~/actions-runner/_diag/Runner__*.log  # logs do runner
+```
+
+Se o runner aparecer como offline no GitHub, confira o serviço. Para
+remover o runner do repo: `~/actions-runner/config.sh remove --token
+<TOKEN>` (token em Actions → Runners) e
+`systemctl --user disable --now actions-runner`.
+
+O deploy falha se a árvore do servidor estiver suja (`git pull`
+recusa). Nesse caso, entre por SSH, resolva o arquivo e rode
+`git pull` à mão uma vez; o pipeline volta a funcionar sozinho.
+
 ## Segurança e limites
 
 - O `.env` contém o token do tunnel; nunca o commite. O arquivo é ignorado pelo

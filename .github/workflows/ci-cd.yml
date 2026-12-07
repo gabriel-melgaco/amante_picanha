@@ -1,0 +1,45 @@
+name: CI/CD
+
+on:
+  push:
+    branches: [develop, main]
+  pull_request:
+    branches: [develop, main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run lint
+      - run: npm run build
+
+  # Runner self-hosted no melgaserver: só roda em PUSH (autores com acesso de
+  # escrita) — PRs de forks nunca tocam o servidor (repo público).
+  deploy:
+    needs: ci
+    if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
+    runs-on: [self-hosted, melgaserver]
+    concurrency:
+      group: deploy
+      cancel-in-progress: false
+    steps:
+      - name: Pull e rebuild no servidor
+        run: |
+          cd ~/amante_picanha
+          git pull
+          docker compose up -d --build
