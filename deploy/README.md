@@ -235,6 +235,38 @@ O deploy falha se a árvore do servidor estiver suja (`git pull`
 recusa). Nesse caso, entre por SSH, resolva o arquivo e rode
 `git pull` à mão uma vez; o pipeline volta a funcionar sozinho.
 
+## Ambiente da API (Django + DRF + Postgres + MinIO)
+
+O `api/` contém um projeto Django sem apps próprios (fase de ambiente).
+Sobe com:
+
+```bash
+cp deploy/.env.example .env   # se ainda não existir; ajuste as senhas
+docker compose up -d --build db minio minio-init api
+curl -I http://127.0.0.1:8000/admin/   # 302 = Django de pé, DB ok
+```
+
+- `db` — Postgres 17 com volume `pgdata`; o `api` roda `manage.py migrate`
+  no boot (hoje só as tabelas base do Django).
+- `minio` — storage S3 de imagens/objetos (`pgsty/silo`, fork mantido da
+  MinIO — as imagens oficiais saíram dos registros públicos em set/2026);
+  console em `http://127.0.0.1:9001` (usuário/senha do `.env`).
+- `minio-init` — one-shot, cria o bucket `S3_BUCKET`.
+- `api` — dev server em `127.0.0.1:8000`. Storage: com `S3_BUCKET` no
+  `.env`, mídia vai pro MinIO via django-storages; sem a var, filesystem
+  local (é assim que o CI roda, sem MinIO).
+
+Superuser (sob demanda):
+
+```bash
+docker compose exec api python manage.py createsuperuser
+```
+
+O deploy automático (CI/CD) continua subindo **apenas o `web`** no
+melgaserver; o stack da API vai pra produção quando surgir o primeiro
+endpoint. O CI valida o `api` em todo push com Postgres service
+container (`manage.py check` + `migrate`).
+
 ## Segurança e limites
 
 - O `.env` contém o token do tunnel; nunca o commite. O arquivo é ignorado pelo

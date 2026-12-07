@@ -28,10 +28,47 @@ jobs:
       - run: npm run lint
       - run: npm run build
 
+  api:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: api
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: amante_picanha
+          POSTGRES_USER: amante
+          POSTGRES_PASSWORD: amante
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U amante"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 12
+    env:
+      DJANGO_SECRET_KEY: ci-only
+      POSTGRES_DB: amante_picanha
+      POSTGRES_USER: amante
+      POSTGRES_PASSWORD: amante
+      POSTGRES_HOST: localhost
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: api/requirements.txt
+      - run: pip install -r requirements.txt
+      - run: python manage.py check
+      - run: python manage.py migrate --noinput
+
   # Runner self-hosted no melgaserver: só roda em PUSH (autores com acesso de
   # escrita) — PRs de forks nunca tocam o servidor (repo público).
+  # Só o `web` sobe: o stack da API (db/minio/api) ainda não vai pra produção.
   deploy:
-    needs: ci
+    needs: [ci, api]
     if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
     runs-on: [self-hosted, melgaserver]
     concurrency:
@@ -42,4 +79,4 @@ jobs:
         run: |
           cd ~/amante_picanha
           git pull
-          docker compose up -d --build
+          docker compose up -d --build web
