@@ -325,6 +325,26 @@ def assert_final_schema(dbname):
     )
 
 
+def assert_allauth_schema(dbname):
+    tables = table_names(dbname)
+    for table in ("account_emailaddress", "django_site"):
+        check(table in tables, f"missing allauth/sites table {table}")
+    check(
+        ("account", "0001_initial") in migration_set(dbname),
+        "allauth account.0001_initial is not recorded as applied",
+    )
+    check(
+        ("sites", "0001_initial") in migration_set(dbname),
+        "sites.0001_initial is not recorded as applied",
+    )
+    fk_targets = foreign_key_targets(dbname, "account_emailaddress", "user_id")
+    check(
+        fk_targets == {"accounts_user"},
+        f"account_emailaddress.user_id FKs point to {sorted(fk_targets)}, "
+        "expected accounts_user",
+    )
+
+
 def assert_legacy_schema(dbname):
     tables = table_names(dbname)
     for table in (
@@ -338,6 +358,8 @@ def assert_legacy_schema(dbname):
         "accounts_user",
         "accounts_user_groups",
         "accounts_user_user_permissions",
+        "account_emailaddress",
+        "django_site",
     ):
         check(table not in tables, f"accounts table already exists: {table}")
 
@@ -358,6 +380,7 @@ def scenario_fresh():
     dbname = create_database("fresh")
     run_manage(dbname, FINAL_SETTINGS, "migrate", "--noinput", "-v", "2")
     assert_final_schema(dbname)
+    assert_allauth_schema(dbname)
 
     second = run_manage(dbname, FINAL_SETTINGS, "migrate", "--noinput", "-v", "1")
     check("No migrations to apply" in second.stdout, "second migrate was not a no-op")
@@ -521,7 +544,18 @@ def scenario_legacy():
         "InconsistentMigrationHistory" not in final.stdout + final.stderr,
         "final migrate raised InconsistentMigrationHistory",
     )
-    check("No migrations to apply" in final.stdout, "final migrate was not a no-op")
+    check(
+        "Applying account.0001_initial... OK" in final.stdout,
+        "allauth migrations were not applied after the auth switch",
+    )
+    post_allauth_migrate = run_manage(
+        dbname, FINAL_SETTINGS, "migrate", "--noinput", "-v", "1"
+    )
+    check(
+        "No migrations to apply" in post_allauth_migrate.stdout,
+        "post-allauth migrate was not a no-op",
+    )
+    assert_allauth_schema(dbname)
     plan = run_manage(dbname, FINAL_SETTINGS, "migrate", "--plan")
     check(
         "No planned migration operations" in plan.stdout,

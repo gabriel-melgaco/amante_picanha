@@ -1,0 +1,104 @@
+from django.conf import settings
+from django.http import JsonResponse
+from django.middleware.csrf import get_token
+from django.utils.cache import add_never_cache_headers
+from django.utils.decorators import method_decorator
+from django.views import View
+from django.views.decorators.csrf import ensure_csrf_cookie
+
+from .permissions import can_access_admin, has_verified_primary_email
+
+
+def private_json(data, status=200):
+    response = JsonResponse(data, status=status)
+    add_never_cache_headers(response)
+    response["Vary"] = "Cookie"
+    return response
+
+
+def error_response(status, code, detail):
+    return private_json({"detail": detail, "code": code}, status=status)
+
+
+def api_disabled_response():
+    return error_response(
+        503,
+        "authentication_api_disabled",
+        "API de autenticação desativada.",
+    )
+
+
+class GetOnlyView(View):
+    http_method_names = ["get"]
+
+    def dispatch(self, request, *args, **kwargs):
+        if not getattr(settings, "ACCOUNTS_API_ENABLED", False):
+            return api_disabled_response()
+        if request.method.lower() not in self.http_method_names:
+            return error_response(405, "method_not_allowed", "Método não permitido.")
+        return super().dispatch(request, *args, **kwargs)
+
+
+@method_decorator(ensure_csrf_cookie, name="dispatch")
+class CsrfView(GetOnlyView):
+    def get(self, request):
+        return private_json({"csrfToken": get_token(request)})
+
+
+class MeView(GetOnlyView):
+    def get(self, request):
+        user = request.user
+        if not user.is_authenticated:
+            return error_response(
+                401,
+                "authentication_required",
+                "Autenticação necessária.",
+            )
+        if not user.is_active:
+            return error_response(403, "account_inactive", "Conta inativa.")
+        if not has_verified_primary_email(user):
+            return error_response(
+                403,
+                "email_verification_required",
+                "É necessário confirmar o e-mail.",
+            )
+
+        display_name = user.get_full_name().strip() or user.email
+        return private_json(
+            {
+                "user": {
+                    "id": user.pk,
+                    "email": user.email,
+                    "display_name": display_name,
+                },
+                "capabilities": {
+                    "can_access_admin": can_access_admin(user),
+                },
+            }
+        )
+
+
+class AdminAccessView(GetOnlyView):
+    def get(self, request):
+        user = request.user
+        if not user.is_authenticated:
+            return error_response(
+                401,
+                "authentication_required",
+                "Autenticação necessária.",
+            )
+        if not user.is_active:
+            return error_response(403, "account_inactive", "Conta inativa.")
+        if not has_verified_primary_email(user):
+            return error_response(
+                403,
+                "email_verification_required",
+                "É necessário confirmar o e-mail.",
+            )
+        if not can_access_admin(user):
+            return error_response(
+                403,
+                "admin_access_denied",
+                "Acesso administrativo negado.",
+            )
+        return private_json({"allowed": True})

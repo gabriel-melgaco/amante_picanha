@@ -16,4 +16,18 @@ if os.environ.get("ACCOUNTS_MIGRATION_REHEARSAL") != "1":
 from config.settings import *  # noqa: E402,F401,F403
 
 AUTH_USER_MODEL = "auth.User"
-INSTALLED_APPS = [app for app in INSTALLED_APPS if app != "accounts"]
+AUTHENTICATION_BACKENDS = ["django.contrib.auth.backends.ModelBackend"]
+ROOT_URLCONF = "accounts.tests.legacy_urls"
+REMOVED_APPS = {
+    "accounts",
+    "allauth",
+    "allauth.account",
+    "allauth.headless",
+    "django.contrib.sites",
+}
+INSTALLED_APPS = [app for app in INSTALLED_APPS if app not in REMOVED_APPS]
+REMOVED_MIDDLEWARE = {
+    "accounts.middleware.AccountsAPIGateMiddleware",
+    "allauth.account.middleware.AccountMiddleware",
+}
+MIDDLEWARE = [item for item in MIDDLEWARE if item not in REMOVED_MIDDLEWARE]

@@ -19,15 +19,21 @@ INSTALLED_APPS = [
     'django.contrib.sessions',
     'django.contrib.messages',
     'django.contrib.staticfiles',
+    'django.contrib.sites',
+    'allauth',
+    'allauth.account',
+    'allauth.headless',
     'rest_framework',
 ]
 
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
+    'accounts.middleware.AccountsAPIGateMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
     'django.contrib.auth.middleware.AuthenticationMiddleware',
+    'allauth.account.middleware.AccountMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
 ]
@@ -52,6 +58,68 @@ TEMPLATES = [
 WSGI_APPLICATION = 'config.wsgi.application'
 
 AUTH_USER_MODEL = 'accounts.User'
+SITE_ID = 1
+
+AUTHENTICATION_BACKENDS = [
+    'django.contrib.auth.backends.ModelBackend',
+    'allauth.account.auth_backends.AuthenticationBackend',
+]
+
+# Keep the authentication API closed until Phase 3 (email delivery) is ready.
+ACCOUNTS_API_ENABLED = os.environ.get('ACCOUNTS_API_ENABLED', 'false').lower() == 'true'
+ACCOUNTS_FRONTEND_BASE_URL = os.environ.get(
+    'ACCOUNTS_FRONTEND_BASE_URL', 'http://localhost:5173'
+).rstrip('/')
+
+ACCOUNT_LOGIN_METHODS = {'email'}
+ACCOUNT_SIGNUP_FIELDS = ['email*', 'password1*']
+ACCOUNT_USER_MODEL_USERNAME_FIELD = None
+ACCOUNT_UNIQUE_EMAIL = True
+ACCOUNT_EMAIL_VERIFICATION = 'mandatory'
+ACCOUNT_PREVENT_ENUMERATION = True
+ACCOUNT_ADAPTER = 'accounts.adapters.UserAccountAdapter'
+ACCOUNT_SIGNUP_FORM_CLASS = 'accounts.forms.ForbiddenFieldsSignupForm'
+
+HEADLESS_ONLY = True
+HEADLESS_CLIENTS = ('browser',)
+HEADLESS_FRONTEND_URLS = {
+    'account_confirm_email': (
+        f'{ACCOUNTS_FRONTEND_BASE_URL}/account/verify-email/{{key}}'
+    ),
+    'account_reset_password': (
+        f'{ACCOUNTS_FRONTEND_BASE_URL}/account/password/reset'
+    ),
+    'account_reset_password_from_key': (
+        f'{ACCOUNTS_FRONTEND_BASE_URL}/account/password/reset/key/{{key}}'
+    ),
+    'account_signup': f'{ACCOUNTS_FRONTEND_BASE_URL}/account/signup',
+}
+
+# Explicit thresholds are documented in docs/superpowers/specs/.
+ACCOUNT_RATE_LIMITS = {
+    'login': '30/m/ip',
+    'login_failed': '10/m/ip,5/5m/key',
+    'signup': '10/m/ip',
+    'reset_password': '10/m/ip,3/m/key',
+    'confirm_email': '1/60s/key',
+}
+
+# Per-process until a shared cache is provisioned for a multi-worker rollout.
+CACHES = {
+    'default': {
+        'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
+    }
+}
+
+# X-Forwarded-For is ignored unless an explicit trusted-proxy boundary exists.
+ALLAUTH_TRUSTED_PROXY_COUNT = 0
+
+SESSION_COOKIE_HTTPONLY = True
+SESSION_COOKIE_SAMESITE = 'Lax'
+SESSION_COOKIE_SECURE = not DEBUG
+CSRF_COOKIE_SAMESITE = 'Lax'
+CSRF_COOKIE_SECURE = not DEBUG
+CSRF_COOKIE_HTTPONLY = False
 
 DATABASES = {
     'default': {

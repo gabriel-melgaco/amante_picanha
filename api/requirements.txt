@@ -1,5 +1,6 @@
 Django>=5.2,<6
 djangorestframework
+django-allauth[headless]==65.23.1
 psycopg[binary]>=3.2
 django-storages[boto3]
 gunicorn

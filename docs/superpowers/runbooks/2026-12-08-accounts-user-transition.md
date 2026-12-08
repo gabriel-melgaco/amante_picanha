@@ -1,7 +1,7 @@
 # Runbook: transição de `auth.User` para `accounts.User`
 
 Data: 2026-12-08
-Fase: 1 — fundação do app `accounts` (sem login, API, allauth ou painel)
+Fase: 1 (fundação) + integração da Fase 2 (allauth headless, API fechada)
 Status: ensaiado em PostgreSQL isolado. **Não aplicado no banco ativo.**
 
 ## Por que este procedimento existe
@@ -129,9 +129,10 @@ docker compose run --rm --no-deps --entrypoint python api \
   manage.py migrate --noinput -v 2
 ```
 
-Esperado: `No migrations to apply.` e nenhuma menção a
-`InconsistentMigrationHistory`. O settings final agora está coerente com o
-schema adotado.
+Esperado: aplicação de `account.0001..0009` e `sites.0001..0002` (as migrations
+da Fase 2), além de `accounts.0001` já registrada. Não pode haver
+`InconsistentMigrationHistory`. Uma segunda execução de `migrate` deve ser
+no-op; o settings final agora está coerente com o schema adotado.
 
 ### 5. Verificar antes de subir a aplicação
 
@@ -167,9 +168,17 @@ where (table_name = 'accounts_user' and column_name = 'id')
        and column_name = 'user_id')
 order by table_name;
 
--- histórico preservado e accounts.0001 registrado
+-- histórico preservado, accounts.0001 e allauth/sites aplicados
 select app, name from django_migrations
-where app in ('accounts','admin') order by app, id;
+where app in ('accounts','admin','account','sites') order by app, id;
+
+-- allauth e sites instalados, com FK de e-mail para o usuário novo
+select tablename from pg_tables
+where schemaname = 'public' and tablename in ('account_emailaddress','django_site');
+
+select conname, pg_get_constraintdef(oid)
+from pg_constraint
+where conrelid = 'account_emailaddress'::regclass and contype = 'f';
 ```
 
 Também rodar, no ambiente da API:
@@ -185,7 +194,10 @@ docker compose run --rm --no-deps --entrypoint python api \
 ### 6. Subir a aplicação
 
 Só agora iniciar `api`/`web`. O `entrypoint.sh` roda `migrate` outra vez; deve
-ser um no-op. A tela de login ainda não existe nesta fase.
+ser um no-op. A API de autenticação permanece fechada
+(`ACCOUNTS_API_ENABLED=false`) até a Fase 3; as rotas `/api/auth/` e
+`/api/accounts/` respondem 503 e nenhuma tela de login é entregue nesta
+ativação.
 
 ## Segunda execução e idempotência
 
@@ -223,8 +235,9 @@ tabelas, `django_migrations` e contagens preservadas antes/depois.
   (nada é apagado). O `accounts.User` ganha o content type/permissões dele no
   `post_migrate`; uma limpeza dos artefatos antigos, se desejada, é uma decisão
   posterior.
-- A troca não cria usuário administrador real, não instala allauth/Resend e não
-  expõe cadastro/login. Essas etapas são posteriores.
+- A troca não cria usuário administrador real. O allauth 65.23.1 é instalado na
+  Fase 2, mas a API fica fechada pelo gate `ACCOUNTS_API_ENABLED=false`; Resend,
+  cadastro público operacional e tela de login ficam para a Fase 3.
 - O `/admin/` existente continua ativo, mas esta fase não registra um
   `UserAdmin` próprio para `accounts.User`. O `django.contrib.auth.admin`
   tenta registrar o `auth.User` concreto; como ele está swapped, o
@@ -238,8 +251,9 @@ PostgreSQL isolado, container `accounts-pg-rehearsal-20261208`, volume
 foi executada contra o banco ativo; apenas leituras de verificação. Os bancos
 de ensaio foram preservados.
 
-Comando (credenciais locais omitidas), executado na imagem da API com o
-repositório montado em `/app`:
+Comando (credenciais locais omitidas). A imagem da API precisa ser
+reconstruída com o `requirements.txt` da Fase 2 antes de executá-lo; o ensaio
+local desta fase foi executado em um venv isolado com a mesma versão fixada:
 
 ```bash
 docker run --rm --network host --user "$(id -u):$(id -g)" \
@@ -260,11 +274,12 @@ tabelas `auth_user*`/`django_admin_log` ficaram idênticos.
 
 Cenários comprovados:
 
-- instalação nova com todas as migrations, constraints, M2M, autenticação por
-  e-mail e `LogEntry`;
+- instalação nova com todas as migrations, inclusive `account`/`sites`,
+  constraints, M2M, autenticação por e-mail e `LogEntry`;
 - legado com admin/auth/contenttypes/sessions aplicados, grupo/permissão e
   sessão preservados, rename das tabelas, FK do admin, `MigrationLoader` sem
-  inconsistência, usuário/log após a transição;
+  inconsistência, `account`/`sites` aplicados após a virada, usuário/log após a
+  transição;
 - recusa com um usuário legado: exit code diferente de zero, nenhuma tabela
   `accounts_user`, nenhuma alteração em `django_migrations`, `auth_user` intacta;
 - segunda execução sem efeito.
@@ -281,6 +296,7 @@ primeira migration do `accounts` precisa ser aplicada antes da virada, adotando
 as tabelas existentes e registrando o fato de verdade — sem `--fake`.
 
 Esta fase entrega o modelo, o manager, as constraints e a transição segura. A
-tela/API de login não entra aqui: ela depende de decisões posteriores (allauth,
-confirmação de e-mail, reset de senha, Resend) e deve consumir este modelo já
+Fase 2 instala o allauth headless e monta a API atrás de um gate fechado; a
+tela de login pública, o envio real (Resend), confirmação/reset completos e a
+ativação operacional dependem da Fase 3 e devem consumir este modelo já
 estável, sem refazer a fundação do banco.
