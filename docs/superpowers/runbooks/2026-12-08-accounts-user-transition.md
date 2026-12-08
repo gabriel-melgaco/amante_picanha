@@ -195,9 +195,10 @@ docker compose run --rm --no-deps --entrypoint python api \
 
 Só agora iniciar `api`/`web`. O `entrypoint.sh` roda `migrate` outra vez; deve
 ser um no-op. A API de autenticação permanece fechada
-(`ACCOUNTS_API_ENABLED=false`) até a Fase 3; as rotas `/api/auth/` e
-`/api/accounts/` respondem 503 e nenhuma tela de login é entregue nesta
-ativação.
+(`ACCOUNTS_API_ENABLED=false`) até o checklist da Fase 3; as rotas
+`/api/auth/` e `/api/accounts/` respondem 503 e nenhuma tela de login é
+entregue nesta ativação. A Fase 3 entrega o transporte Resend e os fluxos de
+confirmação/reset localmente, mas a ativação pública continua separada.
 
 ## Segunda execução e idempotência
 
@@ -235,9 +236,10 @@ tabelas, `django_migrations` e contagens preservadas antes/depois.
   (nada é apagado). O `accounts.User` ganha o content type/permissões dele no
   `post_migrate`; uma limpeza dos artefatos antigos, se desejada, é uma decisão
   posterior.
-- A troca não cria usuário administrador real. O allauth 65.23.1 é instalado na
-  Fase 2, mas a API fica fechada pelo gate `ACCOUNTS_API_ENABLED=false`; Resend,
-  cadastro público operacional e tela de login ficam para a Fase 3.
+- A troca não cria usuário administrador real. O allauth 65.23.1 e o
+  django-anymail 15.3 são instalados nas Fases 2/3, mas a API fica fechada pelo
+  gate `ACCOUNTS_API_ENABLED=false`; Resend, cadastro público operacional e
+  tela de login dependem do checklist de ativação da Fase 3.
 - O `/admin/` existente continua ativo, mas esta fase não registra um
   `UserAdmin` próprio para `accounts.User`. O `django.contrib.auth.admin`
   tenta registrar o `auth.User` concreto; como ele está swapped, o
@@ -252,8 +254,9 @@ foi executada contra o banco ativo; apenas leituras de verificação. Os bancos
 de ensaio foram preservados.
 
 Comando (credenciais locais omitidas). A imagem da API precisa ser
-reconstruída com o `requirements.txt` da Fase 2 antes de executá-lo; o ensaio
-local desta fase foi executado em um venv isolado com a mesma versão fixada:
+reconstruída com o `requirements.txt` das Fases 2/3 antes de executá-lo; o
+ensaio local desta fase foi executado em um venv isolado com as mesmas
+versões fixadas:
 
 ```bash
 docker run --rm --network host --user "$(id -u):$(id -g)" \
@@ -297,6 +300,8 @@ as tabelas existentes e registrando o fato de verdade — sem `--fake`.
 
 Esta fase entrega o modelo, o manager, as constraints e a transição segura. A
 Fase 2 instala o allauth headless e monta a API atrás de um gate fechado; a
-tela de login pública, o envio real (Resend), confirmação/reset completos e a
-ativação operacional dependem da Fase 3 e devem consumir este modelo já
-estável, sem refazer a fundação do banco.
+Fase 3 entrega transporte Resend, templates e fluxos de confirmação/reset
+testados localmente. A tela de login pública, o envio real, o frontend das
+páginas de link e a ativação operacional continuam dependendo do checklist
+Resend e devem consumir este modelo já estável, sem refazer a fundação do
+banco.

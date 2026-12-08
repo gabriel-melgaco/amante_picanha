@@ -1,0 +1,10 @@
+Olá,
+
+Recebemos uma solicitação de conta ou recuperação de senha para {{ email }}, mas não há uma conta ativa cadastrada na Amante Picanha.
+
+Se quiser criar uma conta, acesse:
+{{ signup_url }}
+
+Se não foi você, ignore esta mensagem.
+
+Amante Picanha

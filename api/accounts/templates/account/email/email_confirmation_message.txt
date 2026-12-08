@@ -1,0 +1,10 @@
+Olá,
+
+Reenviamos a confirmação da sua conta na Amante Picanha.
+
+Para confirmar seu e-mail, acesse:
+{{ activate_url }}
+
+Este link expira em 3 dias. Se você não fez este pedido, ignore esta mensagem; a conta permanecerá sem confirmação.
+
+Amante Picanha

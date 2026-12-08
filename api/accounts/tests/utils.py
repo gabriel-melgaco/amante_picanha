@@ -1,4 +1,6 @@
 import json
+import re
+from urllib.parse import unquote
 
 from django.core import mail
 from django.core.cache import cache
@@ -8,6 +10,18 @@ from django.test import Client, TestCase, override_settings
 from allauth.account.models import EmailAddress
 
 from accounts.models import User
+
+
+def extract_confirmation_key(message):
+    match = re.search(r"/account/verify-email/([^/\s]+)", message.body)
+    assert match, "confirmation link missing"
+    return unquote(match.group(1))
+
+
+def extract_reset_key(message):
+    match = re.search(r"/account/password/reset/key/([^/\s]+)", message.body)
+    assert match, "reset link missing"
+    return unquote(match.group(1))
 
 
 @override_settings(

@@ -1,0 +1,10 @@
+Olá,
+
+Recebemos uma tentativa de cadastro na Amante Picanha com este e-mail, mas já existe uma conta para {{ email }}.
+
+Se foi você, use a recuperação de senha:
+{{ password_reset_url }}
+
+Se não foi você, ignore esta mensagem. Nenhuma alteração foi feita na conta.
+
+Amante Picanha

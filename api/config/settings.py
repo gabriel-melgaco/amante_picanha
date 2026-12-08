@@ -5,6 +5,12 @@ Everything is driven by environment variables (compose env_file / CI).
 import os
 from pathlib import Path
 
+from accounts.email import (
+    DUMMY_EMAIL_BACKEND,
+    validate_frontend_base_url,
+    validate_mailbox,
+)
+
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 SECRET_KEY = os.environ.get('DJANGO_SECRET_KEY', 'dev-insecure')
@@ -65,11 +71,32 @@ AUTHENTICATION_BACKENDS = [
     'allauth.account.auth_backends.AuthenticationBackend',
 ]
 
-# Keep the authentication API closed until Phase 3 (email delivery) is ready.
+# Keep the authentication API closed until email delivery is operational.
 ACCOUNTS_API_ENABLED = os.environ.get('ACCOUNTS_API_ENABLED', 'false').lower() == 'true'
-ACCOUNTS_FRONTEND_BASE_URL = os.environ.get(
-    'ACCOUNTS_FRONTEND_BASE_URL', 'http://localhost:5173'
-).rstrip('/')
+ACCOUNTS_FRONTEND_BASE_URL = validate_frontend_base_url(
+    os.environ.get('ACCOUNTS_FRONTEND_BASE_URL', 'http://localhost:5173')
+)
+
+EMAIL_BACKEND = os.environ.get('EMAIL_BACKEND', DUMMY_EMAIL_BACKEND)
+DEFAULT_FROM_EMAIL = validate_mailbox(
+    os.environ.get(
+        'DEFAULT_FROM_EMAIL', 'Amante Picanha <no-reply@localhost>'
+    ),
+    field='DEFAULT_FROM_EMAIL',
+)
+RESEND_API_KEY = os.environ.get('RESEND_API_KEY', '')
+RESEND_REPLY_TO = os.environ.get('RESEND_REPLY_TO', '')
+ANYMAIL = {
+    'RESEND_API_KEY': RESEND_API_KEY,
+    'REQUESTS_TIMEOUT': 10,
+}
+if RESEND_REPLY_TO:
+    ANYMAIL['SEND_DEFAULTS'] = {
+        'reply_to': [
+            validate_mailbox(RESEND_REPLY_TO, field='RESEND_REPLY_TO')
+        ],
+    }
+ACCOUNT_EMAIL_SUBJECT_PREFIX = '[Amante Picanha] '
 
 ACCOUNT_LOGIN_METHODS = {'email'}
 ACCOUNT_SIGNUP_FIELDS = ['email*', 'password1*']
@@ -77,6 +104,12 @@ ACCOUNT_USER_MODEL_USERNAME_FIELD = None
 ACCOUNT_UNIQUE_EMAIL = True
 ACCOUNT_EMAIL_VERIFICATION = 'mandatory'
 ACCOUNT_PREVENT_ENUMERATION = True
+ACCOUNT_EMAIL_CONFIRMATION_EXPIRE_DAYS = 3
+ACCOUNT_LOGIN_ON_EMAIL_CONFIRMATION = False
+ACCOUNT_EMAIL_UNKNOWN_ACCOUNTS = True
+ACCOUNT_EMAIL_NOTIFICATIONS = False
+ACCOUNT_LOGIN_ON_PASSWORD_RESET = False
+PASSWORD_RESET_TIMEOUT = 60 * 60
 ACCOUNT_ADAPTER = 'accounts.adapters.UserAccountAdapter'
 ACCOUNT_SIGNUP_FORM_CLASS = 'accounts.forms.ForbiddenFieldsSignupForm'
 

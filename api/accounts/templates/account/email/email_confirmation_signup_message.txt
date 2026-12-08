@@ -1,0 +1,10 @@
+Olá,
+
+Recebemos um pedido para criar uma conta na Amante Picanha com este e-mail.
+
+Para confirmar seu e-mail, acesse:
+{{ activate_url }}
+
+Este link expira em 3 dias. Se você não fez este pedido, ignore esta mensagem; a conta permanecerá sem confirmação.
+
+Amante Picanha

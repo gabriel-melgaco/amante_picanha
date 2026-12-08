@@ -1,19 +1,22 @@
-# Fase 2 — contrato HTTP de autenticação/sessão/autorização
+# Fase 2/3 — contrato HTTP de autenticação, confirmação e recuperação
 
 Data: 2026-12-08
-Status: implementação **local** e ensaiada. Não publicada, não commitada, não
-aplicada no banco ativo. `ACCOUNTS_API_ENABLED` permanece `false`.
+Status: Fases 2 e 3 **implementadas localmente e testadas em isolamento**.
+Não publicadas, não commitadas nesta entrega e não aplicadas no banco ativo.
+`ACCOUNTS_API_ENABLED` permanece `false`; nenhum e-mail real foi enviado.
 
 ## Versões fixadas
 
 - Django 5.2.20 (`Django>=5.2,<6`).
 - django-allauth **65.23.1**, extra `headless` (`pyjwt` incluído).
+- django-anymail **15.3** (backend Resend; `requests` como dependência).
 - PostgreSQL 17.11 no ensaio; Python 3.12.
 - O pacote foi inspecionado na versão instalada; endpoints e status abaixo
   vêm do código/OpenAPI dessa versão, não de suposição.
 
-`api/requirements.txt` fixa `django-allauth[headless]==65.23.1`. Não há JWT,
-token de app, CORS, `csrf_exempt` ou backend de autenticação paralelo.
+`api/requirements.txt` fixa `django-allauth[headless]==65.23.1` e
+`django-anymail==15.3`. Não há JWT, token de app, CORS, `csrf_exempt` ou
+backend de autenticação paralelo.
 
 ## Arquitetura
 
@@ -45,11 +48,13 @@ Prefixo real: `/api/auth/` → `/api/auth/browser/v1/...`.
 | POST | `/api/auth/browser/v1/auth/login` | JSON `{"email","password"}`. 200 verificado; 400 credenciais inválidas; 401 não verificado/inativo; 409 já autenticado; 429/400 rate limit; 403 CSRF. |
 | GET | `/api/auth/browser/v1/auth/session` | 200 autenticado; 401 anônimo/pendente; 410 sessão expirada. |
 | DELETE | `/api/auth/browser/v1/auth/session` | Logout; exige CSRF; 401 após remover a sessão; 403 sem CSRF. |
-| GET/POST | `/api/auth/browser/v1/auth/email/verify` | Montado pela biblioteca; não homologado nesta fase. |
-| POST | `/api/auth/browser/v1/auth/email/verify/resend` | Montado; 409 porque verificação por código está desligada. |
+| GET | `/api/auth/browser/v1/auth/email/verify` | Header `X-Email-Verification-Key`; 200 com dados da `EmailAddress`/usuário; **não** altera estado. |
+| POST | `/api/auth/browser/v1/auth/email/verify` | JSON `{"key"}`; confirma o e-mail; retorna **401 nativo** (continua anônimo), não 200; 400 chave inválida/expirada/reapresentada; 403 CSRF. |
+| POST | `/api/auth/browser/v1/auth/email/verify/resend` | 409 em modo link; só existe para verificação por código. |
 | GET/POST/PUT/PATCH/DELETE | `/api/auth/browser/v1/account/email` | PUT de reenvio foi exercitado; gestão completa de e-mails não homologada. |
-| POST | `/api/auth/browser/v1/auth/password/request` | 200 (não revela existência); 429 no limite; e-mail real não enviado nesta fase. |
-| GET/POST | `/api/auth/browser/v1/auth/password/reset` | Montado; fluxo completo não homologado. |
+| POST | `/api/auth/browser/v1/auth/password/request` | 200 genérico (conhecido/desconhecido/inativo); 429 no limite; envia recuperação ou “conta desconhecida”. |
+| GET | `/api/auth/browser/v1/auth/password/reset` | Header `X-Password-Reset-Key`; 200 com dados do usuário; não altera senha. |
+| POST | `/api/auth/browser/v1/auth/password/reset` | JSON `{"key","password"}`; redefine; retorna **401 nativo** (sem login); 400 chave/senha inválida; 403 CSRF. |
 | vários | `reauthenticate`, `account/password/change`, `code/...`, MFA/social | Montados pela biblioteca quando aplicável; não homologados. |
 
 Os endpoints nativos preservam o envelope e as mensagens localizadas do
@@ -187,9 +192,10 @@ também config, login, signup, session, logout, verify, resend, password,
 account email e o caminho `/api/auth/app/...`; não há rota alternativa
 escapando.
 
-Ativação pública exige a Fase 3 (provedor de e-mail/Resend, templates,
-verificação/reset completos e revisão de publicação). Não alterar a env do
-servidor ativo nesta fase.
+Ativação pública exige o checklist operacional do Resend, o frontend das
+páginas de confirmação/reset, a transição do banco ativo, HTTPS/proxy e cache
+compartilhado. A Fase 3 está implementada localmente, mas o gate e a env do
+servidor ativo continuam fechados.
 
 ## Segurança aplicada
 
@@ -211,9 +217,10 @@ servidor ativo nesta fase.
   banco permanece.
 - Estado de verificação é a `EmailAddress` primária da biblioteca; nenhum
   campo `verified` paralelo e nenhum novo usuário marcado como verificado.
-- E-mail em testes usa `locmem`; produção não foi configurada para envio real.
-  Falha simulada de transporte deixa o usuário pendente e não revela exceção,
-  senha nem e-mail quando `DEBUG=False`.
+- E-mail em testes usa `locmem` ou HTTP mockado; nenhum envio real. O backend
+  Resend está configurável, mas `EMAIL_BACKEND` default é dummy e o gate está
+  fechado. Falha simulada de transporte deixa o usuário pendente e não revela
+  exceção, senha, e-mail ou chave quando `DEBUG=False`.
 
 ## Rate limits
 
@@ -245,6 +252,105 @@ teste com headers XFF variados não contornou o limite. A fronteira
 Cloudflare/nginx deve ser configurada explicitamente na fase de publicação;
 não confiar cegamente em header do cliente.
 
+## Fase 3 — confirmação e recuperação
+
+### Configuração de e-mail
+
+- `EMAIL_BACKEND` default `django.core.mail.backends.dummy.EmailBackend`;
+  para envio real, `anymail.backends.resend.EmailBackend`.
+- `RESEND_API_KEY`, `DEFAULT_FROM_EMAIL` e `RESEND_REPLY_TO` são server-side.
+  Nenhum segredo vai ao Vite/React, fixtures, logs ou resposta HTTP.
+- `ANYMAIL={"REQUESTS_TIMEOUT": 10}`; sem retry automático e sem fila. Um
+  aceite `queued` do Resend não significa entrega na caixa postal.
+- `ACCOUNTS_FRONTEND_BASE_URL` é a única origem dos links; `Host`, `Origin`,
+  `next` e `X-Forwarded-*` do cliente não a substituem. Os templates não usam
+  `django_site.domain`.
+- O system check `accounts.E001..E005` bloqueia a ativação se o backend não
+  for Resend, faltar a chave, o remetente for placeholder, a URL não for
+  HTTPS com `DEBUG=False` ou `DEBUG=True`. Com o gate fechado, o check não
+  bloqueia o desenvolvimento.
+
+### Confirmação
+
+- `ACCOUNT_EMAIL_CONFIRMATION_EXPIRE_DAYS=3`,
+  `ACCOUNT_LOGIN_ON_EMAIL_CONFIRMATION=False`.
+- Cadastro retorna 401 pending e envia assunto
+  `[Amante Picanha] Confirme seu e-mail`, texto + HTML, link
+  `.../account/verify-email/{key}`, validade de 3 dias e instrução para
+  ignorar.
+- A chave no link é percent-encoded pela biblioteca; a futura página React
+  deve decodificar o segmento antes do `POST`.
+- `GET` no endpoint nativo com `X-Email-Verification-Key` só valida; o
+  `POST` mutável com CSRF confirma. O `POST` de sucesso retorna 401 nativo
+  (`meta.is_authenticated=false`), não 200.
+- Confirmar não autentica, nem no mesmo navegador. O login posterior é
+  obrigatório. A confirmação funciona em outro navegador, sem sessão
+  pendente.
+- Chave inválida, expirada ou reapresentada: 400
+  `invalid_or_expired_key`, sem segundo efeito. A chave confirma somente a
+  `EmailAddress` de origem.
+- Reenvio por link: nova tentativa de login com senha correta dispara o
+  e-mail, mas `confirm_email` limita a 1/60 s por e-mail e pode ignorar o
+  envio silenciosamente. `POST /auth/email/verify/resend` retorna 409 em
+  modo link; `PUT /account/email` só serve para usuário autenticado.
+- Cadastro duplicado mantém a resposta pending e envia “Sua conta já existe”
+  (link de recuperação, sem token). O mesmo limite de 60 s pode suprimir o
+  e-mail imediato.
+
+### Recuperação de senha
+
+- `PASSWORD_RESET_TIMEOUT=3600` (1 hora),
+  `ACCOUNT_LOGIN_ON_PASSWORD_RESET=False`.
+- `POST /auth/password/request` retorna 200 genérico para e-mail conhecido,
+  desconhecido ou inativo. Conhecido recebe link
+  `.../account/password/reset/key/{key}`; os demais recebem “conta
+  desconhecida” com link de cadastro, sem chave de reset.
+- `GET` no reset com `X-Password-Reset-Key` só valida e devolve dados do
+  usuário; não altera senha. O `POST` com `{"key","password"}` aplica os
+  validadores Django e retorna 401 nativo, sem login automático.
+- Chave inválida/expirada, senha fraca e reutilização retornam 400. A senha
+  antiga deixa de funcionar; a nova funciona; a chave é inválida após a
+  alteração.
+- Sessões anteriores são invalidadas pelo hash de autenticação do Django.
+  A sessão que fez o reset continua anônima. `is_active`, `is_staff`,
+  `is_superuser`, e-mail e `EmailAddress.verified` não são alterados.
+- Conta inativa: pedido retorna 200 genérico e “conta desconhecida”; uma
+  chave emitida antes da desativação ainda troca a senha, mas a conta
+  permanece inativa e o login continua 401. Conta não verificada que reseta
+  a senha continua não verificada e o login continua pending.
+- Chave válida expõe ao portador os dados básicos do usuário no `GET`;
+  isso é inerente ao link de reset e deve ser tratado como segredo.
+
+### Templates
+
+Sobrescritos em `api/accounts/templates/account/email/`:
+
+| Template | Uso |
+|---|---|
+| `email_confirmation_signup_*` | confirmação do cadastro |
+| `email_confirmation_*` | confirmação reenviada por login |
+| `password_reset_key_*` | recuperação de senha |
+| `account_already_exists_*` | cadastro duplicado / anti-enumeração |
+| `unknown_account_*` | e-mail sem conta |
+
+Todos têm texto e HTML equivalentes, identidade “Amante Picanha”, validade
+explícita e instrução para ignorar. Valores interpolados são escapados;
+nenhum template contém senha, flags administrativas, dados comerciais ou
+token fora do link. `ACCOUNT_EMAIL_NOTIFICATIONS=False`: não há e-mail
+extra de “senha alterada” nesta fase.
+
+### Transporte e limites
+
+- django-anymail 15.3; sucesso `queued`, sem retry em 401/403/429/5xx,
+  timeout ou falha de conexão; uma tentativa por ação.
+- Sem idempotência automática nesta fase. Se retry for adicionado, usar
+  `Idempotency-Key` do Resend (janela de 24 h), com chave estável e sem PII.
+- Falha de envio no signup retorna 500 sanitizado, deixa o usuário comum
+  pendente e não verifica o e-mail. O reenvio é uma nova ação explícita,
+  limitada pelo allauth.
+- Envio síncrono no processo web: sem fila durável, sem garantia de entrega
+  e sem observabilidade de bounce/complaint. Esses itens ficam fora desta
+  fase.
 ## Migrations e ativação operacional
 
 O allauth adiciona `account.0001..0009` e `sites.0001..0002`. Elas foram
@@ -252,39 +358,51 @@ aplicadas somente em bancos isolados. O banco ativo continua com as 18
 migrations históricas, sem tabelas `accounts_*`, `account_emailaddress` ou
 `django_site`; nenhuma migration foi aplicada nele.
 
-O runbook da Fase 1 foi atualizado: o migrate final agora aplica
-`account`/`sites` **depois** da adoção de `accounts.0001`; a segunda execução
-é no-op. `entrypoint.sh` continua auto-migrando: não iniciar/reconstruir a API
-antes da transição. A API fica fechada pelo gate mesmo após a transição; a
-ativação pública é a Fase 3.
+A Fase 3 não adiciona migrations. O runbook da Fase 1/2 foi atualizado: o
+migrate final aplica `account`/`sites` **depois** da adoção de
+`accounts.0001`; a segunda execução é no-op. `entrypoint.sh` continua
+auto-migrando: não iniciar/reconstruir a API antes da transição. A API fica
+fechada pelo gate mesmo após a transição; a ativação pública depende do
+frontend, do checklist Resend e da revisão de proxy/cache.
 
 ## Testes executados
 
 - `manage.py test accounts --keepdb --noinput -v 2`:
-  **63 testes, OK**, exit 0, banco de teste PostgreSQL isolado.
-- `manage.py check`: exit 0.
-- `manage.py makemigrations --check --dry-run`: exit 0.
+  **108 testes, OK**, exit 0, banco de teste PostgreSQL isolado (63 da Fase 2
+  + 45 da Fase 3).
+- `manage.py check`: exit 0, sem issues.
+- `manage.py makemigrations --check --dry-run`: `No changes detected`, exit 0.
+- `manage.py migrate --plan` no banco de teste migrado: nenhuma operação
+  planejada, exit 0.
 - Ensaio de migrations (`rehearse_migrations.py`) adaptado para allauth/sites:
   instalação nova, transição legado, recusa segura e idempotência —
   `ALL SCENARIOS PASSED`, exit 0.
 - `git diff --check`: exit 0.
 
-A primeira execução da suíte nova (62 testes, antes do teste de rotação de
-CSRF) teve 3 falhas de asserção de contrato: token CSRF usado em um `Client` diferente, status real de login
-inativo (401 nativo, não 400) e comparação de cookie seguro contra o `DEBUG`
-forçado pelo runner. As asserções foram corrigidas para refletir o contrato
-pinado; a suíte final passou 63/63.
+A primeira execução da suíte nova da Fase 2 (62 testes, antes do teste de
+rotação de CSRF) teve 3 falhas de asserção de contrato: token CSRF usado em
+um `Client` diferente, status real de login inativo (401 nativo, não 400) e
+comparação de cookie seguro contra o `DEBUG` forçado pelo runner. As
+asserções foram corrigidas para refletir o contrato pinado; a suíte final da
+Fase 2 passou 63/63.
+
+Na Fase 3, os testes de fluxo nativo que já passavam por comportamento da
+biblioteca foram registrados como caracterização, não como RED artificial. O
+RED real foi capturado para os validadores/check de e-mail, templates e
+transporte Anymail (dependência ausente antes da instalação).
 
 ## Não homologado nesta fase
 
-- Tela/login visual React; nenhum frontend alterado.
+- Tela/login visual React e as páginas de confirmação/reset; nenhum frontend
+  alterado. O contrato e os e-mails existem, a UI não.
+- Envio real pelo Resend, domínio/remetente verificado, DNS, teste autorizado
+  de recebimento, bounce/complaint, supressão e fila durável.
 - Google/OAuth/social.
-- Resend, templates finais, envio real, recuperação completa, confirmação por
-  link exercitada pela UI.
 - `create_admin`, painel administrativo, CRUD administrativo.
 - App/JWT/tokens móveis; endpoints `/api/auth/app/` não são montados.
 - Gestão completa de e-mail, troca de senha, MFA, login por código.
 - Rate limit global multiworker; cache compartilhado.
+- Ativação pública, deploy e migração do banco ativo.
 
 ## Notas para o React (fase futura)
 
@@ -303,7 +421,19 @@ pinado; a suíte final passou 63/63.
    403 confirmação pendente/inativo.
 7. `DELETE /api/auth/browser/v1/auth/session` com CSRF; 401 nativo após logout
    é o estado deslogado esperado.
-8. O gate 503 é temporário até a Fase 3; não tratar como erro de credenciais.
+8. O gate 503 é temporário até a ativação; não tratar como erro de
+   credenciais.
+9. Confirmação: a página `/account/verify-email/{key}` decodifica o segmento,
+   faz `GET` com `X-Email-Verification-Key` para validar e só então `POST`
+   com CSRF para confirmar. O `POST` de sucesso é 401 anônimo; não criar
+   sessão nem trocar o cookie. Depois, pedir login.
+10. Reset: a página `/account/password/reset/key/{key}` decodifica a chave,
+    faz `GET` com `X-Password-Reset-Key`, coleta a nova senha e faz `POST`
+    com CSRF. O sucesso é 401 anônimo; login posterior é obrigatório.
+11. Não carregar analytics no caminho sensível; remover a chave da URL após
+    o processamento e usar `Referrer-Policy` restritiva. O token completo
+    nunca deve ir para logs, diagnóstico, access logs de proxy/CDN ou
+    armazenamento do navegador.
 
 ## Limitações e riscos conhecidos
 
@@ -311,9 +441,13 @@ pinado; a suíte final passou 63/63.
   retornam JSON.
 - Login inativo com senha correta retorna 401 nativo (sem usuário), não o 400
   genérico; continua sem sessão e sem enumeração.
-- O `django_site` default pode precisar de domínio correto antes de e-mails
-  reais; nesta fase não há envio real.
+- Confirmação e reset bem-sucedidos retornam 401 nativo, não 200, porque não
+  autenticam. O frontend precisa tratar esse status como sucesso funcional.
+- A chave de confirmação no link é percent-encoded; a de reset deve ser
+  tratada como opaca e também decodificada.
 - O site/admin não recebeu `UserAdmin` para `accounts.User`.
 - O banco ativo ainda está no estado legado; a transição e as migrations
   allauth são pré-requisito de qualquer ativação.
+- Resend, domínio verificado, DNS, teste real de recebimento e
+  bounce/complaint não foram executados; o aceite da API não é entrega.
 - Nenhum deploy, commit, push ou restart foi executado nesta fase.
