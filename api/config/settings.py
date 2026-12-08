@@ -1,6 +1,6 @@
 """
-Django settings — ambiente only, sem apps próprios.
-Tudo dirigido por env vars (compose env_file / CI).
+Django settings.
+Everything is driven by environment variables (compose env_file / CI).
 """
 import os
 from pathlib import Path
@@ -12,6 +12,7 @@ DEBUG = os.environ.get('DJANGO_DEBUG', 'true').lower() != 'false'
 ALLOWED_HOSTS = [h.strip() for h in os.environ.get('DJANGO_ALLOWED_HOSTS', 'localhost,127.0.0.1').split(',') if h.strip()]
 
 INSTALLED_APPS = [
+    'accounts',
     'django.contrib.admin',
     'django.contrib.auth',
     'django.contrib.contenttypes',
@@ -49,6 +50,8 @@ TEMPLATES = [
 ]
 
 WSGI_APPLICATION = 'config.wsgi.application'
+
+AUTH_USER_MODEL = 'accounts.User'
 
 DATABASES = {
     'default': {
