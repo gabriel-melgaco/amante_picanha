@@ -181,10 +181,10 @@ O `web` é recriado; o volume não guarda dados, então não há migração.
 O Nginx encaminha `/admin/`, `/static/` e `/api/` para `api:8000`. Sem esse
 proxy, o `try_files` da SPA devolve o `index.html` do React em `/admin/`.
 
-O host público precisa estar em `DJANGO_ALLOWED_HOSTS`. Com
-`DJANGO_DEBUG=false`, o `runserver` não serve os estáticos do admin; nesse
-caso use `collectstatic` + WhiteNoise ou um `alias` do Nginx para
-`staticfiles`.
+O host público precisa estar em `DJANGO_ALLOWED_HOSTS`. Os estáticos do
+admin são coletados no build da imagem da API (`collectstatic`) e servidos
+pelo WhiteNoise em `/static/`; com `DJANGO_DEBUG=false` eles continuam
+funcionando.
 
 O admin continua sendo uma área Django separada da API de contas; não há
 painel React nesta fase.
