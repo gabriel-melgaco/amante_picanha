@@ -78,5 +78,13 @@ jobs:
       - name: Pull e rebuild no servidor
         run: |
           cd ~/amante_picanha
+          # The self-hosted checkout may hold manual work. Preserve it in a
+          # recoverable stash instead of letting git pull abort or discarding it.
+          if [ -n "$(git status --porcelain)" ]; then
+            git -c user.name="CI deploy" -c user.email="ci@localhost" \
+              stash push --include-untracked \
+              -m "deploy-autostash $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            git stash show --stat 'stash@{0}'
+          fi
           git pull
           docker compose up -d --build web
