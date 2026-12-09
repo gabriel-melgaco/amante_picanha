@@ -53,7 +53,7 @@ class GoogleEndpointTests(GoogleAPITestCase):
         body = self.client.get(GOOGLE_LINK_URL).json()
         self.assertEqual(
             body,
-            {"linked": False, "can_connect": True, "reauthenticated": False},
+            {"linked": False, "can_connect": True, "prompt_required": True, "reauthenticated": False},
         )
 
         EmailAddress.objects.filter(user=user, primary=True).update(verified=False)
@@ -72,23 +72,45 @@ class GoogleEndpointTests(GoogleAPITestCase):
         body = self.client.get(GOOGLE_LINK_URL).json()
         self.assertEqual(
             body,
-            {"linked": True, "can_connect": False, "reauthenticated": False},
+            {"linked": True, "can_connect": False, "prompt_required": False, "reauthenticated": False},
         )
         response = self.client.delete("/api/auth/browser/v1/account/providers")
         self.assertEqual(response.status_code, 403)
         self.assertTrue(SocialAccount.objects.filter(user=user).exists())
 
-    def test_google_link_endpoint_is_get_only(self):
+    def test_prompt_is_marked_seen_with_csrf_and_persists(self):
         user = self.make_verified_user()
         self.client.force_login(user)
+        self.assertTrue(self.client.get(GOOGLE_LINK_URL).json()["prompt_required"])
+
         token = self.csrf_token()
-        response = self.client.post(
-            GOOGLE_LINK_URL,
-            data="{}",
-            content_type="application/json",
-            HTTP_X_CSRFTOKEN=token,
+        response = self.client.post(GOOGLE_LINK_URL, HTTP_X_CSRFTOKEN=token)
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.json()["prompt_required"])
+        user.refresh_from_db()
+        self.assertTrue(user.google_link_prompt_seen)
+        self.assertFalse(self.client.get(GOOGLE_LINK_URL).json()["prompt_required"])
+
+    def test_prompt_post_without_csrf_does_not_mark_seen(self):
+        user = self.make_verified_user()
+        self.client.force_login(user)
+        response = self.client.post(GOOGLE_LINK_URL)
+        self.assertEqual(response.status_code, 403)
+        user.refresh_from_db()
+        self.assertFalse(user.google_link_prompt_seen)
+
+    def test_non_gmail_local_account_is_not_eligible(self):
+        user = self.create_user("person@example.com", PASSWORD, verified=True)
+        self.client.force_login(user)
+        self.assertEqual(
+            self.client.get(GOOGLE_LINK_URL).json(),
+            {
+                "linked": False,
+                "can_connect": False,
+                "prompt_required": False,
+                "reauthenticated": False,
+            },
         )
-        self.assertEqual(response.status_code, 405)
 
     def test_config_and_link_are_no_store(self):
         config = self.client.get(CONFIG_URL)

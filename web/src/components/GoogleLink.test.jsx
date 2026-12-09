@@ -14,10 +14,24 @@ vi.mock('../api/accounts.js', async () => {
   return {
     ...actual,
     fetchGoogleLink: vi.fn(),
+    markGooglePromptSeen: vi.fn(),
   }
 })
 
-import { fetchGoogleLink } from '../api/accounts.js'
+import { fetchGoogleLink, markGooglePromptSeen } from '../api/accounts.js'
+
+const promptState = {
+  kind: 'ok',
+  linked: false,
+  can_connect: true,
+  prompt_required: true,
+  reauthenticated: false,
+}
+
+const dismissedState = {
+  ...promptState,
+  prompt_required: false,
+}
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -25,12 +39,8 @@ beforeEach(() => {
     googleEnabled: true,
     reauthenticate: vi.fn(),
   }
-  fetchGoogleLink.mockResolvedValue({
-    kind: 'ok',
-    linked: false,
-    can_connect: true,
-    reauthenticated: false,
-  })
+  fetchGoogleLink.mockResolvedValue(promptState)
+  markGooglePromptSeen.mockResolvedValue(dismissedState)
 })
 
 describe('GoogleLink', () => {
@@ -41,39 +51,31 @@ describe('GoogleLink', () => {
     expect(fetchGoogleLink).not.toHaveBeenCalled()
   })
 
-  it('shows the authorized linked state without an unlink control', async () => {
-    fetchGoogleLink.mockResolvedValue({
-      kind: 'ok',
-      linked: true,
-      can_connect: false,
-      reauthenticated: true,
-    })
+  it('asks once and dismisses without showing the password form', async () => {
+    const user = userEvent.setup()
     render(<GoogleLink />)
 
-    expect(await screen.findByText(/Google vinculado/i)).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /desvincular/i })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /vincular google/i })).not.toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: /Vincular conta Google/i })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Agora não' }))
+
+    expect(markGooglePromptSeen).toHaveBeenCalledTimes(1)
+    expect(await screen.findByRole('button', { name: 'Vincular Google' })).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: /Vincular conta Google/i })).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Senha')).not.toBeInTheDocument()
   })
 
-  it('requires a recent password reauthentication before offering connect', async () => {
+  it('opens the password reauthentication only after choosing to link', async () => {
     const user = userEvent.setup()
     auth.reauthenticate.mockResolvedValue({ kind: 'reauthenticated', status: 200 })
     fetchGoogleLink
-      .mockResolvedValueOnce({
-        kind: 'ok',
-        linked: false,
-        can_connect: true,
-        reauthenticated: false,
-      })
-      .mockResolvedValueOnce({
-        kind: 'ok',
-        linked: false,
-        can_connect: true,
-        reauthenticated: true,
-      })
+      .mockResolvedValueOnce(promptState)
+      .mockResolvedValueOnce({ ...promptState, reauthenticated: true, prompt_required: false })
     render(<GoogleLink />)
 
-    expect(await screen.findByRole('button', { name: 'Confirmar senha' })).toBeInTheDocument()
+    await user.click(await screen.findByRole('button', { name: 'Vincular Google' }))
+    expect(markGooglePromptSeen).toHaveBeenCalledTimes(1)
+    expect(await screen.findByLabelText('Senha')).toBeInTheDocument()
+
     await user.type(screen.getByLabelText('Senha'), 'StrongPass-123')
     await user.click(screen.getByRole('button', { name: 'Confirmar senha' }))
 
@@ -81,11 +83,36 @@ describe('GoogleLink', () => {
     expect(await screen.findByRole('button', { name: 'Vincular Google' })).toBeInTheDocument()
   })
 
-  it('shows a safe error for a wrong password and keeps the form usable', async () => {
+  it('shows a manual link option after the prompt was dismissed', async () => {
+    const user = userEvent.setup()
+    fetchGoogleLink.mockResolvedValue(dismissedState)
+    render(<GoogleLink />)
+
+    await user.click(await screen.findByRole('button', { name: 'Vincular Google' }))
+    expect(await screen.findByLabelText('Senha')).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: /Vincular conta Google/i })).not.toBeInTheDocument()
+  })
+
+  it('shows the authorized linked state without an unlink control', async () => {
+    fetchGoogleLink.mockResolvedValue({
+      kind: 'ok',
+      linked: true,
+      can_connect: false,
+      prompt_required: false,
+      reauthenticated: true,
+    })
+    render(<GoogleLink />)
+
+    expect(await screen.findByText(/Google vinculado/i)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /desvincular/i })).not.toBeInTheDocument()
+  })
+
+  it('shows a safe error for a wrong password after the prompt', async () => {
     const user = userEvent.setup()
     auth.reauthenticate.mockResolvedValue({ kind: 'invalid', status: 400 })
     render(<GoogleLink />)
 
+    await user.click(await screen.findByRole('button', { name: 'Vincular Google' }))
     await user.type(await screen.findByLabelText('Senha'), 'wrong')
     await user.click(screen.getByRole('button', { name: 'Confirmar senha' }))
 
@@ -101,16 +128,17 @@ describe('GoogleLink', () => {
     expect(screen.getByRole('button', { name: 'Tentar de novo' })).toBeInTheDocument()
   })
 
-  it('does not offer connect for a Google-only account without a usable password', async () => {
+  it('hides the whole option for a non-Gmail local account', async () => {
     fetchGoogleLink.mockResolvedValue({
       kind: 'ok',
       linked: false,
       can_connect: false,
-      reauthenticated: true,
+      prompt_required: false,
+      reauthenticated: false,
     })
-    render(<GoogleLink />)
+    const { container } = render(<GoogleLink />)
 
     await waitFor(() => expect(fetchGoogleLink).toHaveBeenCalled())
-    expect(screen.queryByRole('button', { name: 'Vincular Google' })).not.toBeInTheDocument()
+    expect(container).toBeEmptyDOMElement()
   })
 })

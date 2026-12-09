@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { fetchGoogleLink } from '../api/accounts.js'
+import { fetchGoogleLink, markGooglePromptSeen } from '../api/accounts.js'
 import { commonMessage } from '../auth/messages.js'
 import { useAuth } from '../auth/useAuth.js'
 import AuthAlert from './AuthAlert.jsx'
@@ -10,12 +10,14 @@ const initialState = {
   status: 'loading',
   linked: false,
   can_connect: false,
+  prompt_required: false,
   reauthenticated: false,
 }
 
 export default function GoogleLink() {
   const { googleEnabled, reauthenticate } = useAuth()
   const [state, setState] = useState(initialState)
+  const [showLinkFlow, setShowLinkFlow] = useState(false)
   const [password, setPassword] = useState('')
   const [alert, setAlert] = useState('')
   const [pending, setPending] = useState(false)
@@ -28,6 +30,7 @@ export default function GoogleLink() {
         status: 'ready',
         linked: result.linked,
         can_connect: result.can_connect,
+        prompt_required: result.prompt_required,
         reauthenticated: result.reauthenticated,
       })
       return
@@ -92,6 +95,39 @@ export default function GoogleLink() {
 
   if (!state.can_connect) return null
 
+  async function handleDismiss() {
+    if (pending) return
+    setPending(true)
+    setAlert('')
+    const result = await markGooglePromptSeen()
+    if (!mounted.current) return
+    if (result.kind === 'ok') {
+      applyResult(result)
+    } else {
+      setAlert(
+        result.kind === 'unauthenticated'
+          ? 'Sua sessão não está ativa. Entre novamente.'
+          : commonMessage(result, 'Não foi possível salvar sua escolha. Tente novamente.'),
+      )
+    }
+    setPending(false)
+  }
+
+  async function handleStartLink() {
+    if (pending) return
+    setShowLinkFlow(true)
+    setPending(true)
+    setAlert('')
+    const result = await markGooglePromptSeen()
+    if (!mounted.current) return
+    if (result.kind === 'ok') {
+      applyResult(result)
+    } else if (result.kind === 'unauthenticated') {
+      setAlert('Sua sessão não está ativa. Entre novamente.')
+    }
+    setPending(false)
+  }
+
   async function handleReauthenticate(event) {
     event.preventDefault()
     if (pending) return
@@ -116,6 +152,57 @@ export default function GoogleLink() {
           : commonMessage(result, 'Não foi possível confirmar sua senha.'),
     )
     setPending(false)
+  }
+
+  if (state.prompt_required && !showLinkFlow) {
+    return (
+      <div className="account-google account-google-prompt">
+        <h2 className="account-google-title">Vincular conta Google?</h2>
+        <AuthAlert tone="error">{alert}</AuthAlert>
+        <p className="account-google-hint">
+          Sua conta usa um endereço Gmail. Você pode vincular o Google para
+          entrar com um clique. Essa pergunta aparece apenas uma vez.
+        </p>
+        <div className="account-actions">
+          <button
+            className="account-submit"
+            type="button"
+            onClick={handleStartLink}
+            disabled={pending}
+          >
+            {pending ? 'Preparando…' : 'Vincular Google'}
+          </button>
+          <button
+            className="account-secondary"
+            type="button"
+            onClick={handleDismiss}
+            disabled={pending}
+          >
+            {pending ? 'Salvando…' : 'Agora não'}
+          </button>
+        </div>
+      </div>
+    )
+  }
+
+  if (!showLinkFlow) {
+    return (
+      <div className="account-google">
+        <AuthAlert tone="error">{alert}</AuthAlert>
+        <p className="account-google-hint">
+          Você pode vincular sua conta Google a esta conta Gmail.
+        </p>
+        <div className="account-actions">
+          <button
+            className="account-secondary"
+            type="button"
+            onClick={() => setShowLinkFlow(true)}
+          >
+            Vincular Google
+          </button>
+        </div>
+      </div>
+    )
   }
 
   return (

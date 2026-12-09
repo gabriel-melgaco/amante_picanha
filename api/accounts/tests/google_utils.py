@@ -232,5 +232,5 @@ class GoogleAPITestCase(APITestCase):
         _, query = self.start_google("login")
         return self.google_callback(query["state"][0])
 
-    def make_verified_user(self, email="local@example.com", password="StrongPass-123"):
+    def make_verified_user(self, email="gmail.user@gmail.com", password="StrongPass-123"):
         return self.create_user(email, password, verified=True)

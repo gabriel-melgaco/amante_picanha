@@ -269,6 +269,14 @@ def assert_final_schema(dbname):
     check(columns["email"] == "NO", "accounts_user.email must be NOT NULL")
     check("username" not in columns, "accounts_user.username must not exist")
     check(
+        "google_link_prompt_seen" in columns,
+        "accounts_user.google_link_prompt_seen is missing",
+    )
+    check(
+        columns["google_link_prompt_seen"] == "NO",
+        "accounts_user.google_link_prompt_seen must be NOT NULL",
+    )
+    check(
         column_type(dbname, "accounts_user", "id") == "bigint",
         "accounts_user.id must be bigint",
     )
@@ -322,6 +330,10 @@ def assert_final_schema(dbname):
     check(
         ("accounts", "0001_initial") in migration_set(dbname),
         "accounts.0001_initial is not recorded as applied",
+    )
+    check(
+        ("accounts", "0002_user_google_link_prompt_seen") in migration_set(dbname),
+        "accounts.0002_user_google_link_prompt_seen is not recorded as applied",
     )
 
 
@@ -589,6 +601,7 @@ def scenario_legacy():
         loader = MigrationLoader(connection)
         loader.check_consistent_history(connection)
         assert ("accounts", "0001_initial") in loader.applied_migrations
+        assert ("accounts", "0002_user_google_link_prompt_seen") in loader.applied_migrations
         parents = loader.graph.node_map[("admin", "0001_initial")].parents
         assert ("accounts", "0001_initial") in parents, parents
         print("MIGRATION_LOADER_OK")

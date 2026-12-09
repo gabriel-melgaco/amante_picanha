@@ -21,6 +21,11 @@ GOOGLE_ERROR_EMAIL_VERIFICATION_REQUIRED = "google_email_verification_required"
 GOOGLE_ERROR_REAUTHENTICATION_REQUIRED = "google_reauthentication_required"
 GOOGLE_ERROR_REAUTHENTICATION_UNAVAILABLE = "google_reauthentication_unavailable"
 GOOGLE_ERROR_LINK_CONFLICT = "google_link_conflict"
+GOOGLE_ERROR_NOT_ELIGIBLE = "google_link_not_eligible"
+
+
+def is_gmail_address(email: str | None) -> bool:
+    return bool(email) and email.strip().lower().endswith("@gmail.com")
 
 
 def _google_app_config() -> dict:

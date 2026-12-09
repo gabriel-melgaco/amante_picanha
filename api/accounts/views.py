@@ -11,7 +11,7 @@ from allauth.account.internal.flows.reauthentication import (
 )
 from allauth.socialaccount.models import SocialAccount
 
-from .google import GOOGLE_PROVIDER_ID, google_oauth_ready
+from .google import GOOGLE_PROVIDER_ID, google_oauth_ready, is_gmail_address
 from .permissions import can_access_admin, has_verified_primary_email
 
 
@@ -115,7 +115,9 @@ class AdminAccessView(GetOnlyView):
         return private_json({"allowed": True})
 
 
-class GoogleLinkView(GetOnlyView):
+class GoogleLinkView(View):
+    http_method_names = ["get", "post"]
+
     def dispatch(self, request, *args, **kwargs):
         if not getattr(settings, "ACCOUNTS_API_ENABLED", False):
             return api_disabled_response()
@@ -129,23 +131,25 @@ class GoogleLinkView(GetOnlyView):
             return error_response(405, "method_not_allowed", "Método não permitido.")
         return super().dispatch(request, *args, **kwargs)
 
-    def get(self, request):
+    def _authorized_user(self, request):
         user = request.user
         if not user.is_authenticated:
-            return error_response(
+            return None, error_response(
                 401,
                 "authentication_required",
                 "Autenticação necessária.",
             )
         if not user.is_active:
-            return error_response(403, "account_inactive", "Conta inativa.")
+            return None, error_response(403, "account_inactive", "Conta inativa.")
         if not has_verified_primary_email(user):
-            return error_response(
+            return None, error_response(
                 403,
                 "email_verification_required",
                 "É necessário confirmar o e-mail.",
             )
+        return user, None
 
+    def _state(self, request, user):
         linked = SocialAccount.objects.filter(
             user=user,
             provider=GOOGLE_PROVIDER_ID,
@@ -153,11 +157,26 @@ class GoogleLinkView(GetOnlyView):
         can_connect = bool(
             not linked
             and user.has_usable_password()
+            and is_gmail_address(user.email)
         )
-        return private_json(
-            {
-                "linked": linked,
-                "can_connect": can_connect,
-                "reauthenticated": did_recently_reauthenticate(request),
-            }
-        )
+        return {
+            "linked": linked,
+            "can_connect": can_connect,
+            "prompt_required": can_connect and not user.google_link_prompt_seen,
+            "reauthenticated": did_recently_reauthenticate(request),
+        }
+
+    def get(self, request):
+        user, error = self._authorized_user(request)
+        if error:
+            return error
+        return private_json(self._state(request, user))
+
+    def post(self, request):
+        user, error = self._authorized_user(request)
+        if error:
+            return error
+        if not user.google_link_prompt_seen:
+            user.google_link_prompt_seen = True
+            user.save(update_fields=["google_link_prompt_seen"])
+        return private_json(self._state(request, user))

@@ -218,6 +218,7 @@ export async function fetchGoogleLink({ signal } = {}) {
       kind: 'ok',
       linked: result.data.linked,
       can_connect: result.data.can_connect === true,
+      prompt_required: result.data.prompt_required === true,
       reauthenticated: result.data.reauthenticated === true,
     }
   }
@@ -225,6 +226,21 @@ export async function fetchGoogleLink({ signal } = {}) {
   if (result.status === 403 && errorCode(result.data) === 'email_verification_required') {
     return { kind: 'verification_required', status: 403 }
   }
+  return failure(result)
+}
+
+export async function markGooglePromptSeen({ signal } = {}) {
+  const result = await mutate(ENDPOINTS.googleLink, { method: 'POST', signal })
+  if (result.ok && typeof result.data?.linked === 'boolean') {
+    return {
+      kind: 'ok',
+      linked: result.data.linked,
+      can_connect: result.data.can_connect === true,
+      prompt_required: result.data.prompt_required === true,
+      reauthenticated: result.data.reauthenticated === true,
+    }
+  }
+  if (result.status === 401) return { kind: 'unauthenticated', status: 401 }
   return failure(result)
 }
 

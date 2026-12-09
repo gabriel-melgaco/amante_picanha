@@ -11,6 +11,7 @@ from .managers import UserManager, normalize_email
 class User(AbstractUser):
     username = None
     email = models.EmailField(_("email address"), unique=True)
+    google_link_prompt_seen = models.BooleanField(default=False)
     groups = models.ManyToManyField(
         "auth.Group",
         verbose_name=_("groups"),

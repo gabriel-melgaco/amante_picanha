@@ -224,6 +224,17 @@ class GoogleConnectTests(GoogleAPITestCase):
         self.google.claims = claims
         return self.start_google("connect")
 
+    def test_non_gmail_local_account_cannot_connect_google(self):
+        user = self.make_verified_user("person@example.com")
+        self.client.force_login(user)
+        self.assertEqual(self.reauth().status_code, 200)
+
+        _, query = self.start_connect({"sub": "google-sub-2", "email": "linked@example.com"})
+        response = self.google_callback(query["state"][0])
+
+        self.assertEqual(error_code(response), "google_link_not_eligible")
+        self.assertEqual(SocialAccount.objects.count(), 0)
+
     def test_connect_requires_reauthentication(self):
         user = self.make_verified_user()
         self.client.force_login(user)
@@ -252,7 +263,7 @@ class GoogleConnectTests(GoogleAPITestCase):
             "/account/google/return/connect",
         )
         user.refresh_from_db()
-        self.assertEqual(user.email, "local@example.com")
+        self.assertEqual(user.email, "gmail.user@gmail.com")
         self.assertEqual(user.first_name, "Local")
         self.assertTrue(user.check_password(PASSWORD))
         link = SocialAccount.objects.get(user=user)
@@ -263,7 +274,7 @@ class GoogleConnectTests(GoogleAPITestCase):
         status = self.client.get(GOOGLE_LINK_URL).json()
         self.assertEqual(
             status,
-            {"linked": True, "can_connect": False, "reauthenticated": True},
+            {"linked": True, "can_connect": False, "prompt_required": False, "reauthenticated": True},
         )
 
     def test_connect_anonymous_inactive_and_unverified_local_are_refused(self):
@@ -274,7 +285,7 @@ class GoogleConnectTests(GoogleAPITestCase):
         )
         self.assertEqual(SocialAccount.objects.count(), 0)
 
-        inactive = self.make_verified_user("inactive@example.com")
+        inactive = self.make_verified_user("inactive@gmail.com")
         inactive.is_active = False
         inactive.save(update_fields=["is_active"])
         self.client.force_login(inactive)
@@ -287,7 +298,7 @@ class GoogleConnectTests(GoogleAPITestCase):
         inactive.refresh_from_db()
         self.assertFalse(inactive.is_active)
 
-        unverified = self.create_user("unverified@example.com", PASSWORD, verified=False)
+        unverified = self.create_user("unverified@gmail.com", PASSWORD, verified=False)
         self.client.force_login(unverified)
         self.client.session["account_authentication_methods"] = [
             {"method": "password", "reauthenticated": True, "at": timezone.now().timestamp()}
@@ -326,7 +337,7 @@ class GoogleConnectTests(GoogleAPITestCase):
             uid="google-sub-other",
             extra_data={},
         )
-        current = self.make_verified_user("current@example.com")
+        current = self.make_verified_user("current@gmail.com")
         self.client.force_login(current)
         self.assertEqual(self.reauth().status_code, 200)
 
@@ -340,7 +351,7 @@ class GoogleConnectTests(GoogleAPITestCase):
 
     def test_connect_third_account_email_collision_is_blocked(self):
         other = self.make_verified_user("third@example.com")
-        current = self.make_verified_user("current@example.com")
+        current = self.make_verified_user("current@gmail.com")
         self.client.force_login(current)
         self.assertEqual(self.reauth().status_code, 200)
 

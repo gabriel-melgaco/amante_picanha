@@ -142,6 +142,17 @@ Adapter `accounts.social.UserSocialAccountAdapter`
   `Vincular Google` após reautenticação por senha, sem botão de desvincular.
 - Carrinho continua no `localStorage` atual, intocado durante o redirect.
 
+### Ajuste de UX posterior
+
+- O convite para vincular o Google é feito **uma vez por conta**, não por
+  sessão: `User.google_link_prompt_seen` (migration `accounts.0002`).
+- O convite e a opção de vinculação só aparecem quando o e-mail primário da
+  conta local termina em `@gmail.com`; o backend também recusa novo
+  `process=connect` de conta local não-Gmail.
+- Depois de “Agora não”, o formulário de reautenticação não aparece mais
+  automaticamente; fica apenas uma opção discreta `Vincular Google` para
+  quem quiser fazer isso depois.
+
 ## Notas de implementação
 
 - O callback usa um adapter próprio com `get_callback_url` fixo e verificação

@@ -32,10 +32,12 @@ from .google import (
     GOOGLE_ERROR_EMAIL_UNVERIFIED,
     GOOGLE_ERROR_EMAIL_VERIFICATION_REQUIRED,
     GOOGLE_ERROR_LINK_CONFLICT,
+    GOOGLE_ERROR_NOT_ELIGIBLE,
     GOOGLE_ERROR_REAUTHENTICATION_REQUIRED,
     GOOGLE_ERROR_REAUTHENTICATION_UNAVAILABLE,
     GOOGLE_PROVIDER_ID,
     google_error_redirect,
+    is_gmail_address,
 )
 from .permissions import has_verified_primary_email
 
@@ -108,6 +110,10 @@ class UserSocialAccountAdapter(DefaultSocialAccountAdapter):
             return
 
         if process == "connect":
+            if not request.user.is_authenticated:
+                self._reject(process, GOOGLE_ERROR_AUTHENTICATION_REQUIRED)
+            if not is_gmail_address(request.user.email):
+                self._reject(process, GOOGLE_ERROR_NOT_ELIGIBLE)
             self._validate_connect(request, process)
             if SocialAccount.objects.filter(
                 user=request.user,

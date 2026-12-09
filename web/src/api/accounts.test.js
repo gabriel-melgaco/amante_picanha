@@ -9,6 +9,7 @@ import {
   fetchMe,
   login,
   logout,
+  markGooglePromptSeen,
   reauthenticate,
   requestJson,
   resetAuthApiForTests,
@@ -348,6 +349,7 @@ describe('Google account contracts', () => {
     fetchMock.mockResolvedValueOnce(jsonResponse({
       linked: false,
       can_connect: true,
+      prompt_required: true,
       reauthenticated: false,
     }))
 
@@ -355,8 +357,32 @@ describe('Google account contracts', () => {
       kind: 'ok',
       linked: false,
       can_connect: true,
+      prompt_required: true,
       reauthenticated: false,
     })
+  })
+
+  it('marks the one-time prompt as seen with CSRF', async () => {
+    queueCsrf('prompt-token')
+    fetchMock.mockResolvedValueOnce(jsonResponse({
+      linked: false,
+      can_connect: true,
+      prompt_required: false,
+      reauthenticated: false,
+    }))
+
+    await expect(markGooglePromptSeen()).resolves.toEqual({
+      kind: 'ok',
+      linked: false,
+      can_connect: true,
+      prompt_required: false,
+      reauthenticated: false,
+    })
+
+    const call = fetchMock.mock.calls.find(([url]) => url === ENDPOINTS.googleLink)
+    expect(call[1].method).toBe('POST')
+    expect(call[1].headers['X-CSRFToken']).toBe('prompt-token')
+    expect(call[1].body).toBeUndefined()
   })
 
   it('reauthenticates with JSON and CSRF, never a GET', async () => {
