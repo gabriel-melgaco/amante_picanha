@@ -6,6 +6,12 @@ from django.utils.decorators import method_decorator
 from django.views import View
 from django.views.decorators.csrf import ensure_csrf_cookie
 
+from allauth.account.internal.flows.reauthentication import (
+    did_recently_reauthenticate,
+)
+from allauth.socialaccount.models import SocialAccount
+
+from .google import GOOGLE_PROVIDER_ID, google_oauth_ready
 from .permissions import can_access_admin, has_verified_primary_email
 
 
@@ -43,6 +49,11 @@ class GetOnlyView(View):
 class CsrfView(GetOnlyView):
     def get(self, request):
         return private_json({"csrfToken": get_token(request)})
+
+
+class PublicConfigView(GetOnlyView):
+    def get(self, request):
+        return private_json({"google_oauth_enabled": google_oauth_ready()})
 
 
 class MeView(GetOnlyView):
@@ -102,3 +113,51 @@ class AdminAccessView(GetOnlyView):
                 "Acesso administrativo negado.",
             )
         return private_json({"allowed": True})
+
+
+class GoogleLinkView(GetOnlyView):
+    def dispatch(self, request, *args, **kwargs):
+        if not getattr(settings, "ACCOUNTS_API_ENABLED", False):
+            return api_disabled_response()
+        if not google_oauth_ready():
+            return error_response(
+                503,
+                "google_oauth_disabled",
+                "Login com Google desativado.",
+            )
+        if request.method.lower() not in self.http_method_names:
+            return error_response(405, "method_not_allowed", "Método não permitido.")
+        return super().dispatch(request, *args, **kwargs)
+
+    def get(self, request):
+        user = request.user
+        if not user.is_authenticated:
+            return error_response(
+                401,
+                "authentication_required",
+                "Autenticação necessária.",
+            )
+        if not user.is_active:
+            return error_response(403, "account_inactive", "Conta inativa.")
+        if not has_verified_primary_email(user):
+            return error_response(
+                403,
+                "email_verification_required",
+                "É necessário confirmar o e-mail.",
+            )
+
+        linked = SocialAccount.objects.filter(
+            user=user,
+            provider=GOOGLE_PROVIDER_ID,
+        ).exists()
+        can_connect = bool(
+            not linked
+            and user.has_usable_password()
+        )
+        return private_json(
+            {
+                "linked": linked,
+                "can_connect": can_connect,
+                "reauthenticated": did_recently_reauthenticate(request),
+            }
+        )

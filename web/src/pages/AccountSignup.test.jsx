@@ -36,6 +36,7 @@ async function fillSignup(user, {
 beforeEach(() => {
   auth = {
     status: 'anonymous',
+    googleEnabled: false,
     signup: vi.fn(),
     rememberPendingEmail: vi.fn(),
   }
@@ -127,5 +128,17 @@ describe('AccountSignup', () => {
     await user.click(screen.getByRole('button', { name: 'Criar conta' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('indisponível')
     expect(auth.signup).toHaveBeenCalledTimes(2)
+  })
+
+  it('adds the Google option only when the backend advertises it', () => {
+    const { unmount } = renderSignup()
+    expect(screen.queryByRole('button', { name: /Google/i })).not.toBeInTheDocument()
+    unmount()
+
+    auth.googleEnabled = true
+    renderSignup()
+    expect(
+      screen.getByRole('button', { name: 'Criar conta com Google' }),
+    ).toBeInTheDocument()
   })
 })

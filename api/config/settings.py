@@ -29,6 +29,8 @@ INSTALLED_APPS = [
     'allauth',
     'allauth.account',
     'allauth.headless',
+    'allauth.socialaccount',
+    'allauth.socialaccount.providers.google',
     'rest_framework',
 ]
 
@@ -76,6 +78,38 @@ ACCOUNTS_API_ENABLED = os.environ.get('ACCOUNTS_API_ENABLED', 'false').lower() =
 ACCOUNTS_FRONTEND_BASE_URL = validate_frontend_base_url(
     os.environ.get('ACCOUNTS_FRONTEND_BASE_URL', 'http://localhost:5173')
 )
+
+# Google is a separate gate. It only operates when the accounts API is also
+# enabled and all three values below are valid.
+GOOGLE_OAUTH_ENABLED = os.environ.get('GOOGLE_OAUTH_ENABLED', 'false').lower() == 'true'
+GOOGLE_OAUTH_CLIENT_ID = os.environ.get('GOOGLE_OAUTH_CLIENT_ID', '')
+GOOGLE_OAUTH_CLIENT_SECRET = os.environ.get('GOOGLE_OAUTH_CLIENT_SECRET', '')
+GOOGLE_OAUTH_CALLBACK_URL = os.environ.get('GOOGLE_OAUTH_CALLBACK_URL', '')
+
+SOCIALACCOUNT_PROVIDERS = {
+    'google': {
+        'SCOPE': ['openid', 'profile', 'email'],
+        'AUTH_PARAMS': {
+            'access_type': 'online',
+            'prompt': 'select_account',
+        },
+        'OAUTH_PKCE_ENABLED': True,
+        'VERIFIED_EMAIL': False,
+        'EMAIL_AUTHENTICATION': False,
+        'provider_class': 'accounts.social.GoogleProvider',
+    }
+}
+if GOOGLE_OAUTH_ENABLED and GOOGLE_OAUTH_CLIENT_ID and GOOGLE_OAUTH_CLIENT_SECRET:
+    SOCIALACCOUNT_PROVIDERS['google']['APP'] = {
+        'client_id': GOOGLE_OAUTH_CLIENT_ID,
+        'secret': GOOGLE_OAUTH_CLIENT_SECRET,
+    }
+SOCIALACCOUNT_ADAPTER = 'accounts.social.UserSocialAccountAdapter'
+SOCIALACCOUNT_AUTO_SIGNUP = True
+SOCIALACCOUNT_EMAIL_AUTHENTICATION = False
+SOCIALACCOUNT_EMAIL_AUTHENTICATION_AUTO_CONNECT = False
+SOCIALACCOUNT_LOGIN_ON_GET = False
+SOCIALACCOUNT_STORE_TOKENS = False
 
 EMAIL_BACKEND = os.environ.get('EMAIL_BACKEND', DUMMY_EMAIL_BACKEND)
 DEFAULT_FROM_EMAIL = validate_mailbox(
@@ -126,6 +160,12 @@ HEADLESS_FRONTEND_URLS = {
         f'{ACCOUNTS_FRONTEND_BASE_URL}/account/password/reset/key/{{key}}'
     ),
     'account_signup': f'{ACCOUNTS_FRONTEND_BASE_URL}/account/signup',
+    'socialaccount_login_error': (
+        f'{ACCOUNTS_FRONTEND_BASE_URL}/account/google/return/login'
+    ),
+    'socialaccount_login_cancelled': (
+        f'{ACCOUNTS_FRONTEND_BASE_URL}/account/google/return/login'
+    ),
 }
 
 # Explicit thresholds are documented in docs/superpowers/specs/.

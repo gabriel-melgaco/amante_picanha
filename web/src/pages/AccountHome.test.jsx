@@ -10,6 +10,16 @@ vi.mock('../auth/useAuth.js', () => ({
   useAuth: () => auth,
 }))
 
+vi.mock('../api/accounts.js', async () => {
+  const actual = await vi.importActual('../api/accounts.js')
+  return {
+    ...actual,
+    fetchGoogleLink: vi.fn(),
+  }
+})
+
+import { fetchGoogleLink } from '../api/accounts.js'
+
 function renderAccount() {
   return render(
     <MemoryRouter initialEntries={['/account']}>
@@ -24,13 +34,22 @@ function renderAccount() {
 }
 
 beforeEach(() => {
+  vi.clearAllMocks()
+  fetchGoogleLink.mockResolvedValue({
+    kind: 'ok',
+    linked: true,
+    can_connect: false,
+    reauthenticated: true,
+  })
   auth = {
     status: 'authenticated',
     user: { id: 1, email: 'user@example.com', display_name: 'User' },
     capabilities: { can_access_admin: false },
     verificationRequired: false,
+    googleEnabled: false,
     refresh: vi.fn(),
     logout: vi.fn(),
+    reauthenticate: vi.fn(),
   }
 })
 
@@ -62,6 +81,14 @@ describe('AccountHome', () => {
     expect(screen.getByText('user@example.com')).toBeInTheDocument()
     expect(screen.getByText(/acesso administrativo/i)).toBeInTheDocument()
     expect(document.querySelector('a[href*="admin"]')).toBeNull()
+  })
+
+  it('shows the authorized Google link state when enabled', async () => {
+    auth.googleEnabled = true
+    renderAccount()
+
+    expect(await screen.findByText(/Google vinculado/i)).toBeInTheDocument()
+    expect(fetchGoogleLink).toHaveBeenCalledTimes(1)
   })
 
   it('logs out on explicit action', async () => {

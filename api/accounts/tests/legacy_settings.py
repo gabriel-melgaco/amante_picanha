@@ -23,6 +23,8 @@ REMOVED_APPS = {
     "allauth",
     "allauth.account",
     "allauth.headless",
+    "allauth.socialaccount",
+    "allauth.socialaccount.providers.google",
     "django.contrib.sites",
 }
 INSTALLED_APPS = [app for app in INSTALLED_APPS if app not in REMOVED_APPS]

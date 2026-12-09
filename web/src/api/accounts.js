@@ -1,9 +1,13 @@
 export const ENDPOINTS = {
+  config: '/api/accounts/config/',
   me: '/api/accounts/me/',
+  googleLink: '/api/accounts/google/',
   csrf: '/api/accounts/csrf/',
   signup: '/api/auth/browser/v1/auth/signup',
   login: '/api/auth/browser/v1/auth/login',
   session: '/api/auth/browser/v1/auth/session',
+  reauthenticate: '/api/auth/browser/v1/auth/reauthenticate',
+  providerRedirect: '/api/auth/browser/v1/auth/provider/redirect',
   verifyEmail: '/api/auth/browser/v1/auth/email/verify',
   passwordRequest: '/api/auth/browser/v1/auth/password/request',
   passwordReset: '/api/auth/browser/v1/auth/password/reset',
@@ -196,6 +200,41 @@ export async function fetchMe({ signal } = {}) {
   if (result.status === 403 && errorCode(result.data) === 'email_verification_required') {
     return { kind: 'verification_required', status: 403 }
   }
+  return failure(result)
+}
+
+export async function fetchConfig({ signal } = {}) {
+  const result = await requestJson(ENDPOINTS.config, { signal })
+  if (result.ok && typeof result.data?.google_oauth_enabled === 'boolean') {
+    return { kind: 'ok', googleEnabled: result.data.google_oauth_enabled }
+  }
+  return failure(result)
+}
+
+export async function fetchGoogleLink({ signal } = {}) {
+  const result = await requestJson(ENDPOINTS.googleLink, { signal })
+  if (result.ok && typeof result.data?.linked === 'boolean') {
+    return {
+      kind: 'ok',
+      linked: result.data.linked,
+      can_connect: result.data.can_connect === true,
+      reauthenticated: result.data.reauthenticated === true,
+    }
+  }
+  if (result.status === 401) return { kind: 'anonymous', status: 401 }
+  if (result.status === 403 && errorCode(result.data) === 'email_verification_required') {
+    return { kind: 'verification_required', status: 403 }
+  }
+  return failure(result)
+}
+
+export async function reauthenticate({ password }, { signal } = {}) {
+  const result = await mutate(ENDPOINTS.reauthenticate, {
+    body: { password },
+    signal,
+  })
+  if (result.ok) return { kind: 'reauthenticated', status: result.status }
+  if (result.status === 401) return { kind: 'unauthenticated', status: 401 }
   return failure(result)
 }
 

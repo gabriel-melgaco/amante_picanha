@@ -327,20 +327,32 @@ def assert_final_schema(dbname):
 
 def assert_allauth_schema(dbname):
     tables = table_names(dbname)
-    for table in ("account_emailaddress", "django_site"):
-        check(table in tables, f"missing allauth/sites table {table}")
-    check(
-        ("account", "0001_initial") in migration_set(dbname),
-        "allauth account.0001_initial is not recorded as applied",
-    )
-    check(
-        ("sites", "0001_initial") in migration_set(dbname),
-        "sites.0001_initial is not recorded as applied",
-    )
+    for table in (
+        "account_emailaddress",
+        "django_site",
+        "socialaccount_socialapp",
+        "socialaccount_socialaccount",
+        "socialaccount_socialtoken",
+    ):
+        check(table in tables, f"missing allauth/socialaccount table {table}")
+    applied = migration_set(dbname)
+    for app, name in (
+        ("account", "0001_initial"),
+        ("sites", "0001_initial"),
+        ("socialaccount", "0001_initial"),
+        ("socialaccount", "0006_alter_socialaccount_extra_data"),
+    ):
+        check((app, name) in applied, f"{app}.{name} is not recorded as applied")
     fk_targets = foreign_key_targets(dbname, "account_emailaddress", "user_id")
     check(
         fk_targets == {"accounts_user"},
         f"account_emailaddress.user_id FKs point to {sorted(fk_targets)}, "
+        "expected accounts_user",
+    )
+    fk_targets = foreign_key_targets(dbname, "socialaccount_socialaccount", "user_id")
+    check(
+        fk_targets == {"accounts_user"},
+        f"socialaccount_socialaccount.user_id FKs point to {sorted(fk_targets)}, "
         "expected accounts_user",
     )
 
@@ -360,6 +372,9 @@ def assert_legacy_schema(dbname):
         "accounts_user_user_permissions",
         "account_emailaddress",
         "django_site",
+        "socialaccount_socialapp",
+        "socialaccount_socialaccount",
+        "socialaccount_socialtoken",
     ):
         check(table not in tables, f"accounts table already exists: {table}")
 

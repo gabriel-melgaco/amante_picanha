@@ -1,8 +1,11 @@
 from django.contrib import admin
 from django.urls import include, path
 
+from accounts.social import google_callback
+
 urlpatterns = [
     path('admin/', admin.site.urls),
     path('api/auth/', include('allauth.headless.urls')),
+    path('api/auth/google/callback/', google_callback, name='google_callback'),
     path('api/accounts/', include('accounts.urls')),
 ]

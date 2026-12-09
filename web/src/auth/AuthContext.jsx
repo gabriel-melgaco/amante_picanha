@@ -2,9 +2,11 @@ import { createContext, useCallback, useEffect, useMemo, useRef, useState } from
 import {
   clearCsrfToken,
   ensureCsrfToken,
+  fetchConfig,
   fetchMe,
   login as loginRequest,
   logout as logoutRequest,
+  reauthenticate as reauthenticateRequest,
   signup as signupRequest,
 } from '../api/accounts.js'
 
@@ -25,6 +27,7 @@ export function AuthProvider({ children }) {
     verificationRequired: false,
   })
   const [pendingEmail, setPendingEmail] = useState('')
+  const [googleEnabled, setGoogleEnabled] = useState(false)
   const epoch = useRef(0)
   const mounted = useRef(true)
 
@@ -79,6 +82,14 @@ export function AuthProvider({ children }) {
   }, [refresh])
 
   useEffect(() => {
+    let active = true
+    fetchConfig().then(result => {
+      if (active && result.kind === 'ok') setGoogleEnabled(result.googleEnabled)
+    })
+    return () => { active = false }
+  }, [])
+
+  useEffect(() => {
     if (state.status !== 'authenticated') return undefined
     function handleVisibility() {
       if (document.visibilityState === 'visible') refresh({ quiet: true })
@@ -130,15 +141,31 @@ export function AuthProvider({ children }) {
 
   const rememberPendingEmail = useCallback(email => setPendingEmail(email), [])
 
+  const reauthenticate = useCallback(async ({ password }, { signal } = {}) => (
+    reauthenticateRequest({ password }, { signal })
+  ), [])
+
   const value = useMemo(() => ({
     ...state,
     pendingEmail,
+    googleEnabled,
     rememberPendingEmail,
     login,
     signup,
     logout,
     refresh,
-  }), [state, pendingEmail, rememberPendingEmail, login, signup, logout, refresh])
+    reauthenticate,
+  }), [
+    state,
+    pendingEmail,
+    googleEnabled,
+    rememberPendingEmail,
+    login,
+    signup,
+    logout,
+    refresh,
+    reauthenticate,
+  ])
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
 }

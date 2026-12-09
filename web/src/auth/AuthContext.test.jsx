@@ -5,20 +5,24 @@ import { AuthProvider } from './AuthContext.jsx'
 import { useAuth } from './useAuth.js'
 
 vi.mock('../api/accounts.js', () => ({
-  fetchMe: vi.fn(),
-  login: vi.fn(),
-  signup: vi.fn(),
-  logout: vi.fn(),
   clearCsrfToken: vi.fn(),
   ensureCsrfToken: vi.fn(),
+  fetchConfig: vi.fn(),
+  fetchMe: vi.fn(),
+  login: vi.fn(),
+  logout: vi.fn(),
+  reauthenticate: vi.fn(),
+  signup: vi.fn(),
 }))
 
 import {
   clearCsrfToken,
   ensureCsrfToken,
+  fetchConfig,
   fetchMe,
   login,
   logout,
+  reauthenticate,
   signup,
 } from '../api/accounts.js'
 
@@ -45,6 +49,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   auth = undefined
   ensureCsrfToken.mockResolvedValue({ ok: true, token: 'csrf' })
+  fetchConfig.mockResolvedValue({ kind: 'ok', googleEnabled: false })
 })
 
 afterEach(() => {
@@ -241,5 +246,40 @@ describe('logout and revalidation', () => {
       document.dispatchEvent(new Event('visibilitychange'))
     })
     await waitFor(() => expect(fetchMe).toHaveBeenCalledTimes(3))
+  })
+})
+
+describe('google configuration and reauthentication', () => {
+  it('loads the public Google flag without blocking the auth bootstrap', async () => {
+    fetchMe.mockResolvedValue({ kind: 'anonymous', status: 401 })
+    fetchConfig.mockResolvedValue({ kind: 'ok', googleEnabled: true })
+    renderProvider()
+
+    await waitFor(() => expect(auth.status).toBe('anonymous'))
+    expect(auth.googleEnabled).toBe(true)
+  })
+
+  it('keeps Google disabled when the public config is unavailable', async () => {
+    fetchMe.mockResolvedValue({ kind: 'anonymous', status: 401 })
+    fetchConfig.mockResolvedValue({ kind: 'disabled', status: 503 })
+    renderProvider()
+
+    await waitFor(() => expect(auth.status).toBe('anonymous'))
+    expect(auth.googleEnabled).toBe(false)
+  })
+
+  it('exposes the allauth reauthentication result', async () => {
+    fetchMe.mockResolvedValue({ kind: 'anonymous', status: 401 })
+    reauthenticate.mockResolvedValue({ kind: 'reauthenticated', status: 200 })
+    renderProvider()
+    await waitFor(() => expect(auth.status).toBe('anonymous'))
+
+    let result
+    await act(async () => {
+      result = await auth.reauthenticate({ password: 'pw' })
+    })
+
+    expect(reauthenticate).toHaveBeenCalledWith({ password: 'pw' }, expect.anything())
+    expect(result.kind).toBe('reauthenticated')
   })
 })

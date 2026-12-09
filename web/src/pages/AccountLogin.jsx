@@ -5,10 +5,11 @@ import { loginMessage } from '../auth/messages.js'
 import AccountLayout from '../components/AccountLayout.jsx'
 import AuthAlert from '../components/AuthAlert.jsx'
 import FormField from '../components/FormField.jsx'
+import GoogleButton from '../components/GoogleButton.jsx'
 import PasswordField from '../components/PasswordField.jsx'
 
 export default function AccountLogin() {
-  const { status, login, rememberPendingEmail } = useAuth()
+  const { status, googleEnabled, login, rememberPendingEmail } = useAuth()
   const navigate = useNavigate()
   const mounted = useRef(true)
   const request = useRef(null)
@@ -96,6 +97,16 @@ export default function AccountLogin() {
           </button>
         </div>
       </form>
+      {googleEnabled && (
+        <div className="account-social">
+          <p className="account-divider"><span>ou</span></p>
+          <GoogleButton
+            enabled={googleEnabled}
+            process="login"
+            onError={setAlert}
+          />
+        </div>
+      )}
     </AccountLayout>
   )
 }

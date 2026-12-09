@@ -202,6 +202,22 @@ nav .logo img{width:96px}
 .account-submit{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:0 1.1rem;border:0;border-radius:.3rem;background:var(--accent);color:var(--bg);font:500 .9rem Inter,system-ui,sans-serif;cursor:pointer}
 .account-submit:hover,.account-submit:focus-visible{background:#abd4f3}
 .account-submit:disabled{opacity:.55;cursor:wait}
+.account-social{margin-top:1.5rem}
+.account-divider{display:flex;align-items:center;gap:.8rem;color:var(--mut);font-size:.78rem;text-transform:uppercase;letter-spacing:.12em}
+.account-divider::before,.account-divider::after{content:"";flex:1;height:1px;background:var(--line)}
+.google-form{display:grid;margin-top:.9rem}
+.google-submit{display:inline-flex;align-items:center;justify-content:center;min-height:44px;width:100%;padding:0 1.1rem;border:1px solid var(--line);border-radius:.3rem;background:transparent;color:var(--fg);font:500 .9rem Inter,system-ui,sans-serif;cursor:pointer}
+.google-submit:hover,.google-submit:focus-visible{border-color:var(--accent);color:var(--accent)}
+.google-submit:disabled{opacity:.55;cursor:wait}
+.account-google{margin-top:1.6rem;padding-top:1.2rem;border-top:1px solid var(--line)}
+.account-google-title{font:500 1.1rem/1.2 'Cormorant Garamond',Georgia,serif;color:var(--fg)}
+.account-google-status{margin-top:.5rem;color:var(--mut);line-height:1.6}
+.account-google-status strong{color:var(--fg);font-weight:500}
+.account-google-hint{margin-top:.5rem;color:var(--mut);font-size:.86rem;line-height:1.6}
+.account-form--compact{margin-top:.8rem}
+.account-secondary{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:0 1.1rem;border:1px solid var(--line);border-radius:.3rem;background:transparent;color:var(--fg);font:500 .9rem Inter,system-ui,sans-serif;cursor:pointer}
+.account-secondary:hover,.account-secondary:focus-visible{border-color:var(--accent);color:var(--accent)}
+.account-secondary:disabled{opacity:.55;cursor:wait}
 .account-link{color:var(--accent);text-underline-offset:.2em}
 .account-link:hover,.account-link:focus-visible{color:var(--fg)}
 .account-footer{margin-top:1.6rem;padding-top:1rem;border-top:1px solid var(--line);color:var(--mut);font-size:.86rem;line-height:1.6}

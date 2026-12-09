@@ -4,6 +4,7 @@ import { useAuth } from '../auth/useAuth.js'
 import { commonMessage } from '../auth/messages.js'
 import AccountLayout from '../components/AccountLayout.jsx'
 import AuthAlert from '../components/AuthAlert.jsx'
+import GoogleLink from '../components/GoogleLink.jsx'
 
 export default function AccountHome() {
   const {
@@ -120,6 +121,7 @@ export default function AccountHome() {
           <p>Esta conta tem acesso administrativo. O painel será disponibilizado em uma fase futura.</p>
         )}
       </div>
+      <GoogleLink />
       <div className="account-actions">
         <button className="account-submit" type="button" onClick={handleLogout} disabled={pending}>
           {pending ? 'Saindo…' : 'Sair'}

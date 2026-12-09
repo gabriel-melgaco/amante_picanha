@@ -18,11 +18,17 @@ NATIVE_PATHS = (
     "/api/auth/browser/v1/auth/password/request",
     "/api/auth/browser/v1/auth/password/reset",
     "/api/auth/browser/v1/account/email",
+    "/api/auth/browser/v1/auth/provider/redirect",
+    "/api/auth/browser/v1/auth/provider/token",
+    "/api/auth/browser/v1/account/providers",
+    "/api/auth/google/callback/",
     "/api/auth/app/v1/auth/login",
 )
 OWN_PATHS = (
+    "/api/accounts/config/",
     "/api/accounts/csrf/",
     "/api/accounts/me/",
+    "/api/accounts/google/",
     "/api/accounts/admin/access/",
 )
 
@@ -45,6 +51,16 @@ class SettingsContractTests(SimpleTestCase):
         self.assertEqual(
             settings.ACCOUNT_SIGNUP_FORM_CLASS,
             "accounts.forms.ForbiddenFieldsSignupForm",
+        )
+        self.assertFalse(settings.GOOGLE_OAUTH_ENABLED)
+        self.assertFalse(settings.SOCIALACCOUNT_EMAIL_AUTHENTICATION)
+        self.assertFalse(settings.SOCIALACCOUNT_EMAIL_AUTHENTICATION_AUTO_CONNECT)
+        self.assertFalse(settings.SOCIALACCOUNT_LOGIN_ON_GET)
+        self.assertFalse(settings.SOCIALACCOUNT_STORE_TOKENS)
+        self.assertIs(settings.SOCIALACCOUNT_PROVIDERS["google"]["VERIFIED_EMAIL"], False)
+        self.assertEqual(
+            settings.SOCIALACCOUNT_PROVIDERS["google"]["SCOPE"],
+            ["openid", "profile", "email"],
         )
 
     def test_rate_limit_and_cookie_settings(self):

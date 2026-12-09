@@ -3,6 +3,7 @@ from django.core.checks import Error, register
 from django.core.exceptions import ImproperlyConfigured
 
 from .email import RESEND_EMAIL_BACKEND, mailbox_address
+from .google import is_valid_google_callback_url
 
 PLACEHOLDER_DOMAINS = {"localhost", "example.com", "example.invalid"}
 
@@ -74,4 +75,41 @@ def email_delivery_check(app_configs=None, **kwargs):
             )
         )
 
+    return errors
+
+
+@register()
+def google_oauth_check(app_configs=None, **kwargs):
+    """Fail closed when Google is enabled with incomplete configuration."""
+    if not getattr(settings, "GOOGLE_OAUTH_ENABLED", False):
+        return []
+
+    errors = []
+    providers = getattr(settings, "SOCIALACCOUNT_PROVIDERS", {}) or {}
+    app = (providers.get("google") or {}).get("APP") or {}
+
+    if not app.get("client_id"):
+        errors.append(
+            Error(
+                "GOOGLE_OAUTH_CLIENT_ID is required when Google is enabled.",
+                id="accounts.E006",
+            )
+        )
+    if not app.get("secret"):
+        errors.append(
+            Error(
+                "GOOGLE_OAUTH_CLIENT_SECRET is required when Google is enabled.",
+                id="accounts.E007",
+            )
+        )
+    if not is_valid_google_callback_url(
+        getattr(settings, "GOOGLE_OAUTH_CALLBACK_URL", "")
+    ):
+        errors.append(
+            Error(
+                "GOOGLE_OAUTH_CALLBACK_URL must be an absolute callback URL "
+                "at /api/auth/google/callback/.",
+                id="accounts.E008",
+            )
+        )
     return errors

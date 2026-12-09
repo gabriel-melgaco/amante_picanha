@@ -5,10 +5,11 @@ import { signupMessage } from '../auth/messages.js'
 import AccountLayout from '../components/AccountLayout.jsx'
 import AuthAlert from '../components/AuthAlert.jsx'
 import FormField from '../components/FormField.jsx'
+import GoogleButton from '../components/GoogleButton.jsx'
 import PasswordField from '../components/PasswordField.jsx'
 
 export default function AccountSignup() {
-  const { status, signup, rememberPendingEmail } = useAuth()
+  const { status, googleEnabled, signup, rememberPendingEmail } = useAuth()
   const navigate = useNavigate()
   const mounted = useRef(true)
   const request = useRef(null)
@@ -125,6 +126,17 @@ export default function AccountSignup() {
           </button>
         </div>
       </form>
+      {googleEnabled && (
+        <div className="account-social">
+          <p className="account-divider"><span>ou</span></p>
+          <GoogleButton
+            enabled={googleEnabled}
+            process="login"
+            label="Criar conta com Google"
+            onError={setAlert}
+          />
+        </div>
+      )}
     </AccountLayout>
   )
 }

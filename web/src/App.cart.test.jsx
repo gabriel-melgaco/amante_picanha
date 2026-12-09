@@ -69,9 +69,9 @@ afterEach(() => {
   delete Element.prototype.scrollIntoView
 })
 
-function renderApp() {
+function renderApp(path = '/') {
   return render(
-    <MemoryRouter initialEntries={['/']}>
+    <MemoryRouter initialEntries={[path]}>
       <App />
     </MemoryRouter>,
   )
@@ -82,6 +82,17 @@ function footerLink(name) {
 }
 
 describe('cart regression', () => {
+  it('keeps the cart when landing back from a Google redirect', async () => {
+    const key = 'faca-9-heineken-c-abridor-c-estojo-pix-ou-6-x-sem-jur'
+    localStorage.setItem(CART_STORAGE_KEY, JSON.stringify({ [key]: 2 }))
+
+    renderApp('/account/google/return/login?error=cancelled')
+
+    expect(await screen.findByRole('button', { name: 'Abrir carrinho, 2 itens' })).toBeInTheDocument()
+    expect(JSON.parse(localStorage.getItem(CART_STORAGE_KEY))).toEqual({ [key]: 2 })
+    expect(await screen.findByRole('alert')).toHaveTextContent(/cancelada/i)
+  })
+
   it('keeps quantities through login, signup, reset, authentication and logout', async () => {
     const user = userEvent.setup()
     renderApp()

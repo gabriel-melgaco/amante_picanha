@@ -4,9 +4,12 @@ import {
   clearCsrfToken,
   confirmEmail,
   ensureCsrfToken,
+  fetchConfig,
+  fetchGoogleLink,
   fetchMe,
   login,
   logout,
+  reauthenticate,
   requestJson,
   resetAuthApiForTests,
   resetPassword,
@@ -315,5 +318,83 @@ describe('errors and ambiguity', () => {
       kind: 'invalid',
       code: 'invalid_or_expired_key',
     })
+  })
+})
+
+describe('Google account contracts', () => {
+  it('fetches the public Google flag without credentials', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ google_oauth_enabled: true }))
+
+    await expect(fetchConfig()).resolves.toEqual({ kind: 'ok', googleEnabled: true })
+    const [url, options] = fetchMock.mock.calls[0]
+    expect(url).toBe(ENDPOINTS.config)
+    expect(options.credentials).toBe('same-origin')
+    expect(options.body).toBeUndefined()
+  })
+
+  it('returns disabled when the public config gate is closed', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({
+      detail: 'API de autenticação desativada.',
+      code: 'authentication_api_disabled',
+    }, 503))
+
+    await expect(fetchConfig()).resolves.toMatchObject({
+      kind: 'disabled',
+      status: 503,
+    })
+  })
+
+  it('reads the authorized Google link state', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({
+      linked: false,
+      can_connect: true,
+      reauthenticated: false,
+    }))
+
+    await expect(fetchGoogleLink()).resolves.toEqual({
+      kind: 'ok',
+      linked: false,
+      can_connect: true,
+      reauthenticated: false,
+    })
+  })
+
+  it('reauthenticates with JSON and CSRF, never a GET', async () => {
+    queueCsrf('reauth-token')
+    fetchMock.mockResolvedValueOnce(jsonResponse({
+      status: 200,
+      meta: { is_authenticated: true },
+    }))
+
+    await expect(reauthenticate({ password: 'StrongPass-123' })).resolves.toMatchObject({
+      kind: 'reauthenticated',
+      status: 200,
+    })
+
+    const call = fetchMock.mock.calls.find(([url]) => url === ENDPOINTS.reauthenticate)
+    expect(call[1].method).toBe('POST')
+    expect(call[1].headers['X-CSRFToken']).toBe('reauth-token')
+    expect(JSON.parse(call[1].body)).toEqual({ password: 'StrongPass-123' })
+  })
+
+  it('maps a wrong reauthentication password to invalid', async () => {
+    queueCsrf()
+    fetchMock.mockResolvedValueOnce(jsonResponse({
+      status: 400,
+      errors: [{ code: 'incorrect_password', param: 'password', message: 'Senha incorreta.' }],
+    }, 400))
+
+    await expect(reauthenticate({ password: 'wrong' })).resolves.toMatchObject({
+      kind: 'invalid',
+      status: 400,
+      code: 'incorrect_password',
+    })
+  })
+
+  it('does not send provider redirect through fetch', async () => {
+    expect(ENDPOINTS.providerRedirect).toBe(
+      '/api/auth/browser/v1/auth/provider/redirect',
+    )
+    expect(fetchMock).not.toHaveBeenCalled()
   })
 })

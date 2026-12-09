@@ -32,6 +32,7 @@ async function fillLogin(user, email = 'user@example.com', password = 'StrongPas
 beforeEach(() => {
   auth = {
     status: 'anonymous',
+    googleEnabled: false,
     login: vi.fn(),
     rememberPendingEmail: vi.fn(),
   }
@@ -125,5 +126,18 @@ describe('AccountLogin', () => {
     renderLogin()
 
     await waitFor(() => expect(screen.getByText('Conta')).toBeInTheDocument())
+  })
+
+  it('adds the Google option only when the backend advertises it', async () => {
+    const { unmount } = renderLogin()
+    expect(screen.queryByRole('button', { name: /Google/i })).not.toBeInTheDocument()
+    unmount()
+
+    auth.googleEnabled = true
+    renderLogin()
+    expect(
+      screen.getByRole('button', { name: 'Continuar com Google' }),
+    ).toBeInTheDocument()
+    expect(screen.getByLabelText('Senha')).toBeInTheDocument()
   })
 })
