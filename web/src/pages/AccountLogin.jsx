@@ -1,0 +1,101 @@
+import { useEffect, useRef, useState } from 'react'
+import { Link, Navigate, useNavigate } from 'react-router-dom'
+import { useAuth } from '../auth/useAuth.js'
+import { loginMessage } from '../auth/messages.js'
+import AccountLayout from '../components/AccountLayout.jsx'
+import AuthAlert from '../components/AuthAlert.jsx'
+import FormField from '../components/FormField.jsx'
+import PasswordField from '../components/PasswordField.jsx'
+
+export default function AccountLogin() {
+  const { status, login, rememberPendingEmail } = useAuth()
+  const navigate = useNavigate()
+  const mounted = useRef(true)
+  const request = useRef(null)
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  const [pending, setPending] = useState(false)
+  const [alert, setAlert] = useState('')
+
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+      request.current?.abort()
+    }
+  }, [])
+
+  if (status === 'authenticated') return <Navigate to="/account" replace />
+
+  async function handleSubmit(event) {
+    event.preventDefault()
+    if (pending) return
+    setPending(true)
+    setAlert('')
+
+    request.current?.abort()
+    const controller = new AbortController()
+    request.current = controller
+    const result = await login(
+      { email: email.trim(), password },
+      { signal: controller.signal },
+    )
+    if (!mounted.current) return
+
+    if (result.kind === 'authenticated') {
+      setPassword('')
+      navigate('/account', { replace: true })
+      return
+    }
+    if (result.kind === 'pending') {
+      rememberPendingEmail(email.trim())
+      setPassword('')
+      navigate('/account/verify-email')
+      return
+    }
+
+    setAlert(loginMessage(result))
+    setPending(false)
+  }
+
+  return (
+    <AccountLayout
+      title="Entrar"
+      intro="Acesse sua conta para acompanhar seus pedidos."
+      footer={(
+        <>
+          <p>Ainda não tem conta? <Link className="account-link" to="/account/signup">Criar conta</Link></p>
+          <p><Link className="account-link" to="/account/password/reset">Esqueci minha senha</Link></p>
+        </>
+      )}
+    >
+      <AuthAlert tone="error" autoFocus>{alert}</AuthAlert>
+      <form className="account-form" onSubmit={handleSubmit} noValidate>
+        <FormField
+          id="login-email"
+          label="E-mail"
+          name="email"
+          type="email"
+          autoComplete="email"
+          required
+          value={email}
+          onChange={event => setEmail(event.target.value)}
+        />
+        <PasswordField
+          id="login-password"
+          label="Senha"
+          name="password"
+          autoComplete="current-password"
+          required
+          value={password}
+          onChange={event => setPassword(event.target.value)}
+        />
+        <div className="account-actions">
+          <button className="account-submit" type="submit" disabled={pending}>
+            {pending ? 'Entrando…' : 'Entrar'}
+          </button>
+        </div>
+      </form>
+    </AccountLayout>
+  )
+}

@@ -63,6 +63,33 @@ VITE_API_URL=/api/produtos/
   Deployment).
 - Restart the dev server after changing an environment variable.
 
+## Authentication screens
+
+React routes:
+
+- `/account/login` and `/account/signup`
+- `/account/verify-email` and `/account/verify-email/:key`
+- `/account/password/reset` and `/account/password/reset/key/:key`
+- `/account`
+
+They call the allauth headless API under `/api/...` with same-origin cookies
+and a CSRF token kept in memory. `npm run dev` proxies `/api` to
+`http://localhost:8000`; set `VITE_API_PROXY` in the shell to point at another
+isolated backend. The backend must run with `ACCOUNTS_API_ENABLED=True` for the
+forms to work. With the gate closed they show a 503 message and the catalog
+remains usable. `VITE_USE_MOCKS` only affects the catalog; it does not mock
+authentication.
+
+Confirmation and reset links are bearer credentials. The page removes the key
+from the URL immediately after reading it, keeps the key only in memory, and a
+reload requires reopening the email. The document uses
+`Referrer-Policy: no-referrer`. Final proxy/CDN access-log redaction and the
+HTTPS review remain publication tasks; this frontend does not enable public
+authentication by itself.
+
+Vite dev and the nginx `try_files ... /index.html` fallback already serve
+`/account/...` deep links to the React app; `/api/...` remains proxied.
+
 ## API response
 
 `GET {VITE_API_URL}` must return a DRF paginated object or a plain array:

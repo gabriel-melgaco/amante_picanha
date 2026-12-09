@@ -171,3 +171,53 @@ nav .logo img{width:96px}
 @keyframes loader-pulse{from{opacity:.8;transform:scale(.97)}to{opacity:1;transform:scale(1.03)}}
 @keyframes loader-shine{from{background-position:120% 0}to{background-position:-120% 0}}
 @keyframes loader-dot{from{opacity:.2}to{opacity:1}}
+
+.nav-auth{padding:.6rem 0;color:var(--accent);text-decoration:none;white-space:nowrap}
+.nav-auth:hover,.nav-auth:focus-visible{color:var(--fg)}
+.nav-auth-short{display:none}
+.account-page{min-height:100dvh;display:grid;place-items:center;padding:calc(7rem + env(safe-area-inset-top,0px)) 6vw calc(3rem + env(safe-area-inset-bottom,0px));background:radial-gradient(ellipse at 78% 12%,rgba(71,111,144,.28),transparent 52%),radial-gradient(ellipse at 12% 88%,rgba(54,89,117,.22),transparent 50%),var(--bg)}
+.account-card{width:min(28rem,100%);padding:clamp(1.5rem,4vw,2.5rem);border:1px solid var(--line);border-radius:.75rem;background:linear-gradient(160deg,rgba(34,53,68,.96),rgba(21,34,46,.98));box-shadow:0 18px 50px rgba(0,0,0,.28)}
+.account-header .eyebrow{margin-bottom:.6rem}
+.account-header h1{font:500 clamp(2rem,6vw,2.8rem)/1.05 'Cormorant Garamond',Georgia,serif;letter-spacing:-.01em}
+.account-intro{margin-top:.8rem;color:var(--mut);line-height:1.6;font-size:.95rem}
+.account-form{display:grid;gap:1rem;margin-top:1.6rem}
+.field{display:grid;gap:.4rem}
+.field label{font-size:.78rem;letter-spacing:.08em;text-transform:uppercase;color:var(--mut)}
+.field input{width:100%;min-height:44px;padding:.7rem .8rem;border:1px solid var(--line);border-radius:.4rem;background:rgba(21,34,46,.7);color:var(--fg);font:inherit}
+.field input:focus-visible{outline:2px solid var(--accent);outline-offset:1px;border-color:var(--accent)}
+.field input[aria-invalid='true']{border-color:#e39a9a}
+.field-hint,.field-error{font-size:.78rem;line-height:1.45}
+.field-hint{color:var(--mut)}
+.field-error{color:#f0b0b0}
+.password-wrap{position:relative;display:flex;align-items:center}
+.password-wrap input{padding-right:5.6rem}
+.password-toggle{position:absolute;right:.3rem;min-height:36px;padding:0 .55rem;border:0;border-radius:.3rem;background:transparent;color:var(--accent);font:500 .72rem/1 Inter,system-ui,sans-serif;letter-spacing:.06em;text-transform:uppercase;cursor:pointer}
+.password-toggle:hover,.password-toggle:focus-visible{background:var(--surface);color:var(--fg)}
+.auth-alert{margin-top:1.2rem;padding:.75rem .9rem;border:1px solid var(--line);border-radius:.45rem;font-size:.86rem;line-height:1.5}
+.auth-alert--error{border-color:rgba(227,154,154,.55);background:rgba(120,45,45,.22);color:#f6d2d2}
+.auth-alert--success{border-color:rgba(134,189,232,.55);background:rgba(50,90,120,.22);color:var(--fg)}
+.auth-alert--info{background:var(--surface);color:var(--mut)}
+.auth-alert:focus{outline:2px solid var(--accent);outline-offset:2px}
+.account-actions{display:flex;flex-wrap:wrap;align-items:center;gap:.75rem;margin-top:1.4rem}
+.account-submit{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:0 1.1rem;border:0;border-radius:.3rem;background:var(--accent);color:var(--bg);font:500 .9rem Inter,system-ui,sans-serif;cursor:pointer}
+.account-submit:hover,.account-submit:focus-visible{background:#abd4f3}
+.account-submit:disabled{opacity:.55;cursor:wait}
+.account-link{color:var(--accent);text-underline-offset:.2em}
+.account-link:hover,.account-link:focus-visible{color:var(--fg)}
+.account-footer{margin-top:1.6rem;padding-top:1rem;border-top:1px solid var(--line);color:var(--mut);font-size:.86rem;line-height:1.6}
+.account-footer p+p{margin-top:.5rem}
+.account-pending{margin-top:1.4rem;color:var(--mut);line-height:1.6}
+.account-meta{margin-top:1.2rem;color:var(--mut);line-height:1.7}
+.account-meta strong{color:var(--fg);font-weight:500}
+@media(max-width:560px){
+  nav{align-items:flex-start}
+  nav .links{flex-wrap:wrap;justify-content:flex-end;row-gap:.45rem}
+  .nav-search{order:5;flex:1 0 100%;max-width:none}
+  .nav-auth-long{display:none}
+  .nav-auth-short{display:inline}
+  .account-page{padding-top:calc(9rem + env(safe-area-inset-top,0px))}
+}
+@media(max-width:420px){
+  nav .links{gap:.35rem;font-size:.64rem}
+  .nav-search{flex-basis:100%}
+}

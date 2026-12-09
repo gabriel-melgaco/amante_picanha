@@ -29,9 +29,9 @@ export function CartProvider({ products, productsLoaded, children }) {
 
   useEffect(() => { persistCart(quantities) }, [quantities])
 
-  // Only prune after a successful load, so a failed request never clears storage.
+  // Only prune after a successful, non-empty load so a failed or temporarily empty catalog never clears storage.
   useEffect(() => {
-    if (!productsLoaded) return
+    if (!productsLoaded || productBySlug.size === 0) return
     setQuantities(current => {
       const entries = Object.entries(current).filter(([slug]) => productBySlug.has(slug))
       return entries.length === Object.keys(current).length ? current : Object.fromEntries(entries)
