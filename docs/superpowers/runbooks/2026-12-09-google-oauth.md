@@ -47,6 +47,28 @@ GOOGLE_OAUTH_CALLBACK_URL=http://localhost:8000/api/auth/google/callback/
 - Não criar `SocialApp` no banco em paralelo: a fonte é
   `SOCIALACCOUNT_PROVIDERS["google"]["APP"]`.
 
+## HTTPS público atrás do proxy
+
+Caminho: navegador HTTPS -> Cloudflare Tunnel -> nginx HTTP interno -> Django.
+O nginx repassa `X-Forwarded-Proto: https` somente quando o ingresso já veio
+como `https`; ausente, `http` ou valor inesperado usa o esquema da conexão
+interna. O Django continua recebendo HTTP no socket e só reconhece o esquema
+público com `DJANGO_TRUST_PROXY_SSL_HEADER=true`, que configura
+`SECURE_PROXY_SSL_HEADER=("HTTP_X_FORWARDED_PROTO", "https")`. Sem isso, um
+POST de mesma origem HTTPS com token CSRF válido é rejeitado (403).
+
+Habilite apenas quando o ingresso confiável controlar/sobrescrever o header e
+nginx/API não estiverem expostos diretamente a clientes não confiáveis. No
+`compose.yaml`, `web` e `api` são publicados em `127.0.0.1` por default;
+mantenha esses binds. Normalizar o header não autentica a origem dele.
+
+```dotenv
+DJANGO_TRUST_PROXY_SSL_HEADER=false
+```
+
+Mudar `.env`, nginx ou compose em produção é execução operacional separada;
+nada disso foi aplicado no servidor por este runbook.
+
 ## Checklist manual do Google Cloud (não executado)
 
 1. Criar um cliente OAuth do tipo **Web application** no projeto correto.

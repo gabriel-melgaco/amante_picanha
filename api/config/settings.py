@@ -187,6 +187,14 @@ CACHES = {
 # X-Forwarded-For is ignored unless an explicit trusted-proxy boundary exists.
 ALLAUTH_TRUSTED_PROXY_COUNT = 0
 
+# Trust X-Forwarded-Proto only behind a proxy that overwrites it and is the
+# only public entry point; see deploy/nginx.conf and deploy/.env.example.
+SECURE_PROXY_SSL_HEADER = (
+    ('HTTP_X_FORWARDED_PROTO', 'https')
+    if os.environ.get('DJANGO_TRUST_PROXY_SSL_HEADER', 'false').lower() == 'true'
+    else None
+)
+
 SESSION_COOKIE_HTTPONLY = True
 SESSION_COOKIE_SAMESITE = 'Lax'
 SESSION_COOKIE_SECURE = not DEBUG
