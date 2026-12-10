@@ -9,6 +9,7 @@ from django.core.management.base import CommandError
 from allauth.account.models import EmailAddress
 from allauth.socialaccount.models import SocialAccount
 
+from accounts.management.commands.create_admin import Command
 from accounts.models import User
 
 from .utils import (
@@ -111,14 +112,19 @@ class CreateAdminCommandTests(APITestCase):
         self.assert_no_grant(user)
         self.assertTrue(EmailAddress.objects.get(user=user, primary=True).verified)
 
-    def test_existing_group_permissions_are_preserved(self):
+    def test_valid_existing_group_permissions_are_preserved(self):
         group = Group.objects.create(name=ADMIN_GROUP_NAME)
+        admin_permission = Permission.objects.get(
+            content_type__app_label="accounts",
+            content_type__model="user",
+            codename=ADMIN_PERMISSION_CODENAME,
+        )
         extra_permission = Permission.objects.get(
             content_type__app_label="accounts",
             content_type__model="user",
             codename="view_user",
         )
-        group.permissions.add(extra_permission)
+        group.permissions.add(admin_permission, extra_permission)
 
         self.run_command("group-preserved@example.com")
 
@@ -127,6 +133,75 @@ class CreateAdminCommandTests(APITestCase):
             set(group.permissions.values_list("codename", flat=True)),
             {"access_admin_panel", "view_user"},
         )
+        self.assertEqual(group.permissions.count(), 2)
+
+    def test_group_without_permission_refuses_new_account_and_keeps_members_revoked(self):
+        group = Group.objects.create(name=ADMIN_GROUP_NAME)
+        member_a = self.create_user("member-a@example.com", verified=True)
+        member_b = self.create_user("member-b@example.com", verified=True)
+        member_a.groups.add(group)
+        member_b.groups.add(group)
+        self.assertFalse(member_a.has_perm(ADMIN_PERMISSION))
+        self.assertFalse(member_b.has_perm(ADMIN_PERMISSION))
+
+        with mock.patch(
+            COMMAND_PROMPT,
+            side_effect=["StrongPass-123", "StrongPass-123"],
+        ):
+            with self.assertRaises(CommandError):
+                call_command("create_admin", email="new-admin@example.com")
+
+        self.assertFalse(User.objects.filter(email="new-admin@example.com").exists())
+        self.assertFalse(
+            EmailAddress.objects.filter(email="new-admin@example.com").exists()
+        )
+        group.refresh_from_db()
+        self.assertFalse(
+            group.permissions.filter(codename=ADMIN_PERMISSION_CODENAME).exists()
+        )
+        member_a.refresh_from_db()
+        member_b.refresh_from_db()
+        self.assertFalse(member_a.has_perm(ADMIN_PERMISSION))
+        self.assertFalse(member_b.has_perm(ADMIN_PERMISSION))
+
+    def test_group_without_permission_refuses_promotion_without_partial_changes(self):
+        group = Group.objects.create(name=ADMIN_GROUP_NAME)
+        target = User.objects.create_user(
+            "promote-target@example.com",
+            "ExistingPass-123",
+        )
+
+        with mock.patch(COMMAND_PROMPT) as prompt:
+            with self.assertRaises(CommandError):
+                call_command(
+                    "create_admin",
+                    email="promote-target@example.com",
+                    promote_existing=True,
+                )
+
+        prompt.assert_not_called()
+        target.refresh_from_db()
+        self.assertEqual(target.email, "promote-target@example.com")
+        self.assertFalse(target.groups.filter(name=ADMIN_GROUP_NAME).exists())
+        self.assertFalse(EmailAddress.objects.filter(user=target).exists())
+        group.refresh_from_db()
+        self.assertFalse(group.permissions.exists())
+
+    def test_group_without_permission_and_without_members_is_refused(self):
+        group = Group.objects.create(name=ADMIN_GROUP_NAME)
+        group_id = group.pk
+
+        with mock.patch(
+            COMMAND_PROMPT,
+            side_effect=["StrongPass-123", "StrongPass-123"],
+        ):
+            with self.assertRaises(CommandError):
+                call_command("create_admin", email="no-members@example.com")
+
+        self.assertFalse(User.objects.filter(email="no-members@example.com").exists())
+        group.refresh_from_db()
+        self.assertEqual(group.pk, group_id)
+        self.assertFalse(group.permissions.exists())
 
     def test_promote_existing_preserves_identity_and_grants_access(self):
         user = self.create_user(
@@ -165,6 +240,68 @@ class CreateAdminCommandTests(APITestCase):
         self.assertTrue(user.socialaccount_set.filter(provider="google").exists())
         self.assertTrue(EmailAddress.objects.get(user=user, primary=True).verified)
         self.assertTrue(user.has_perm(ADMIN_PERMISSION))
+
+    def test_email_changed_between_lookup_and_lock_is_not_restored_or_granted(self):
+        user = User.objects.create_user(
+            "before@example.test",
+            "ExistingPass-123",
+        )
+        original = Command._handle_existing
+
+        def change_email_before_lock(command, user_id, email, permission, promote_existing):
+            User.objects.filter(pk=user_id).update(email="after@example.test")
+            return original(command, user_id, email, permission, promote_existing)
+
+        with mock.patch.object(
+            Command,
+            "_handle_existing",
+            new=change_email_before_lock,
+        ):
+            with mock.patch(COMMAND_PROMPT) as prompt:
+                with self.assertRaises(CommandError):
+                    call_command(
+                        "create_admin",
+                        email="before@example.test",
+                        promote_existing=True,
+                    )
+
+        prompt.assert_not_called()
+        user.refresh_from_db()
+        self.assertEqual(user.email, "after@example.test")
+        self.assertFalse(EmailAddress.objects.filter(user=user).exists())
+        self.assertFalse(
+            EmailAddress.objects.filter(email="before@example.test").exists()
+        )
+        self.assertFalse(user.groups.filter(name=ADMIN_GROUP_NAME).exists())
+
+    def test_email_changed_before_admin_noop_is_refused(self):
+        user = self.create_user("noop-before@example.test", verified=True)
+        self.grant_admin(user)
+        SocialAccount.objects.create(
+            user=user,
+            provider="google",
+            uid="google-noop",
+            extra_data={},
+        )
+        original = Command._handle_existing
+
+        def change_email_before_lock(command, user_id, email, permission, promote_existing):
+            User.objects.filter(pk=user_id).update(email="noop-after@example.test")
+            return original(command, user_id, email, permission, promote_existing)
+
+        with mock.patch.object(
+            Command,
+            "_handle_existing",
+            new=change_email_before_lock,
+        ):
+            with self.assertRaises(CommandError):
+                call_command("create_admin", email="noop-before@example.test")
+
+        user.refresh_from_db()
+        self.assertEqual(user.email, "noop-after@example.test")
+        self.assertTrue(user.groups.filter(name=ADMIN_GROUP_NAME).exists())
+        self.assertTrue(user.socialaccount_set.filter(provider="google").exists())
+        self.assertEqual(EmailAddress.objects.filter(user=user).count(), 1)
 
     def test_oauth_only_account_stays_without_a_usable_password(self):
         user = User.objects.create_user("oauth@example.com", password=None)

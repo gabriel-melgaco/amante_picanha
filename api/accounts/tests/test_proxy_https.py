@@ -250,14 +250,26 @@ class NginxForwardedProtoTests(SimpleTestCase):
             )
             if replacements != 1:
                 raise AssertionError("deploy/nginx.conf has no listen 80 block")
+            expected_upstreams = source.count("http://api:8000")
+            if expected_upstreams != 3:
+                raise AssertionError(
+                    "deploy/nginx.conf must have three api upstreams; "
+                    f"found {expected_upstreams}"
+                )
             server_config, replacements = re.subn(
                 r"proxy_pass\s+http://api:8000\s*;",
                 f"proxy_pass http://127.0.0.1:{cls.upstream.server_port};",
                 server_config,
-                count=1,
             )
-            if replacements != 1:
-                raise AssertionError("deploy/nginx.conf has no api proxy_pass")
+            if replacements != expected_upstreams:
+                raise AssertionError(
+                    "not every api proxy_pass was isolated: "
+                    f"{replacements}/{expected_upstreams}"
+                )
+            if "http://api:8000" in server_config:
+                raise AssertionError(
+                    "the nginx test config still references the real api upstream"
+                )
 
             user = "    user root;\n" if os.geteuid() == 0 else ""
             cls.config = Path(cls.tmp) / "nginx.conf"

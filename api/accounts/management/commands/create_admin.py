@@ -107,8 +107,32 @@ class Command(BaseCommand):
             )
 
     def _ensure_group(self, permission):
-        group, _ = Group.objects.get_or_create(name=ADMIN_GROUP_NAME)
-        group.permissions.add(permission)
+        group = (
+            Group.objects.select_for_update()
+            .filter(name=ADMIN_GROUP_NAME)
+            .first()
+        )
+        if group is None:
+            try:
+                with transaction.atomic():
+                    group = Group.objects.create(name=ADMIN_GROUP_NAME)
+            except IntegrityError:
+                group = (
+                    Group.objects.select_for_update()
+                    .get(name=ADMIN_GROUP_NAME)
+                )
+            else:
+                group.permissions.add(permission)
+                return group
+
+        if not group.permissions.filter(pk=permission.pk).exists():
+            raise CommandError(
+                "O grupo %r existe sem a permissão administrativa %s. "
+                "A configuração do grupo foi alterada ou a permissão foi "
+                "revogada; nenhuma alteração foi feita. Corrija o grupo "
+                "explicitamente antes de provisionar administradores."
+                % (ADMIN_GROUP_NAME, ADMIN_PERMISSION_CODENAME)
+            )
         return group
 
     def _ensure_primary_email(self, user, email):
@@ -151,8 +175,8 @@ class Command(BaseCommand):
         try:
             with transaction.atomic():
                 self._ensure_no_email_collision(email)
-                user = User.objects.create_user(email, password)
                 group = self._ensure_group(permission)
+                user = User.objects.create_user(email, password)
                 self._ensure_primary_email(user, email)
                 user.groups.add(group)
         except IntegrityError as exc:
@@ -181,6 +205,12 @@ class Command(BaseCommand):
                         "A conta mudou durante a operação. Nenhuma alteração "
                         "foi feita; tente novamente."
                     )
+                if normalize_email(user.email) != email:
+                    raise CommandError(
+                        "A identidade da conta mudou durante a operação: o "
+                        "e-mail atual difere do e-mail solicitado. Nenhuma "
+                        "alteração foi feita; confira a conta antes de repetir."
+                    )
                 if not user.is_active:
                     raise CommandError(
                         "A conta está inativa. Reative-a manualmente antes de "
@@ -198,8 +228,8 @@ class Command(BaseCommand):
                     )
 
                 self._ensure_no_email_collision(email, user=user)
-                self._ensure_primary_email(user, email)
                 group = self._ensure_group(permission)
+                self._ensure_primary_email(user, email)
                 user.groups.add(group)
         except IntegrityError as exc:
             raise CommandError(
