@@ -1,6 +1,7 @@
 export const ENDPOINTS = {
   config: '/api/accounts/config/',
   me: '/api/accounts/me/',
+  adminAccess: '/api/accounts/admin/access/',
   googleLink: '/api/accounts/google/',
   csrf: '/api/accounts/csrf/',
   signup: '/api/auth/browser/v1/auth/signup',
@@ -198,6 +199,23 @@ export async function fetchMe({ signal } = {}) {
   }
   if (result.status === 401) return { kind: 'anonymous', status: 401 }
   if (result.status === 403 && errorCode(result.data) === 'email_verification_required') {
+    return { kind: 'verification_required', status: 403 }
+  }
+  return failure(result)
+}
+
+export async function fetchAdminAccess({ signal } = {}) {
+  const result = await requestJson(ENDPOINTS.adminAccess, { signal })
+  if (result.ok && result.data?.allowed === true) {
+    return { kind: 'allowed', status: result.status }
+  }
+  if (result.status === 401) return { kind: 'anonymous', status: 401 }
+
+  const code = errorCode(result.data)
+  if (result.status === 403 && code === 'admin_access_denied') {
+    return { kind: 'denied', status: 403 }
+  }
+  if (result.status === 403 && code === 'email_verification_required') {
     return { kind: 'verification_required', status: 403 }
   }
   return failure(result)

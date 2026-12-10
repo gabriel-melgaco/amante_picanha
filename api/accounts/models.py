@@ -5,6 +5,7 @@ from django.db import models
 from django.db.models.functions import Lower
 from django.utils.translation import gettext_lazy as _
 
+from .constants import ADMIN_PERMISSION_CODENAME, ADMIN_PERMISSION_NAME
 from .managers import UserManager, normalize_email
 
 
@@ -43,6 +44,9 @@ class User(AbstractUser):
                 Lower("email"),
                 name="accounts_user_email_ci_unique",
             ),
+        ]
+        permissions = [
+            (ADMIN_PERMISSION_CODENAME, ADMIN_PERMISSION_NAME),
         ]
 
     def __str__(self):

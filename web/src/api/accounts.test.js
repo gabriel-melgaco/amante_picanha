@@ -4,6 +4,7 @@ import {
   clearCsrfToken,
   confirmEmail,
   ensureCsrfToken,
+  fetchAdminAccess,
   fetchConfig,
   fetchGoogleLink,
   fetchMe,
@@ -318,6 +319,57 @@ describe('errors and ambiguity', () => {
     await expect(validateConfirmationKey('bad')).resolves.toMatchObject({
       kind: 'invalid',
       code: 'invalid_or_expired_key',
+    })
+  })
+})
+
+describe('admin access contract', () => {
+  it('allows only an explicit allowed response', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ allowed: true }))
+
+    await expect(fetchAdminAccess()).resolves.toEqual({
+      kind: 'allowed',
+      status: 200,
+    })
+    expect(fetchMock.mock.calls[0][0]).toBe(ENDPOINTS.adminAccess)
+  })
+
+  it('separates expired sessions, denial and unverified e-mail', async () => {
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse({
+        detail: 'Autenticação necessária.',
+        code: 'authentication_required',
+      }, 401))
+      .mockResolvedValueOnce(jsonResponse({
+        detail: 'Acesso administrativo negado.',
+        code: 'admin_access_denied',
+      }, 403))
+      .mockResolvedValueOnce(jsonResponse({
+        detail: 'É necessário confirmar o e-mail.',
+        code: 'email_verification_required',
+      }, 403))
+
+    await expect(fetchAdminAccess()).resolves.toMatchObject({ kind: 'anonymous' })
+    await expect(fetchAdminAccess()).resolves.toMatchObject({ kind: 'denied' })
+    await expect(fetchAdminAccess()).resolves.toMatchObject({
+      kind: 'verification_required',
+    })
+  })
+
+  it('does not turn a network failure or disabled gate into access', async () => {
+    fetchMock.mockRejectedValueOnce(new TypeError('offline'))
+    await expect(fetchAdminAccess()).resolves.toMatchObject({
+      kind: 'network',
+      status: 0,
+    })
+
+    fetchMock.mockResolvedValueOnce(jsonResponse({
+      detail: 'API de autenticação desativada.',
+      code: 'authentication_api_disabled',
+    }, 503))
+    await expect(fetchAdminAccess()).resolves.toMatchObject({
+      kind: 'disabled',
+      status: 503,
     })
   })
 })

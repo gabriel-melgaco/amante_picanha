@@ -73,14 +73,23 @@ describe('AccountHome', () => {
     expect(auth.refresh).toHaveBeenCalled()
   })
 
-  it('shows display_name/email and the admin capability as text without a link', () => {
+  it('shows the admin panel link only with the explicit capability', () => {
     auth.capabilities = { can_access_admin: true }
-    renderAccount()
+    const authorized = renderAccount()
 
     expect(screen.getByText('User')).toBeInTheDocument()
     expect(screen.getByText('user@example.com')).toBeInTheDocument()
-    expect(screen.getByText(/acesso administrativo/i)).toBeInTheDocument()
-    expect(document.querySelector('a[href*="admin"]')).toBeNull()
+    expect(
+      screen.getByRole('link', { name: 'Painel administrativo' }),
+    ).toHaveAttribute('href', '/management')
+    expect(document.querySelector('a[href^="/admin"]')).toBeNull()
+    authorized.unmount()
+
+    auth.capabilities = { can_access_admin: false }
+    renderAccount()
+    expect(
+      screen.queryByRole('link', { name: 'Painel administrativo' }),
+    ).not.toBeInTheDocument()
   })
 
   it('shows the authorized Google link state when enabled', async () => {

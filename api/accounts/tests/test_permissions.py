@@ -1,10 +1,11 @@
 from django.conf import settings
+from django.contrib.auth.models import Group, Permission
 from django.core.cache import cache
 from django.test import Client, SimpleTestCase, TestCase, override_settings
 
 from accounts.models import User
 
-from .utils import APITestCase
+from .utils import ADMIN_GROUP_NAME, APITestCase
 
 ME_URL = "/api/accounts/me/"
 ADMIN_ACCESS_URL = "/api/accounts/admin/access/"
@@ -141,7 +142,7 @@ class MeTests(APITestCase):
         self.assertNotIn("groups", body["user"])
         self.assertNotIn("permissions", body["user"])
 
-    def test_staff_verified_user_has_admin_capability(self):
+    def test_staff_without_explicit_grant_has_no_admin_capability(self):
         user = self.create_user(
             "staff@example.com",
             is_staff=True,
@@ -150,10 +151,53 @@ class MeTests(APITestCase):
         self.client.force_login(user)
 
         body = self.client.get(ME_URL).json()
+        self.assertFalse(body["capabilities"]["can_access_admin"])
+
+    def test_superuser_without_explicit_grant_has_no_admin_capability(self):
+        user = self.create_user(
+            "superuser@example.com",
+            is_staff=True,
+            is_superuser=True,
+            verified=True,
+        )
+        self.client.force_login(user)
+
+        body = self.client.get(ME_URL).json()
+        self.assertFalse(body["capabilities"]["can_access_admin"])
+
+    def test_granted_verified_user_has_admin_capability(self):
+        user = self.create_user("admin@example.com", verified=True)
+        self.grant_admin(user)
+        self.client.force_login(user)
+
+        body = self.client.get(ME_URL).json()
         self.assertTrue(body["capabilities"]["can_access_admin"])
 
-    def test_unverified_user_is_denied_me_and_admin_even_with_force_login(self):
+    def test_admin_group_name_without_permission_does_not_grant(self):
+        user = self.create_user("group-only@example.com", verified=True)
+        group = Group.objects.create(name=ADMIN_GROUP_NAME)
+        user.groups.add(group)
+        self.client.force_login(user)
+
+        body = self.client.get(ME_URL).json()
+        self.assertFalse(body["capabilities"]["can_access_admin"])
+
+    def test_direct_permission_without_group_does_not_grant(self):
+        user = self.create_user("direct@example.com", verified=True)
+        permission = Permission.objects.get(
+            content_type__app_label="accounts",
+            content_type__model="user",
+            codename="access_admin_panel",
+        )
+        user.user_permissions.add(permission)
+        self.client.force_login(user)
+
+        body = self.client.get(ME_URL).json()
+        self.assertFalse(body["capabilities"]["can_access_admin"])
+
+    def test_unverified_user_is_denied_me_and_admin_even_with_grant(self):
         user = self.create_user("pending@example.com", verified=False)
+        self.grant_admin(user)
         self.client.force_login(user)
 
         me = self.client.get(ME_URL)
@@ -167,12 +211,31 @@ class MeTests(APITestCase):
 
     def test_inactive_user_loses_existing_session_access(self):
         user = self.create_user("inactive@example.com", verified=True)
+        self.grant_admin(user)
         self.client.force_login(user)
         user.is_active = False
         user.save(update_fields=["is_active"])
 
         self.assertEqual(self.client.get(ME_URL).status_code, 401)
         self.assertEqual(self.client.get(ADMIN_ACCESS_URL).status_code, 401)
+
+    def test_revoking_group_blocks_the_next_request_with_the_same_session(self):
+        user = self.create_user("revoked@example.com", verified=True)
+        group = self.grant_admin(user)
+        self.client.force_login(user)
+
+        self.assertTrue(
+            self.client.get(ME_URL).json()["capabilities"]["can_access_admin"]
+        )
+        user.has_perm("accounts.access_admin_panel")
+        user.groups.remove(group)
+
+        body = self.client.get(ME_URL).json()
+        self.assertFalse(body["capabilities"]["can_access_admin"])
+        self.assertEqual(
+            self.client.get(ADMIN_ACCESS_URL).json()["code"],
+            "admin_access_denied",
+        )
 
     def assert_not_in_sensitive_fields(self, response):
         self.assertNotIn("password", response.content.decode())
@@ -197,7 +260,7 @@ class AdminAccessTests(APITestCase):
         self.assertEqual(response.json()["code"], "admin_access_denied")
         self.assertEqual(set(response.json()), {"detail", "code"})
 
-    def test_verified_staff_is_allowed(self):
+    def test_verified_staff_without_grant_is_denied(self):
         user = self.create_user(
             "admin@example.com",
             is_staff=True,
@@ -207,16 +270,26 @@ class AdminAccessTests(APITestCase):
 
         response = self.client.get(ADMIN_ACCESS_URL)
 
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.json()["code"], "admin_access_denied")
+
+    def test_verified_granted_admin_is_allowed(self):
+        user = self.create_user("granted@example.com", verified=True)
+        self.grant_admin(user)
+        self.client.force_login(user)
+
+        response = self.client.get(ADMIN_ACCESS_URL)
+
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), {"allowed": True})
         self.assert_no_store(response)
 
-    def test_unverified_staff_is_403(self):
+    def test_unverified_granted_admin_is_403(self):
         user = self.create_user(
             "unverified-admin@example.com",
-            is_staff=True,
             verified=False,
         )
+        self.grant_admin(user)
         self.client.force_login(user)
 
         response = self.client.get(ADMIN_ACCESS_URL)

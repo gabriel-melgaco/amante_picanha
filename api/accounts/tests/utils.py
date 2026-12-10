@@ -11,6 +11,9 @@ from allauth.account.models import EmailAddress
 
 from accounts.models import User
 
+ADMIN_GROUP_NAME = "Administradores da aplicação"
+ADMIN_PERMISSION_CODENAME = "access_admin_panel"
+
 
 def extract_confirmation_key(message):
     match = re.search(r"/account/verify-email/([^/\s]+)", message.body)
@@ -102,6 +105,19 @@ class APITestCase(TestCase):
         email_address.set_verified()
         self.assertTrue(email_address.verified)
         return email_address
+
+    def grant_admin(self, user):
+        from django.contrib.auth.models import Group, Permission
+
+        permission = Permission.objects.get(
+            content_type__app_label="accounts",
+            content_type__model="user",
+            codename=ADMIN_PERMISSION_CODENAME,
+        )
+        group, _ = Group.objects.get_or_create(name=ADMIN_GROUP_NAME)
+        group.permissions.add(permission)
+        user.groups.add(group)
+        return group
 
     def assert_no_store(self, response):
         cache_control = response.get("Cache-Control", "")

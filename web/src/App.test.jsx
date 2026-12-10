@@ -88,4 +88,35 @@ describe('App routes', () => {
     expect(await screen.findByText('Não encontramos “pizza”')).toBeInTheDocument()
     expect(await screen.findByText('Faca desossadeira')).toBeInTheDocument()
   })
+
+  it('redirects an anonymous /management visit to the existing login', async () => {
+    renderApp('/management')
+
+    expect(await screen.findByRole('heading', { name: 'Entrar' })).toBeInTheDocument()
+  })
+
+  it('renders /management only after the access endpoint allows it', async () => {
+    fetch.mockImplementation(async (url) => {
+      if (url === '/api/accounts/me/') {
+        return jsonResponse({
+          user: { id: 1, email: 'admin@example.com', display_name: 'Admin' },
+          capabilities: { can_access_admin: true },
+        })
+      }
+      if (url === '/api/accounts/admin/access/') {
+        return jsonResponse({ allowed: true })
+      }
+      return jsonResponse({
+        detail: 'Autenticação necessária.',
+        code: 'authentication_required',
+      }, 401)
+    })
+
+    renderApp('/management')
+
+    expect(await screen.findByText('admin@example.com')).toBeInTheDocument()
+    expect(
+      screen.getByRole('heading', { name: 'Administração' }),
+    ).toBeInTheDocument()
+  })
 })

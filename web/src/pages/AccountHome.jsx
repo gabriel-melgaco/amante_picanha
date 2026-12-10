@@ -118,7 +118,9 @@ export default function AccountHome() {
         <p><strong>{user?.display_name}</strong></p>
         {user?.display_name !== user?.email && <p>{user?.email}</p>}
         {capabilities?.can_access_admin && (
-          <p>Esta conta tem acesso administrativo. O painel será disponibilizado em uma fase futura.</p>
+          <p>
+            <Link className="account-link" to="/management">Painel administrativo</Link>
+          </p>
         )}
       </div>
       <GoogleLink />

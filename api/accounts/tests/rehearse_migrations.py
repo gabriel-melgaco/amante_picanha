@@ -335,6 +335,32 @@ def assert_final_schema(dbname):
         ("accounts", "0002_user_google_link_prompt_seen") in migration_set(dbname),
         "accounts.0002_user_google_link_prompt_seen is not recorded as applied",
     )
+    check(
+        ("accounts", "0003_alter_user_options") in migration_set(dbname),
+        "accounts.0003_alter_user_options is not recorded as applied",
+    )
+
+
+def assert_admin_permission(dbname):
+    rows = fetchall(
+        dbname,
+        """
+        SELECT p.codename, p.name
+        FROM auth_permission p
+        JOIN django_content_type ct ON ct.id = p.content_type_id
+        WHERE ct.app_label = 'accounts' AND ct.model = 'user'
+          AND p.codename = 'access_admin_panel'
+        """,
+    )
+    check(
+        rows == [("access_admin_panel", "Can access the application admin panel")],
+        f"admin permission is missing or divergent: {rows}",
+    )
+    check(
+        scalar(dbname, "SELECT count(*) FROM auth_group WHERE name = 'Administradores da aplicação'")
+        == 0,
+        "migrations must not create the admin group",
+    )
 
 
 def assert_allauth_schema(dbname):
@@ -407,6 +433,7 @@ def scenario_fresh():
     dbname = create_database("fresh")
     run_manage(dbname, FINAL_SETTINGS, "migrate", "--noinput", "-v", "2")
     assert_final_schema(dbname)
+    assert_admin_permission(dbname)
     assert_allauth_schema(dbname)
 
     second = run_manage(dbname, FINAL_SETTINGS, "migrate", "--noinput", "-v", "1")
@@ -571,6 +598,7 @@ def scenario_legacy():
         "InconsistentMigrationHistory" not in final.stdout + final.stderr,
         "final migrate raised InconsistentMigrationHistory",
     )
+    assert_admin_permission(dbname)
     check(
         "Applying account.0001_initial... OK" in final.stdout,
         "allauth migrations were not applied after the auth switch",
@@ -602,6 +630,7 @@ def scenario_legacy():
         loader.check_consistent_history(connection)
         assert ("accounts", "0001_initial") in loader.applied_migrations
         assert ("accounts", "0002_user_google_link_prompt_seen") in loader.applied_migrations
+        assert ("accounts", "0003_alter_user_options") in loader.applied_migrations
         parents = loader.graph.node_map[("admin", "0001_initial")].parents
         assert ("accounts", "0001_initial") in parents, parents
         print("MIGRATION_LOADER_OK")
