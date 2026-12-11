@@ -5,7 +5,7 @@ from unittest.mock import patch
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group, Permission
 from django.core.exceptions import ValidationError
-from django.db import close_old_connections
+from django.db import IntegrityError, close_old_connections
 from django.test import TestCase, TransactionTestCase
 
 from allauth.account.models import EmailAddress
@@ -15,6 +15,8 @@ from clients.models import Address, ClientDocumentAudit, ClientProfile
 from clients.services import (
     AddressNotFound,
     AdminAuthorizationRequired,
+    ClientServiceError,
+    CorrectionReasonContainsDocument,
     CorrectionReasonRequired,
     DocumentAlreadyInUse,
     DocumentUnchanged,
@@ -161,6 +163,42 @@ class ConfirmationServiceTests(TestCase):
         self.assertEqual(original.document, "52998224725")
         self.assertEqual(ClientProfile.objects.filter(user=user).count(), 1)
 
+    def test_divergent_name_confirmation_is_refused_without_overwriting(self):
+        user = make_user("confirm-name-divergence@example.com")
+        original = confirm_client_profile(user, **PF)
+
+        with self.assertRaises(ProfileAlreadyConfirmed):
+            confirm_client_profile(user, **dict(PF, full_name="Ana Souza"))
+
+        original.refresh_from_db()
+        self.assertEqual(original.full_name, "Ana Silva")
+
+    def test_unicode_digit_phone_is_refused_before_the_database(self):
+        user = make_user("unicode-phone@example.com")
+
+        with self.assertRaises(ValidationError) as caught:
+            confirm_client_profile(user, **dict(PF, phone="119١٢٣٤٥٦٧٨"))
+
+        self.assertNotIn("52998224725", str(caught.exception))
+        self.assertFalse(ClientProfile.objects.filter(user=user).exists())
+
+    def test_unexpected_database_error_is_wrapped_without_row_data(self):
+        user = make_user("unexpected-db-error@example.com")
+        error = IntegrityError("DETAIL: (52998224725, Ana Silva)")
+
+        with patch(
+            "clients.services.ClientProfile.objects.create",
+            side_effect=error,
+        ):
+            with self.assertRaises(ClientServiceError) as caught:
+                confirm_client_profile(user, **PF)
+
+        self.assertEqual(type(caught.exception), ClientServiceError)
+        self.assertNotIn("52998224725", str(caught.exception))
+        self.assertNotIn("Ana Silva", str(caught.exception))
+        self.assertIsNone(caught.exception.__cause__)
+        self.assertFalse(ClientProfile.objects.filter(user=user).exists())
+
     def test_a_document_belongs_to_only_one_account(self):
         first_user = make_user("document-first@example.com")
         second_user = make_user("document-second@example.com")
@@ -275,6 +313,61 @@ class ConfirmationConcurrencyTests(TransactionTestCase):
         self.assertEqual(sorted(result[0] for result in results), ["ok", "refused"])
         self.assertIn("ProfileAlreadyConfirmed", [result[1] for result in results])
         self.assertEqual(ClientProfile.objects.filter(user=user).count(), 1)
+
+
+class AdminCorrectionConcurrencyTests(TransactionTestCase):
+    def setUp(self):
+        self.actor = make_user("race-correction-admin@example.com")
+        verified_primary_email(self.actor)
+        grant_admin(self.actor)
+
+        self.first = confirm_client_profile(
+            make_user("race-correction-first@example.com"), **PF
+        )
+        self.second = confirm_client_profile(
+            make_user("race-correction-second@example.com"),
+            **dict(PF, document="111.444.777-35"),
+        )
+
+    def _run(self, profile_id, barrier):
+        close_old_connections()
+        try:
+            actor = User.objects.get(pk=self.actor.pk)
+            profile = ClientProfile.objects.get(pk=profile_id)
+            barrier.wait(timeout=10)
+            corrected = correct_client_profile_document(
+                actor,
+                profile,
+                person_type="PF",
+                document="12345678909",
+                reason="Concurrent correction.",
+            )
+            return "ok", corrected.pk
+        except DocumentAlreadyInUse as exc:
+            return "refused", type(exc).__name__
+        finally:
+            close_old_connections()
+
+    def test_two_admins_racing_for_the_same_document_create_one_audit(self):
+        barrier = Barrier(2)
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            futures = [
+                executor.submit(self._run, profile_id, barrier)
+                for profile_id in (self.first.pk, self.second.pk)
+            ]
+            results = [future.result(timeout=20) for future in futures]
+
+        self.assertEqual(sorted(result[0] for result in results), ["ok", "refused"])
+        self.assertIn("DocumentAlreadyInUse", [result[1] for result in results])
+        self.assertEqual(
+            ClientProfile.objects.filter(document="12345678909").count(),
+            1,
+        )
+        self.assertEqual(ClientDocumentAudit.objects.count(), 1)
+        self.assertEqual(
+            ClientProfile.objects.exclude(document="12345678909").count(),
+            1,
+        )
 
 
 class AddressServiceTests(TestCase):
@@ -449,6 +542,188 @@ class AdminCorrectionServiceTests(TestCase):
         audit = ClientDocumentAudit.objects.get(profile=self.profile)
         self.assertEqual(audit.previous_person_type, "PF")
         self.assertEqual(audit.new_person_type, "PJ")
+
+    def test_type_unchanged_rejects_name_changes_without_audit(self):
+        with self.assertRaises(ValidationError):
+            correct_client_profile_document(
+                self.actor,
+                self.profile,
+                person_type="PF",
+                document="111.444.777-35",
+                reason="Tentativa de troca de nome.",
+                full_name="Ana Souza",
+            )
+
+        self.profile.refresh_from_db()
+        self.assertEqual(self.profile.document, "52998224725")
+        self.assertEqual(self.profile.full_name, "Ana Silva")
+        self.assertEqual(ClientDocumentAudit.objects.count(), 0)
+
+    def test_type_unchanged_allows_repeating_the_current_name(self):
+        corrected = correct_client_profile_document(
+            self.actor,
+            self.profile,
+            person_type="PF",
+            document="111.444.777-35",
+            reason="Correção apenas do documento.",
+            full_name="Ana Silva",
+        )
+
+        self.assertEqual(corrected.document, "11144477735")
+        self.assertEqual(corrected.full_name, "Ana Silva")
+        self.assertEqual(ClientDocumentAudit.objects.count(), 1)
+
+    def test_pj_document_correction_preserves_company_names(self):
+        pj_profile = confirm_client_profile(
+            make_user("pj-doc-correction@example.com"),
+            **dict(PJ, trade_name="Alfa Grill"),
+        )
+
+        corrected = correct_client_profile_document(
+            self.actor,
+            pj_profile,
+            person_type="PJ",
+            document="AA345678/000A-29",
+            reason="Correção apenas do CNPJ.",
+        )
+
+        self.assertEqual(corrected.document, "AA345678000A29")
+        self.assertEqual(corrected.legal_name, "Picanha Alfa Ltda")
+        self.assertEqual(corrected.trade_name, "Alfa Grill")
+        self.assertEqual(corrected.responsible_name, "Bruno Souza")
+        self.assertEqual(ClientDocumentAudit.objects.count(), 1)
+
+    def test_pj_to_pf_change_clears_company_fields_and_audits_types(self):
+        pj_profile = confirm_client_profile(
+            make_user("pj-to-pf@example.com"),
+            **PJ,
+        )
+
+        corrected = correct_client_profile_document(
+            self.actor,
+            pj_profile,
+            person_type="PF",
+            document="123.456.789-09",
+            reason="Cliente informou que a compra é pessoal.",
+            full_name="Ana Silva",
+        )
+
+        self.assertEqual(corrected.person_type, "PF")
+        self.assertEqual(corrected.document, "12345678909")
+        self.assertEqual(corrected.full_name, "Ana Silva")
+        self.assertEqual(corrected.legal_name, "")
+        self.assertEqual(corrected.trade_name, "")
+        self.assertEqual(corrected.responsible_name, "")
+        audit = ClientDocumentAudit.objects.get(profile=pj_profile)
+        self.assertEqual(audit.previous_person_type, "PJ")
+        self.assertEqual(audit.new_person_type, "PF")
+
+    def test_reason_containing_previous_or_new_document_is_refused(self):
+        reasons = (
+            f"Corrigido de {self.profile.document}",
+            "Novo documento: 111.444.777-35",
+            "Novo documento: 11144477735",
+        )
+
+        for reason in reasons:
+            with self.subTest(reason=reason):
+                with self.assertRaises(CorrectionReasonContainsDocument):
+                    correct_client_profile_document(
+                        self.actor,
+                        self.profile,
+                        person_type="PF",
+                        document="111.444.777-35",
+                        reason=reason,
+                    )
+
+                self.profile.refresh_from_db()
+                self.assertEqual(self.profile.document, "52998224725")
+                self.assertEqual(ClientDocumentAudit.objects.count(), 0)
+
+        with self.assertRaises(CorrectionReasonContainsDocument):
+            correct_client_profile_document(
+                self.actor,
+                self.profile,
+                person_type="PJ",
+                document="AA345678/000A-29",
+                reason="Novo CNPJ AA.345.678/000A-29",
+                legal_name="Picanha Beta Ltda",
+                responsible_name="Carla Lima",
+            )
+
+        self.assertEqual(ClientDocumentAudit.objects.count(), 0)
+
+    def test_reason_length_boundary(self):
+        with self.assertRaises(ValidationError):
+            correct_client_profile_document(
+                self.actor,
+                self.profile,
+                person_type="PF",
+                document="111.444.777-35",
+                reason="x" * 1001,
+            )
+        self.assertEqual(ClientDocumentAudit.objects.count(), 0)
+
+        corrected = correct_client_profile_document(
+            self.actor,
+            self.profile,
+            person_type="PF",
+            document="111.444.777-35",
+            reason="x" * 1000,
+        )
+
+        self.assertEqual(corrected.document, "11144477735")
+        audit = ClientDocumentAudit.objects.get(profile=self.profile)
+        self.assertEqual(len(audit.reason), 1000)
+
+    def test_unexpected_database_error_is_wrapped_without_row_data(self):
+        error = IntegrityError("DETAIL: (52998224725, Ana Silva)")
+
+        with patch.object(ClientProfile, "save", side_effect=error):
+            with self.assertRaises(ClientServiceError) as caught:
+                correct_client_profile_document(
+                    self.actor,
+                    self.profile,
+                    person_type="PF",
+                    document="111.444.777-35",
+                    reason="Correção válida.",
+                )
+
+        self.assertEqual(type(caught.exception), ClientServiceError)
+        self.assertNotIn("52998224725", str(caught.exception))
+        self.assertNotIn("Ana Silva", str(caught.exception))
+        self.assertIsNone(caught.exception.__cause__)
+        self.profile.refresh_from_db()
+        self.assertEqual(self.profile.document, "52998224725")
+        self.assertEqual(ClientDocumentAudit.objects.count(), 0)
+
+    def test_fingerprints_are_deterministic_for_the_same_document(self):
+        other = confirm_client_profile(
+            make_user("fingerprint-other@example.com"),
+            **dict(PF, document="123.456.789-09"),
+        )
+
+        correct_client_profile_document(
+            self.actor,
+            self.profile,
+            person_type="PF",
+            document="111.444.777-35",
+            reason="Troca do primeiro documento.",
+        )
+        correct_client_profile_document(
+            self.actor,
+            other,
+            person_type="PF",
+            document="529.982.247-25",
+            reason="Troca do segundo documento.",
+        )
+
+        first_audit = ClientDocumentAudit.objects.get(profile=self.profile)
+        second_audit = ClientDocumentAudit.objects.get(profile=other)
+        self.assertEqual(
+            first_audit.previous_document_fingerprint,
+            second_audit.new_document_fingerprint,
+        )
 
     def test_type_change_without_required_new_fields_is_refused(self):
         with self.assertRaises(ValidationError):

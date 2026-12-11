@@ -1,3 +1,4 @@
+import re
 from dataclasses import dataclass
 
 from django.core.exceptions import ValidationError
@@ -30,6 +31,7 @@ ADDRESS_FIELDS = (
     "state",
 )
 AUDIT_REASON_MAX_LENGTH = 1000
+_REASON_DOCUMENT_MASK = re.compile(r"[.\-/\s()]")
 
 
 class ClientServiceError(Exception):
@@ -57,6 +59,10 @@ class AdminAuthorizationRequired(ClientServiceError):
 
 
 class CorrectionReasonRequired(ClientServiceError):
+    pass
+
+
+class CorrectionReasonContainsDocument(ClientServiceError):
     pass
 
 
@@ -99,6 +105,28 @@ def _candidate_profile(
 
 def _profile_matches(profile, values):
     return all(getattr(profile, field) == values[field] for field in PROFILE_FIELDS)
+
+
+def _optional_correction_text(value, field):
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValidationError({field: ["Text fields must be strings."]})
+    return value.strip()
+
+
+def _required_correction_text(value, field):
+    value = _optional_correction_text(value, field)
+    if not value:
+        raise ValidationError(
+            {field: ["This field is required for the new person type."]}
+        )
+    return value
+
+
+def _reason_contains_document(reason, *documents):
+    normalized = _REASON_DOCUMENT_MASK.sub("", reason).upper()
+    return any(document and document.upper() in normalized for document in documents)
 
 
 def confirm_client_profile(
@@ -157,7 +185,11 @@ def confirm_client_profile(
                 raise DocumentAlreadyInUse(
                     "This document is already linked to another account."
                 ) from None
-            raise
+            # Never re-raise the database error: PostgreSQL may include row
+            # values such as the document and name in its message.
+            raise ClientServiceError(
+                "The profile could not be saved."
+            ) from None
 
 
 def _document_fingerprint(document):
@@ -175,16 +207,22 @@ def correct_client_profile_document(
     person_type,
     document,
     reason,
-    full_name="",
-    legal_name="",
-    trade_name="",
-    responsible_name="",
+    full_name=None,
+    legal_name=None,
+    trade_name=None,
+    responsible_name=None,
 ):
     """Administrative correction of a document/type, never by the client.
 
     Requires the explicit admin grant, a reason and a valid unique document.
+    Only document/type are corrected: when the type is unchanged, a name
+    change is refused; when it changes, the target type's names are required.
     The audit row is written in the same transaction; no audit means no
     correction.
+
+    shortcut: a type change clears the previous type's names and the audit
+    keeps only document/type fingerprints. Retaining old names needs a PII
+    retention/encryption decision.
     """
     if actor is None or not can_access_admin(actor):
         raise AdminAuthorizationRequired(
@@ -212,6 +250,11 @@ def correct_client_profile_document(
         ):
             raise DocumentUnchanged("The document and type are unchanged.")
 
+        if _reason_contains_document(reason, previous_document, new_document):
+            raise CorrectionReasonContainsDocument(
+                "The reason must not contain the previous or new document."
+            )
+
         if (
             ClientProfile.objects.filter(document=new_document)
             .exclude(pk=locked.pk)
@@ -223,15 +266,46 @@ def correct_client_profile_document(
 
         if person_type != previous_person_type:
             if person_type == PERSON_TYPE_PF:
-                locked.full_name = full_name
+                locked.full_name = _required_correction_text(
+                    full_name, "full_name"
+                )
                 locked.legal_name = ""
                 locked.trade_name = ""
                 locked.responsible_name = ""
             else:
                 locked.full_name = ""
-                locked.legal_name = legal_name
-                locked.trade_name = trade_name
-                locked.responsible_name = responsible_name
+                locked.legal_name = _required_correction_text(
+                    legal_name, "legal_name"
+                )
+                locked.trade_name = (
+                    _optional_correction_text(trade_name, "trade_name") or ""
+                )
+                locked.responsible_name = _required_correction_text(
+                    responsible_name, "responsible_name"
+                )
+        else:
+            provided_names = {
+                "full_name": _optional_correction_text(full_name, "full_name"),
+                "legal_name": _optional_correction_text(
+                    legal_name, "legal_name"
+                ),
+                "trade_name": _optional_correction_text(trade_name, "trade_name"),
+                "responsible_name": _optional_correction_text(
+                    responsible_name, "responsible_name"
+                ),
+            }
+            changed_names = {
+                field: value
+                for field, value in provided_names.items()
+                if value is not None and value != getattr(locked, field)
+            }
+            if changed_names:
+                raise ValidationError(
+                    {
+                        field: ["Name changes are not part of document correction."]
+                        for field in changed_names
+                    }
+                )
 
         locked.person_type = person_type
         locked.document = new_document
@@ -248,7 +322,11 @@ def correct_client_profile_document(
                 raise DocumentAlreadyInUse(
                     "This document is already linked to another account."
                 ) from None
-            raise
+            # Never re-raise the database error: PostgreSQL may include row
+            # values such as the document and name in its message.
+            raise ClientServiceError(
+                "The correction could not be saved."
+            ) from None
 
         ClientDocumentAudit.objects.create(
             actor=actor,

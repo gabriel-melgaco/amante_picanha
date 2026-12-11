@@ -166,6 +166,16 @@ class PhoneTests(SimpleTestCase):
                 with self.assertRaises(ValidationError):
                     validate_phone(value)
 
+    def test_rejects_non_ascii_digits_with_a_validation_error(self):
+        for value in (
+            "119١٢٣٤٥٦٧٨",
+            "²²912345678",
+            "１１９１２３４５６７８",
+        ):
+            with self.subTest(value=value):
+                with self.assertRaises(ValidationError):
+                    validate_phone(value)
+
     def test_normalize_phone_is_the_same_canonical_form(self):
         self.assertEqual(normalize_phone("(11) 91234-5678"), "11912345678")
 

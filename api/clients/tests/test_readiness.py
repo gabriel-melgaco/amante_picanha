@@ -2,7 +2,7 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.models import AnonymousUser
 from django.test import TestCase
 
-from clients.models import Address, ClientProfile
+from clients.models import Address, ClientDocumentAudit, ClientProfile
 from clients.services import (
     CheckoutReadiness,
     checkout_readiness,
@@ -141,6 +141,28 @@ class CheckoutReadinessTests(TestCase):
 
         self.assertFalse(result.ready)
         self.assertIn("profile", result.missing)
+
+    def test_readiness_does_not_write(self):
+        user = make_user("readiness-readonly@example.com")
+        profile = confirm_client_profile(user, **PF)
+        make_address(profile)
+        before = (
+            ClientProfile.objects.count(),
+            Address.objects.count(),
+            ClientDocumentAudit.objects.count(),
+        )
+
+        result = checkout_readiness(user)
+
+        self.assertTrue(result.ready)
+        self.assertEqual(
+            (
+                ClientProfile.objects.count(),
+                Address.objects.count(),
+                ClientDocumentAudit.objects.count(),
+            ),
+            before,
+        )
 
     def test_readiness_has_no_pii_in_its_representation(self):
         user = make_user("readiness-private@example.com")

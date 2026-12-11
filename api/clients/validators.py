@@ -46,6 +46,7 @@ _POSTAL_CODE_PUNCTUATION = str.maketrans("", "", "-")
 
 _CPF_RE = re.compile(r"^[0-9]{11}$")
 _CNPJ_RE = re.compile(r"^[0-9A-Z]{12}[0-9]{2}$")
+_PHONE_RE = re.compile(r"^[0-9]+$")
 _POSTAL_CODE_RE = re.compile(r"^[0-9]{8}$")
 
 
@@ -138,7 +139,7 @@ def validate_phone(value):
     # shortcut: DDD is range-checked (11-99), not matched to the official
     # assignment list. Add the official DDD set if false codes must be refused.
     digits = normalize_phone(value)
-    if not digits.isdigit() or len(digits) not in (10, 11):
+    if not _PHONE_RE.fullmatch(digits) or len(digits) not in (10, 11):
         raise ValidationError(
             "Phone must have 10 or 11 digits including the area code.",
             code="invalid_phone",
