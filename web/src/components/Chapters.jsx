@@ -3,7 +3,7 @@ export default function Chapters() {
     <>
       <section className="chap B" data-c="0">
         <div className="eyebrow">Amante da Picanha</div>
-        <h1>Facas para<br />churrasco e acessórios</h1>
+        <h1>Acessórios personalizados<br />para churrasco</h1>
       </section>
       <section className="chap mid L" data-c="0.1667">
         <div className="eyebrow">O corte</div>
