@@ -288,6 +288,7 @@ export function initKnifeScene({ canvas, logoSrc, finishSrc }) {
     const cupP = reduce ? pT : clamp(cupProgress.x)
     cupPath.getPoint(cupP, activeCup.group.position)
     activeCup.group.rotation.set(.08 * Math.sin(cupP * Math.PI * 2), -.12 + .35 * Math.sin(cupP * Math.PI * 2), -.04 + (reduce ? 0 : Math.sin(t * .45) * .025))
+    if (currentTeam?.id === 'cruzeiro') activeCup.group.rotation.y += cupP * Math.PI * 2
     if (currentTeam?.id === 'corinthians') {
       const backView = clamp((cupP - .42) / .18)
       activeCup.group.rotation.y += Math.PI * backView * backView * (3 - 2 * backView)
