@@ -1,3 +1,6 @@
+import { createCruzeiroCup } from './cruzeiro-cup.js'
+import { createCorinthiansCup } from './corinthians-cup.js'
+
 const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x))
 
 export function initKnifeScene({ canvas, logoSrc, finishSrc }) {
@@ -53,6 +56,10 @@ export function initKnifeScene({ canvas, logoSrc, finishSrc }) {
 
   /* Project the reference finish across the curved faces of the display mesh. */
   const rig = new T.Group(), knife = new T.Group(), fallback = new T.Group(); knife.add(fallback); rig.add(knife); scene.add(rig)
+  const cup = createCruzeiroCup(T, renderer)
+  scene.add(cup.group)
+  const corinthiansCup = createCorinthiansCup(T, renderer)
+  scene.add(corinthiansCup.group)
   const surface = new T.TextureLoader().load(finishSrc)
   surface.encoding = T.sRGBEncoding
   surface.anisotropy = renderer.capabilities.getMaxAnisotropy()
@@ -184,11 +191,18 @@ export function initKnifeScene({ canvas, logoSrc, finishSrc }) {
   const camPath = new T.CatmullRomCurve3([[0, .35, 9.2], [2.9, .45, 3.2], [4.8, .3, -.8], [.6, .3, -3.6], [-4.2, .5, -1.8], [-3.4, .7, 2.6], [0, 1, 13]].map(V), false, 'centripetal')
   const tgtPath = new T.CatmullRomCurve3([[0, 0, 0], [1.8, -.05, 0], [1.4, 0, 0], [.2, 0, 0], [-1.4, .1, 0], [-2.2, .1, 0], [0, -.4, 0]].map(V), false, 'centripetal')
 
+  // A shared camera tours two independently moving products. Cup chapters occupy
+  // the gaps between the existing blade, profile and handle chapters.
+  const setCameraPath = new T.CatmullRomCurve3([[.3, .6, 11.2], [-1.6, .6, 6.8], [3.2, 1.3, 5.6], [-3.5, 1.8, 7], [3.8, 2.5, 5], [-3, .9, 6.5], [.3, 1, 13]].map(V), false, 'centripetal')
+  const setTargetPath = new T.CatmullRomCurve3([[.1, 0, 0], [-.8, 0, 0], [1.35, .1, 0], [-.6, 0, 0], [1.45, .2, 0], [-1, 0, 0], [0, -.4, 0]].map(V), false, 'centripetal')
+
+  const cupPath = new T.CatmullRomCurve3([[3.25, .2, -.4], [3.6, .65, -.8], [2.9, .35, .9], [3.5, -.15, -.6], [2.9, .65, .8], [3.6, .25, -.8], [4.2, -.5, -2]].map(V), false, 'centripetal')
+
   /* Physics-ish springs */
   const sp = (v = 0) => ({ x: v, v: 0 })
   function step(s, target, dt, k, c) { s.v += ((target - s.x) * k - s.v * c) * dt; s.x += s.v * dt }
   const M = reduce ? 3 : 1
-  const P = sp(), tilt = sp(), mx = sp(), my = sp()
+  const P = sp(), cupProgress = sp(), tilt = sp(), mx = sp(), my = sp()
   let mxT = 0, myT = 0, pT = 0
 
   const barbecue = document.querySelector('.barbecue')
@@ -263,27 +277,56 @@ export function initKnifeScene({ canvas, logoSrc, finishSrc }) {
     const dt = Math.min(clock.getDelta(), 1 / 30), t = clock.elapsedTime
     step(P, pT, dt, 22 * M, 8.5 * Math.sqrt(M))
     const p = cut > 0 ? 1 : clamp(P.x)
+    const withCup = currentTeam?.id === 'cruzeiro' || currentTeam?.id === 'corinthians'
+    const activeCup = currentTeam?.id === 'corinthians' ? corinthiansCup : cup
+    const portrait = innerWidth < 700
+    const cupFocus = withCup ? Math.max(0, 1 - Math.min(Math.abs(p - 1 / 3), Math.abs(p - 2 / 3)) / .14) : 0
+    cup.group.visible = currentTeam?.id === 'cruzeiro' && cut === 0
+    corinthiansCup.group.visible = currentTeam?.id === 'corinthians' && cut === 0
+    activeCup.group.scale.setScalar(.53)
+    step(cupProgress, pT, dt, 16, 8)
+    const cupP = reduce ? pT : clamp(cupProgress.x)
+    cupPath.getPoint(cupP, activeCup.group.position)
+    activeCup.group.rotation.set(.08 * Math.sin(cupP * Math.PI * 2), -.12 + .35 * Math.sin(cupP * Math.PI * 2), -.04 + (reduce ? 0 : Math.sin(t * .45) * .025))
+    if (currentTeam?.id === 'corinthians') {
+      const backView = clamp((cupP - .42) / .18)
+      activeCup.group.rotation.y += Math.PI * backView * backView * (3 - 2 * backView)
+      if (portrait) activeCup.group.position.x -= 1.3
+    }
+    if (!reduce) activeCup.group.position.y += Math.sin(t * .55) * .035
+    knife.scale.setScalar(withCup ? (portrait ? .6 : .82) * (1 - cupFocus * .15) : 1)
+    knife.position.z = -cupFocus * 1.4
+    knife.position.x = withCup ? -.65 : 0
     barbecue.style.opacity = .74 * (1 - clamp(p / .16))
     step(tilt, clamp(-P.v * .45, -.5, .5), dt, 26, 7)
     step(mx, mxT, dt, 7, 4.2); step(my, myT, dt, 7, 4.2)
 
-    camPath.getPoint(p, tp); tgtPath.getPoint(p, tt)
+    ;(withCup ? setCameraPath : camPath).getPoint(p, tp)
+    ;(withCup ? setTargetPath : tgtPath).getPoint(p, tt)
     const direction = currentTeam && currentTeam.tip[0] < 1024 ? -1 : 1
-    tp.x *= direction; tt.x *= direction
-    tp.multiplyScalar(fit)
-    // Keep the full blade and handle in the opening portrait frame.
-    const portraitDistance = Math.max(0, 9.6 / camera.aspect - 9.2 * fit) * (1 - clamp(p * 6))
-    tp.z += portraitDistance
-    scene.fog.near = 11 + portraitDistance
-    scene.fog.far = 26 + portraitDistance
-    const portraitLift = innerWidth < 700 ? 1.6 * (1 - clamp(p * 6)) : 0
-    tp.y -= portraitLift; tt.y -= portraitLift
+    if (!withCup) { tp.x *= direction; tt.x *= direction }
+    if (withCup) {
+      // Pull back along the viewing ray on narrow screens, and reserve the
+      // lower half for the chapter copy without moving either product.
+      tp.sub(tt).multiplyScalar(portrait ? Math.max(1.35, 1.2 / camera.aspect) : fit).add(tt)
+      if (portrait) { tp.y -= 1.75; tt.y -= 1.75 }
+      scene.fog.near = 24; scene.fog.far = 50
+    } else {
+      tp.multiplyScalar(fit)
+      const portraitDistance = Math.max(0, 9.6 / camera.aspect - 9.2 * fit) * (1 - clamp(p * 6))
+      tp.z += portraitDistance
+      scene.fog.near = 11 + portraitDistance
+      scene.fog.far = 26 + portraitDistance
+      const portraitLift = portrait ? 1.6 * (1 - clamp(p * 6)) : 0
+      tp.y -= portraitLift; tt.y -= portraitLift
+    }
     tp.x += mx.x * .35; tp.y += -my.x * .2
     camera.position.copy(tp); camera.lookAt(tt)
 
     /* the knife has weight: it lags scroll velocity and answers the pointer slowly */
     rig.rotation.set(my.x * .12 + (reduce ? 0 : Math.sin(t * .4) * .025), -.28 + mx.x * .3, -.1 + tilt.x)
-    knife.position.y = reduce ? 0 : Math.sin(t * .6) * .04
+    knife.position.y = (reduce ? 0 : Math.sin(t * .6) * .04) + cupFocus * 1.6
+    if (withCup && portrait) knife.position.y += .55
     if (!reduce) dust.rotation.y += dt * .012
     rig.position.set(0, 0, 0)
     if (cut > 0 && cut < 1 && !reduce) {
@@ -298,9 +341,13 @@ export function initKnifeScene({ canvas, logoSrc, finishSrc }) {
     }
 
     for (const o of chaps) {
+      const enabled = !o.el.hasAttribute('data-cup') || withCup
       const d = Math.abs(p - o.c) / .085
       let a = clamp(1 - d); a = a * a * (3 - 2 * a)
+      a = enabled && cut === 0 ? a : 0
       o.el.style.opacity = a
+      o.el.style.visibility = a > .01 ? 'visible' : 'hidden'
+      o.el.setAttribute('aria-hidden', a > .01 ? 'false' : 'true')
       o.el.style.setProperty('--s', (1 + clamp((p - o.c) * 1.6, -.1, .1)).toFixed(4))
     }
     zEl.textContent = 'Z ' + camera.position.z.toFixed(2)
@@ -311,6 +358,8 @@ export function initKnifeScene({ canvas, logoSrc, finishSrc }) {
 
   return { selectModel, dispose: () => {
     disposed = true
+    cup.dispose()
+    corinthiansCup.dispose()
     clearTeam()
     cancelAnimationFrame(frameId)
     window.removeEventListener('scroll', readScroll)

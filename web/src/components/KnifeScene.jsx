@@ -49,7 +49,7 @@ export default function KnifeScene({ onReady }) {
 
   return (
     <>
-      <canvas id="gl" aria-label={active ? `Faca do ${active.name} em 3D` : 'Faca em 3D'} style={{ visibility: ready ? undefined : 'hidden' }} ref={ref} />
+      <canvas id="gl" aria-label={['cruzeiro', 'corinthians'].includes(active?.id) ? `Faca e copo do ${active.name} em 3D` : active ? `Faca do ${active.name} em 3D` : 'Faca em 3D'} style={{ visibility: ready ? undefined : 'hidden' }} ref={ref} />
       <div className="knife-selector" role="group" aria-label="Personalizar faca por time">
         <p className="knife-selection-status" role="status">{status || 'Escolha seu time'}</p>
         <div className="knife-team-buttons">

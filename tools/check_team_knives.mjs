@@ -50,7 +50,7 @@ await send('Page.navigate', { url: 'http://localhost:5173/' })
 await until(`document.querySelectorAll('.knife-team-buttons button').length === 8`)
 await until(`document.querySelector('.knife-selection-status').textContent === 'Faca do Cruzeiro'`)
 assert.equal(await evaluate(`document.querySelector('button[aria-label="Cruzeiro"]').getAttribute('aria-pressed')`), 'true', 'Cruzeiro must be the opening model')
-assert.equal(await evaluate(`document.querySelector('#gl').getAttribute('aria-label')`), 'Faca do Cruzeiro em 3D')
+assert.equal(await evaluate(`document.querySelector('#gl').getAttribute('aria-label')`), 'Faca e copo do Cruzeiro em 3D')
 const initialTextures = requests.filter(url => /models\/(cruzeiro|corinthians|palmeiras|sao-paulo|botafogo|flamengo|vitoria)\.webp$/.test(url))
 assert.equal(initialTextures.length, 1, 'only the default team texture should load on opening')
 assert.equal(initialTextures[0].endsWith('/cruzeiro.webp'), true)
@@ -87,7 +87,7 @@ const cutoutSamples = {
 }
 for (const [name, samples] of Object.entries(cutoutSamples)) {
   await evaluate(`document.querySelector('button[aria-label="${name}"]').click()`)
-  await until(`document.querySelector('#gl').getAttribute('aria-label') === 'Faca do ${name} em 3D'`)
+  await until(`document.querySelector('#gl').getAttribute('aria-label') === '${name === 'Cruzeiro' ? 'Faca e copo do Cruzeiro' : `Faca do ${name}`} em 3D'`)
   assert.equal(await evaluate(`document.querySelectorAll('.knife-team-buttons button[aria-pressed="true"]').length`), 1)
   const faces = await evaluate(`(async () => {
     const { KNIFE_TEAMS } = await import('/src/data/knife-teams.js')
