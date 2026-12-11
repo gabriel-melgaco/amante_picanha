@@ -68,10 +68,12 @@ class ClientProfile(models.Model):
 
     Rows only come from the confirmation service. After confirmation, model
     saves and the project's ORM batch writes refuse to replace person_type or
-    document; only the audited administrative correction service may do it.
+    document; a PostgreSQL trigger also rejects any identity update that did
+    not come from the audited correction function.
 
-    shortcut: raw SQL from a privileged database operator can still bypass
-    this application guard. A database trigger would be required to close it.
+    shortcut: privileged SQL can still invoke the correction function or set
+    the transaction-local writer setting directly. This guard covers the
+    application ORM, not arbitrary database operators.
     """
 
     user = models.OneToOneField(
@@ -197,22 +199,26 @@ class ClientProfile(models.Model):
         self.full_clean(validate_unique=False, validate_constraints=False)
 
         update_fields = kwargs.get("update_fields")
-        if update_fields is not None and not (
-            set(update_fields) & set(IDENTITY_FIELDS)
-        ):
-            return super().save(*args, **kwargs)
+        identity_fields = set(IDENTITY_FIELDS)
+        if update_fields is not None:
+            identity_fields &= set(update_fields)
 
-        if not self._state.adding:
+        if self.pk is not None and identity_fields:
             stored = (
                 type(self)
                 .objects.filter(pk=self.pk)
                 .values_list(*IDENTITY_FIELDS)
                 .first()
             )
-            if stored is None or stored != (self.person_type, self.document):
-                raise IdentityChangeNotAllowed(
-                    "The confirmed commercial identity cannot be changed here."
-                )
+            if stored is not None:
+                stored_by_field = dict(zip(IDENTITY_FIELDS, stored))
+                if any(
+                    getattr(self, field) != stored_by_field[field]
+                    for field in identity_fields
+                ):
+                    raise IdentityChangeNotAllowed(
+                        "The confirmed commercial identity cannot be changed here."
+                    )
 
         return super().save(*args, **kwargs)
 
@@ -322,7 +328,8 @@ class ClientDocumentAudit(models.Model):
     """Append-only evidence of an administrative document/type correction.
 
     Full documents are never stored here: keyed fingerprints allow matching
-    without keeping plaintext PII.
+    without keeping plaintext PII. New rows require a closed reason code and
+    empty free text; PostgreSQL triggers also reject updates and deletes.
 
     shortcut: fingerprints are not recoverable and depend on SECRET_KEY;
     revisit before the admin phase if old/new values, key rotation or an

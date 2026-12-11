@@ -38,6 +38,65 @@ class ClientsMigrationTests(TestCase):
             "",
         )
 
+    def test_database_guards_are_applied(self):
+        loader = MigrationLoader(connection)
+        migration = loader.disk_migrations[
+            ("clients", "0003_identity_and_audit_guards")
+        ]
+
+        self.assertEqual(
+            {operation.__class__.__name__ for operation in migration.operations},
+            {"RunSQL"},
+        )
+        self.assertIn(
+            ("clients", "0003_identity_and_audit_guards"),
+            loader.applied_migrations,
+        )
+
+        expected_triggers = {
+            ClientProfile._meta.db_table: {"clients_profile_identity_guard"},
+            ClientDocumentAudit._meta.db_table: {
+                "clients_audit_insert_guard",
+                "clients_audit_append_only",
+            },
+        }
+        with connection.cursor() as cursor:
+            for table, names in expected_triggers.items():
+                with self.subTest(table=table):
+                    cursor.execute(
+                        """
+                        SELECT tgname
+                        FROM pg_trigger
+                        WHERE tgrelid = %s::regclass
+                          AND NOT tgisinternal
+                        """,
+                        [table],
+                    )
+                    found = {row[0] for row in cursor.fetchall()}
+                    self.assertEqual(names - found, set())
+
+            cursor.execute(
+                """
+                SELECT proname
+                FROM pg_proc
+                WHERE proname IN (
+                    'clients_reject_untrusted_identity_change',
+                    'clients_guard_audit_insert',
+                    'clients_reject_audit_mutation',
+                    'clients_apply_identity_correction'
+                )
+                """
+            )
+            self.assertEqual(
+                {row[0] for row in cursor.fetchall()},
+                {
+                    "clients_reject_untrusted_identity_change",
+                    "clients_guard_audit_insert",
+                    "clients_reject_audit_mutation",
+                    "clients_apply_identity_correction",
+                },
+            )
+
     def test_named_constraints_exist_in_postgresql(self):
         expected = {
             ClientProfile._meta.db_table: {
@@ -76,7 +135,7 @@ class ClientsMigrationTests(TestCase):
 
 class StructuredReasonMigrationDataTests(TransactionTestCase):
     migrate_from = [("clients", "0001_initial")]
-    migrate_to = [("clients", "0002_structured_audit_reason")]
+    migrate_to = [("clients", "0003_identity_and_audit_guards")]
 
     def setUp(self):
         executor = MigrationExecutor(connection)

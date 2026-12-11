@@ -1,9 +1,8 @@
 from dataclasses import dataclass
 
+from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
-from django.db import IntegrityError, transaction
-from django.db.models import QuerySet
-from django.utils import timezone
+from django.db import DatabaseError, IntegrityError, connection, transaction
 from django.utils.crypto import salted_hmac
 
 from accounts.permissions import can_access_admin
@@ -36,14 +35,6 @@ ADDRESS_FIELDS = (
     "district",
     "city",
     "state",
-)
-CORRECTION_WRITE_FIELDS = (
-    "person_type",
-    "document",
-    "full_name",
-    "legal_name",
-    "trade_name",
-    "responsible_name",
 )
 
 
@@ -220,20 +211,40 @@ def _document_fingerprint(document):
     ).hexdigest()
 
 
-def _persist_identity_correction(profile):
-    """Private write path for the already-authorized correction service.
+def _apply_identity_correction(
+    profile,
+    *,
+    previous_document,
+    previous_person_type,
+    new_document,
+    new_person_type,
+):
+    """Call the database function that is the only trusted identity writer.
 
-    The query-set bypass is deliberate: the public model/manager guard blocks
-    every other ORM save/update. Raw SQL remains outside this perimeter.
+    The function locks the row, verifies the expected old identity and updates
+    it. The trigger only accepts the identity update while that function sets
+    the transaction-local writer marker. The audit row is inserted by the
+    caller in the same transaction.
     """
-    values = {
-        field: getattr(profile, field) for field in CORRECTION_WRITE_FIELDS
-    }
-    values["updated_at"] = timezone.now()
-    return QuerySet.update(
-        ClientProfile.objects.filter(pk=profile.pk),
-        **values,
-    )
+    with connection.cursor() as cursor:
+        cursor.execute(
+            """
+            SELECT clients_apply_identity_correction(
+                %s, %s, %s, %s, %s, %s, %s, %s, %s
+            )
+            """,
+            [
+                profile.pk,
+                previous_person_type,
+                previous_document,
+                new_person_type,
+                new_document,
+                profile.full_name,
+                profile.legal_name,
+                profile.trade_name,
+                profile.responsible_name,
+            ],
+        )
 
 
 def correct_client_profile_document(
@@ -349,7 +360,25 @@ def correct_client_profile_document(
 
         try:
             with transaction.atomic():
-                updated = _persist_identity_correction(locked)
+                _apply_identity_correction(
+                    locked,
+                    previous_document=previous_document,
+                    previous_person_type=previous_person_type,
+                    new_document=new_document,
+                    new_person_type=person_type,
+                )
+                ClientDocumentAudit.objects.create(
+                    actor=actor,
+                    profile=locked,
+                    previous_person_type=previous_person_type,
+                    new_person_type=person_type,
+                    previous_document_fingerprint=_document_fingerprint(
+                        previous_document
+                    ),
+                    new_document_fingerprint=_document_fingerprint(new_document),
+                    reason_code=reason_code,
+                    reason="",
+                )
         except IntegrityError:
             if (
                 ClientProfile.objects.filter(document=new_document)
@@ -364,39 +393,54 @@ def correct_client_profile_document(
             raise ClientServiceError(
                 "The correction could not be saved."
             ) from None
-
-        if updated != 1:
-            raise ClientServiceError("The correction could not be saved.")
+        except DatabaseError:
+            raise ClientServiceError(
+                "The correction could not be saved."
+            ) from None
 
         locked.refresh_from_db()
-        ClientDocumentAudit.objects.create(
-            actor=actor,
-            profile=locked,
-            previous_person_type=previous_person_type,
-            new_person_type=person_type,
-            previous_document_fingerprint=_document_fingerprint(previous_document),
-            new_document_fingerprint=_document_fingerprint(new_document),
-            reason_code=reason_code,
-            reason="",
-        )
 
     return locked
 
 
-def _active_profile(user):
-    if (
-        not getattr(user, "pk", None)
-        or not getattr(user, "is_authenticated", False)
-        or not getattr(user, "is_active", False)
+def _active_profile(user, *, for_update=False):
+    """Return the profile only while the account is active in the database.
+
+    Address writes pass ``for_update=True``, so a concurrent deactivation
+    waits for the write transaction. Reads re-check the persisted flag but do
+    not lock it: a deactivation committed after the check can still complete
+    while a read already in flight returns its result.
+    """
+    if not getattr(user, "pk", None) or not getattr(
+        user, "is_authenticated", False
     ):
         raise InactiveAccount(
             "Only an active authenticated account can manage addresses."
         )
 
-    profile = ClientProfile.objects.filter(user=user).first()
+    user_model = get_user_model()
+    users = user_model.objects.filter(pk=user.pk, is_active=True)
+    if for_update:
+        users = users.select_for_update()
+
+    try:
+        users.get()
+    except user_model.DoesNotExist:
+        raise InactiveAccount(
+            "Only an active authenticated account can manage addresses."
+        ) from None
+
+    profile = ClientProfile.objects.filter(user_id=user.pk).first()
     if profile is None:
         raise ProfileNotFound("A confirmed commercial profile is required.")
     return profile
+
+
+def _owned_address(profile, address_id):
+    try:
+        return profile.addresses.get(pk=address_id)
+    except (Address.DoesNotExist, TypeError, ValueError):
+        raise AddressNotFound("Address not found.") from None
 
 
 def create_address(
@@ -412,27 +456,26 @@ def create_address(
     state,
     label="",
 ):
-    address = Address(
-        profile=_active_profile(user),
-        postal_code=postal_code,
-        street=street,
-        number=number,
-        no_number=no_number,
-        complement=complement,
-        district=district,
-        city=city,
-        state=state,
-        label=label,
-    )
-    address.save()
+    with transaction.atomic():
+        profile = _active_profile(user, for_update=True)
+        address = Address(
+            profile=profile,
+            postal_code=postal_code,
+            street=street,
+            number=number,
+            no_number=no_number,
+            complement=complement,
+            district=district,
+            city=city,
+            state=state,
+            label=label,
+        )
+        address.save()
     return address
 
 
 def get_owned_address(user, address_id):
-    try:
-        return _active_profile(user).addresses.get(pk=address_id)
-    except (Address.DoesNotExist, TypeError, ValueError):
-        raise AddressNotFound("Address not found.") from None
+    return _owned_address(_active_profile(user), address_id)
 
 
 def list_addresses(user):
@@ -440,14 +483,16 @@ def list_addresses(user):
 
 
 def update_address(user, address_id, **changes):
-    unknown = set(changes) - set(ADDRESS_FIELDS)
-    if unknown:
-        raise ValueError(f"Unknown address fields: {sorted(unknown)}")
+    with transaction.atomic():
+        profile = _active_profile(user, for_update=True)
+        unknown = set(changes) - set(ADDRESS_FIELDS)
+        if unknown:
+            raise ValueError(f"Unknown address fields: {sorted(unknown)}")
 
-    address = get_owned_address(user, address_id)
-    for field, value in changes.items():
-        setattr(address, field, value)
-    address.save()
+        address = _owned_address(profile, address_id)
+        for field, value in changes.items():
+            setattr(address, field, value)
+        address.save()
     return address
 
 
@@ -457,14 +502,16 @@ def checkout_readiness(user):
     Returns only reason codes and never profile, document, phone or address
     values. It does not create an order or reserve stock.
     """
-    if (
-        not getattr(user, "pk", None)
-        or not getattr(user, "is_authenticated", False)
-        or not getattr(user, "is_active", False)
+    if not getattr(user, "pk", None) or not getattr(
+        user, "is_authenticated", False
     ):
         return CheckoutReadiness(False, ("account",))
 
-    profile = ClientProfile.objects.filter(user=user).first()
+    user_model = get_user_model()
+    if not user_model.objects.filter(pk=user.pk, is_active=True).exists():
+        return CheckoutReadiness(False, ("account",))
+
+    profile = ClientProfile.objects.filter(user_id=user.pk).first()
     if profile is None:
         return CheckoutReadiness(False, ("profile",))
 

@@ -5,7 +5,7 @@ from unittest.mock import patch
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group, Permission
 from django.core.exceptions import ValidationError
-from django.db import IntegrityError, close_old_connections
+from django.db import IntegrityError, close_old_connections, connection
 from django.test import TestCase, TransactionTestCase
 
 from allauth.account.models import EmailAddress
@@ -686,7 +686,7 @@ class AdminCorrectionServiceTests(TestCase):
         error = IntegrityError("DETAIL: (52998224725, Ana Silva)")
 
         with patch(
-            "clients.services._persist_identity_correction",
+            "clients.services._apply_identity_correction",
             side_effect=error,
         ):
             with self.assertRaises(ClientServiceError) as caught:
@@ -881,17 +881,47 @@ class AdminCorrectionServiceTests(TestCase):
         self.assertEqual(ClientDocumentAudit.objects.count(), 0)
 
     def test_audit_write_failure_rolls_back_the_correction(self):
-        with patch(
-            "clients.services.ClientDocumentAudit.objects.create",
-            side_effect=RuntimeError("audit unavailable"),
-        ):
-            with self.assertRaises(RuntimeError):
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                CREATE OR REPLACE FUNCTION test_clients_fail_audit_insert()
+                RETURNS trigger
+                LANGUAGE plpgsql
+                AS $$
+                BEGIN
+                    RAISE EXCEPTION 'forced audit failure'
+                        USING ERRCODE = 'integrity_constraint_violation';
+                END;
+                $$
+                """
+            )
+            cursor.execute(
+                """
+                CREATE TRIGGER test_clients_fail_audit_insert
+                BEFORE INSERT ON clients_clientdocumentaudit
+                FOR EACH ROW
+                EXECUTE FUNCTION test_clients_fail_audit_insert()
+                """
+            )
+        try:
+            with self.assertRaises(ClientServiceError):
                 correct_client_profile_document(
                     self.actor,
                     self.profile,
                     person_type="PF",
                     document="111.444.777-35",
                     reason_code="document_typo",
+                )
+        finally:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    DROP TRIGGER IF EXISTS test_clients_fail_audit_insert
+                    ON clients_clientdocumentaudit
+                    """
+                )
+                cursor.execute(
+                    "DROP FUNCTION IF EXISTS test_clients_fail_audit_insert()"
                 )
 
         self.profile.refresh_from_db()

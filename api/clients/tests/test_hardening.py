@@ -1,6 +1,7 @@
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import AnonymousUser, Group, Permission
 from django.core.exceptions import ValidationError
+from django.db import IntegrityError, transaction
 from django.test import TestCase
 
 from allauth.account.models import EmailAddress
@@ -330,16 +331,20 @@ class StructuredCorrectionReasonTests(TestCase):
 
         self.assertEqual(ClientDocumentAudit.objects.count(), 0)
 
-    def test_legacy_audit_rows_are_preserved_when_new_corrections_are_written(self):
-        legacy = ClientDocumentAudit.objects.create(
-            actor=self.actor,
-            profile=self.profile,
-            previous_person_type="PF",
-            new_person_type="PF",
-            previous_document_fingerprint="a" * 64,
-            new_document_fingerprint="b" * 64,
-            reason="Legacy free text with CPF 529:982:247:25",
-        )
+    def test_legacy_audit_insert_is_refused_before_new_corrections(self):
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                ClientDocumentAudit.objects.create(
+                    actor=self.actor,
+                    profile=self.profile,
+                    previous_person_type="PF",
+                    new_person_type="PF",
+                    previous_document_fingerprint="a" * 64,
+                    new_document_fingerprint="b" * 64,
+                    reason="Legacy free text with CPF 529:982:247:25",
+                )
+
+        self.assertEqual(ClientDocumentAudit.objects.count(), 0)
 
         correct_client_profile_document(
             self.actor,
@@ -349,10 +354,9 @@ class StructuredCorrectionReasonTests(TestCase):
             reason_code="document_typo",
         )
 
-        legacy.refresh_from_db()
-        self.assertEqual(legacy.reason, "Legacy free text with CPF 529:982:247:25")
-        self.assertEqual(legacy.reason_code, "")
-        self.assertEqual(ClientDocumentAudit.objects.count(), 2)
+        audit = ClientDocumentAudit.objects.get(profile=self.profile)
+        self.assertEqual(audit.reason, "")
+        self.assertEqual(audit.reason_code, "document_typo")
 
 
 class AddressActorTests(TestCase):
