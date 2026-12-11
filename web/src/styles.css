@@ -3,7 +3,12 @@ html{scroll-padding-top:env(safe-area-inset-top,0px);background:var(--bg);scroll
 *{box-sizing:border-box;margin:0}
 body{background:var(--bg);color:var(--fg);font-family:Inter,system-ui,sans-serif;font-weight:300;-webkit-font-smoothing:antialiased}
 #gl,.backdrop{position:fixed;inset:0;width:100%;height:100%;display:block}
-.backdrop{background:radial-gradient(ellipse at 53% 46%,#354e61,transparent 68%),radial-gradient(ellipse at 100% 100%,rgba(47,78,103,.65),transparent 46%),var(--bg)}
+.backdrop{z-index:0;background:radial-gradient(ellipse at 53% 46%,#354e61,transparent 68%),radial-gradient(ellipse at 100% 100%,rgba(47,78,103,.65),transparent 46%),var(--bg)}
+#team-crest{position:fixed;z-index:1;top:48%;left:52%;width:min(68vw,56rem);height:min(76vh,56rem);object-fit:contain;transform:translate(-50%,-50%);filter:grayscale(1) contrast(1.8) url(#crest-engraving);mix-blend-mode:screen;opacity:calc(var(--crest-presence,0) * .16);pointer-events:none;user-select:none}
+#fan-art{position:fixed;z-index:1;inset:0;width:100vw;height:100vh;object-fit:cover;object-position:center bottom;mix-blend-mode:screen;opacity:calc(var(--crest-presence,0) * .1);pointer-events:none;user-select:none}
+#team-crest[hidden],.nogl #team-crest,.catalog-open #team-crest,.nogl #fan-art,.catalog-open #fan-art{display:none}
+#gl{z-index:1}
+@media(max-width:700px){#team-crest{top:34%;left:50%;width:110vw;height:52vh;opacity:calc(var(--crest-presence,0) * .11)}#fan-art{top:16%;left:0;width:100vw;height:auto;object-fit:contain;opacity:calc(var(--crest-presence,0) * .08)}}
 .barbecue{position:absolute;overflow:hidden;container-type:size;inset:0;background:linear-gradient(to top,rgba(12,22,31,.7),transparent 65%),url("../../assets/picanha-na-brasa.webp") 65% center/cover no-repeat;opacity:.56}
 .grill-motion{display:none}
 @media (prefers-reduced-motion:no-preference){

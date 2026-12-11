@@ -2,6 +2,12 @@ export default function SvgDefs() {
   return (
     <svg aria-hidden="true" width="0" height="0" style={{ position: 'absolute' }}>
       <defs>
+        <filter id="crest-engraving" x="-2%" y="-2%" width="104%" height="104%">
+          <feTurbulence type="fractalNoise" baseFrequency=".035 .28" numOctaves="3" seed="7" result="paper" />
+          <feColorMatrix in="paper" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  1.6 0 0 0 -.25" result="grain" />
+          <feComposite in="SourceGraphic" in2="grain" operator="in" result="ink" />
+          <feDisplacementMap in="ink" in2="paper" scale="3" xChannelSelector="R" yChannelSelector="G" />
+        </filter>
         <filter id="recorte-catalogo" colorInterpolationFilters="sRGB">
           {/* O branco do estúdio perde opacidade apenas nos últimos tons de luminosidade. */}
           <feColorMatrix type="matrix" values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  -16 -16 -16 0 48" result="recorte" />

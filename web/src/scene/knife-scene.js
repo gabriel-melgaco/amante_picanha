@@ -206,6 +206,8 @@ export function initKnifeScene({ canvas, logoSrc, finishSrc }) {
   let mxT = 0, myT = 0, pT = 0
 
   const barbecue = document.querySelector('.barbecue')
+  const crest = document.getElementById('team-crest')
+  const fanArt = document.getElementById('fan-art')
   const story = document.getElementById('story')
   const chaps = [...document.querySelectorAll('.chap')].map(el => ({ el, c: +el.dataset.c }))
   const zEl = document.getElementById('z')
@@ -277,6 +279,9 @@ export function initKnifeScene({ canvas, logoSrc, finishSrc }) {
     const dt = Math.min(clock.getDelta(), 1 / 30), t = clock.elapsedTime
     step(P, pT, dt, 22 * M, 8.5 * Math.sqrt(M))
     const p = cut > 0 ? 1 : clamp(P.x)
+    const crestPresence = clamp((p - .1) / .15) * (1 - clamp((p - .84) / .16)) * (1 - cut)
+    crest.style.setProperty('--crest-presence', crestPresence.toFixed(3))
+    fanArt.style.setProperty('--crest-presence', crestPresence.toFixed(3))
     const withCup = currentTeam?.id === 'cruzeiro' || currentTeam?.id === 'corinthians'
     const activeCup = currentTeam?.id === 'corinthians' ? corinthiansCup : cup
     const portrait = innerWidth < 700
@@ -375,6 +380,8 @@ export function initKnifeScene({ canvas, logoSrc, finishSrc }) {
     catalog.style.clipPath = ''
     catalog.style.opacity = ''
     canvas.style.opacity = ''
+    crest.style.removeProperty('--crest-presence')
+    fanArt.style.removeProperty('--crest-presence')
     glint.style.cssText = ''
 
     const geometries = new Set()

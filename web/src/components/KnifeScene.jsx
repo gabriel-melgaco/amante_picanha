@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import logo from '../../../assets/logo.png'
 import finish from '../../../assets/finish.webp'
+import fanArt from '../../../assets/torcida-panorama.png'
 import { initKnifeScene } from '../scene/knife-scene.js'
 import { KNIFE_TEAMS } from '../data/knife-teams.js'
 
@@ -49,6 +50,8 @@ export default function KnifeScene({ onReady }) {
 
   return (
     <>
+      <img id="team-crest" src={active?.badgeSrc} alt="" aria-hidden="true" hidden={!active} />
+      <img id="fan-art" src={fanArt} alt="" aria-hidden="true" />
       <canvas id="gl" aria-label={['cruzeiro', 'corinthians'].includes(active?.id) ? `Faca e copo do ${active.name} em 3D` : active ? `Faca do ${active.name} em 3D` : 'Faca em 3D'} style={{ visibility: ready ? undefined : 'hidden' }} ref={ref} />
       <div className="knife-selector" role="group" aria-label="Personalizar faca por time">
         <p className="knife-selection-status" role="status">{status || 'Escolha seu time'}</p>
