@@ -87,7 +87,7 @@ const cutoutSamples = {
 }
 for (const [name, samples] of Object.entries(cutoutSamples)) {
   await evaluate(`document.querySelector('button[aria-label="${name}"]').click()`)
-  await until(`document.querySelector('#gl').getAttribute('aria-label') === '${name === 'Cruzeiro' ? 'Faca e copo do Cruzeiro' : `Faca do ${name}`} em 3D'`)
+  await until(`document.querySelector('#gl').getAttribute('aria-label') === 'Faca e copo do ${name} em 3D'`)
   assert.equal(await evaluate(`document.querySelectorAll('.knife-team-buttons button[aria-pressed="true"]').length`), 1)
   const faces = await evaluate(`(async () => {
     const { KNIFE_TEAMS } = await import('/src/data/knife-teams.js')
@@ -127,7 +127,7 @@ await evaluate(`document.querySelector('button[aria-label="Flamengo"]').click()`
 await until(`document.querySelector('.knife-selection-status').textContent === 'Faca do Flamengo'`)
 await send('Fetch.continueRequest', { requestId: paused[0] })
 await new Promise(resolve => setTimeout(resolve, 500))
-assert.equal(await evaluate(`document.querySelector('#gl').getAttribute('aria-label')`), 'Faca do Flamengo em 3D', 'late responses must not replace the latest selection')
+assert.equal(await evaluate(`document.querySelector('#gl').getAttribute('aria-label')`), 'Faca e copo do Flamengo em 3D', 'late responses must not replace the latest selection')
 assert.equal(await evaluate(`(() => {
   const textures = new Set()
   window.checkedKnifeScene.traverseVisible(object => {

@@ -1,5 +1,4 @@
-import { createCruzeiroCup } from './cruzeiro-cup.js'
-import { createCorinthiansCup } from './corinthians-cup.js'
+import { createTeamCup } from './team-cup.js'
 
 const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x))
 
@@ -56,10 +55,7 @@ export function initKnifeScene({ canvas, logoSrc, finishSrc }) {
 
   /* Project the reference finish across the curved faces of the display mesh. */
   const rig = new T.Group(), knife = new T.Group(), fallback = new T.Group(); knife.add(fallback); rig.add(knife); scene.add(rig)
-  const cup = createCruzeiroCup(T, renderer)
-  scene.add(cup.group)
-  const corinthiansCup = createCorinthiansCup(T, renderer)
-  scene.add(corinthiansCup.group)
+  let cup = null
   const surface = new T.TextureLoader().load(finishSrc)
   surface.encoding = T.sRGBEncoding
   surface.anisotropy = renderer.capabilities.getMaxAnisotropy()
@@ -141,11 +137,18 @@ export function initKnifeScene({ canvas, logoSrc, finishSrc }) {
     teamTexture.dispose()
     teamGroup = null
   }
+  function clearCup() {
+    if (!cup) return
+    scene.remove(cup.group)
+    cup.dispose()
+    cup = null
+  }
   async function selectModel(team) {
     const request = ++selectionId
     if (disposed) return false
     if (!team) {
       clearTeam()
+      clearCup()
       currentTeam = null
       fallback.visible = true
       return true
@@ -170,6 +173,7 @@ export function initKnifeScene({ canvas, logoSrc, finishSrc }) {
     // shortcut: both faces share one reference texture; bake a reverse map for distinct back designs.
     const handleMaterial = new T.MeshPhysicalMaterial({ map: texture, color: 0xffffff, roughness: .36, clearcoat: .3, clearcoatRoughness: .3 })
     clearTeam()
+    clearCup()
     teamGroup = new T.Group()
     teamTexture = texture
     surfaceMesh(team.blade, false, team, teamGroup, bladeMaterial)
@@ -177,6 +181,10 @@ export function initKnifeScene({ canvas, logoSrc, finishSrc }) {
     knife.add(teamGroup)
     fallback.visible = false
     currentTeam = team
+    if (team.cupSrc) {
+      cup = createTeamCup(T, renderer, team)
+      scene.add(cup.group)
+    }
     return true
   }
   /* Dust: gives parallax so Z-travel reads as depth */
@@ -282,24 +290,27 @@ export function initKnifeScene({ canvas, logoSrc, finishSrc }) {
     const crestPresence = clamp((p - .1) / .15) * (1 - clamp((p - .84) / .16)) * (1 - cut)
     crest.style.setProperty('--crest-presence', crestPresence.toFixed(3))
     fanArt.style.setProperty('--crest-presence', crestPresence.toFixed(3))
-    const withCup = currentTeam?.id === 'cruzeiro' || currentTeam?.id === 'corinthians'
-    const activeCup = currentTeam?.id === 'corinthians' ? corinthiansCup : cup
+    const withCup = Boolean(cup)
     const portrait = innerWidth < 700
     const cupFocus = withCup ? Math.max(0, 1 - Math.min(Math.abs(p - 1 / 3), Math.abs(p - 2 / 3)) / .14) : 0
-    cup.group.visible = currentTeam?.id === 'cruzeiro' && cut === 0
-    corinthiansCup.group.visible = currentTeam?.id === 'corinthians' && cut === 0
-    activeCup.group.scale.setScalar(.53)
+    if (withCup) {
+      cup.group.visible = cut === 0
+      cup.group.scale.setScalar(.53)
+    }
     step(cupProgress, pT, dt, 16, 8)
     const cupP = reduce ? pT : clamp(cupProgress.x)
-    cupPath.getPoint(cupP, activeCup.group.position)
-    activeCup.group.rotation.set(.08 * Math.sin(cupP * Math.PI * 2), -.12 + .35 * Math.sin(cupP * Math.PI * 2), -.04 + (reduce ? 0 : Math.sin(t * .45) * .025))
-    if (currentTeam?.id === 'cruzeiro') activeCup.group.rotation.y += cupP * Math.PI * 2
-    if (currentTeam?.id === 'corinthians') {
-      const backView = clamp((cupP - .42) / .18)
-      activeCup.group.rotation.y += Math.PI * backView * backView * (3 - 2 * backView)
-      if (portrait) activeCup.group.position.x -= 1.3
+    if (withCup) {
+      cupPath.getPoint(cupP, cup.group.position)
+      cup.group.rotation.set(.08 * Math.sin(cupP * Math.PI * 2), -.12 + .35 * Math.sin(cupP * Math.PI * 2), -.04 + (reduce ? 0 : Math.sin(t * .45) * .025))
+      if (currentTeam.id === 'corinthians') {
+        const backView = clamp((cupP - .42) / .18)
+        cup.group.rotation.y += Math.PI * backView * backView * (3 - 2 * backView)
+        if (portrait) cup.group.position.x -= 1.3
+      } else {
+        cup.group.rotation.y += (currentTeam.id === 'cruzeiro' ? cupP : cupP - 1 / 3) * Math.PI * 2
+      }
+      if (!reduce) cup.group.position.y += Math.sin(t * .55) * .035
     }
-    if (!reduce) activeCup.group.position.y += Math.sin(t * .55) * .035
     knife.scale.setScalar(withCup ? (portrait ? .6 : .82) * (1 - cupFocus * .15) : 1)
     knife.position.z = -cupFocus * 1.4
     knife.position.x = withCup ? -.65 : 0
@@ -364,8 +375,7 @@ export function initKnifeScene({ canvas, logoSrc, finishSrc }) {
 
   return { selectModel, dispose: () => {
     disposed = true
-    cup.dispose()
-    corinthiansCup.dispose()
+    clearCup()
     clearTeam()
     cancelAnimationFrame(frameId)
     window.removeEventListener('scroll', readScroll)
