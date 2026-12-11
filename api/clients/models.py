@@ -150,10 +150,22 @@ class ClientProfile(models.Model):
 
     def clean_fields(self, exclude=None):
         exclude = exclude or set()
+        if "person_type" not in exclude and self.person_type not in PERSON_TYPES:
+            raise ValidationError({"person_type": ["Unknown person type."]})
         if "document" not in exclude:
-            self.document = validate_document(self.document, self.person_type)
+            try:
+                self.document = validate_document(
+                    self.document, self.person_type
+                )
+            except ValidationError as exc:
+                raise ValidationError(
+                    {"document": exc.messages}
+                ) from None
         if "phone" not in exclude:
-            self.phone = validate_phone(self.phone) if self.phone else ""
+            try:
+                self.phone = validate_phone(self.phone) if self.phone else ""
+            except ValidationError as exc:
+                raise ValidationError({"phone": exc.messages}) from None
         super().clean_fields(exclude=exclude)
 
     def clean(self):
@@ -282,7 +294,12 @@ class Address(models.Model):
     def clean_fields(self, exclude=None):
         exclude = exclude or set()
         if "postal_code" not in exclude:
-            self.postal_code = normalize_postal_code(self.postal_code)
+            try:
+                self.postal_code = normalize_postal_code(self.postal_code)
+            except ValidationError as exc:
+                raise ValidationError(
+                    {"postal_code": exc.messages}
+                ) from None
         if "state" not in exclude and isinstance(self.state, str):
             self.state = self.state.strip().upper()
         super().clean_fields(exclude=exclude)

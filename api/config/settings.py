@@ -77,6 +77,11 @@ AUTHENTICATION_BACKENDS = [
 
 # Keep the authentication API closed until email delivery is operational.
 ACCOUNTS_API_ENABLED = os.environ.get('ACCOUNTS_API_ENABLED', 'false').lower() == 'true'
+# Maximum JSON body accepted by the private clients API (bytes). Larger
+# payloads are refused with 413 before the JSON is parsed.
+CLIENTS_API_MAX_BODY_BYTES = int(
+    os.environ.get('CLIENTS_API_MAX_BODY_BYTES', '16384')
+)
 ACCOUNTS_FRONTEND_BASE_URL = validate_frontend_base_url(
     os.environ.get('ACCOUNTS_FRONTEND_BASE_URL', 'http://localhost:5173')
 )
@@ -203,6 +208,7 @@ SESSION_COOKIE_SECURE = not DEBUG
 CSRF_COOKIE_SAMESITE = 'Lax'
 CSRF_COOKIE_SECURE = not DEBUG
 CSRF_COOKIE_HTTPONLY = False
+CSRF_FAILURE_VIEW = 'clients.csrf.csrf_failure'
 
 DATABASES = {
     'default': {

@@ -1,7 +1,7 @@
 from django.conf import settings
 from django.http import JsonResponse
 from django.middleware.csrf import get_token
-from django.utils.cache import add_never_cache_headers
+from django.utils.cache import add_never_cache_headers, patch_vary_headers
 from django.utils.decorators import method_decorator
 from django.views import View
 from django.views.decorators.csrf import ensure_csrf_cookie
@@ -18,7 +18,7 @@ from .permissions import can_access_admin, has_verified_primary_email
 def private_json(data, status=200):
     response = JsonResponse(data, status=status)
     add_never_cache_headers(response)
-    response["Vary"] = "Cookie"
+    patch_vary_headers(response, ("Cookie",))
     return response
 
 

@@ -232,6 +232,17 @@ class ConfirmationServiceTests(TestCase):
 
         self.assertFalse(ClientProfile.objects.filter(user=user).exists())
 
+    def test_stale_active_object_cannot_confirm_for_inactive_persisted_account(self):
+        user = make_user("stale-inactive-confirm@example.com")
+        stale = User.objects.get(pk=user.pk)
+        user.is_active = False
+        user.save(update_fields=["is_active"])
+
+        with self.assertRaises(InactiveAccount):
+            confirm_client_profile(stale, **PF)
+
+        self.assertFalse(ClientProfile.objects.filter(user_id=user.pk).exists())
+
     def test_pf_and_pj_payloads_are_never_merged(self):
         user = make_user("never-merged@example.com")
 

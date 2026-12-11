@@ -8,13 +8,14 @@ from django.utils.crypto import salted_hmac
 from accounts.permissions import can_access_admin
 
 from .models import (
+    IDENTITY_FIELDS,
     Address,
     ClientDocumentAudit,
     ClientProfile,
     CorrectionReason,
     IdentityChangeNotAllowed,
 )
-from .validators import PERSON_TYPE_PF, validate_document
+from .validators import PERSON_TYPE_PF, PERSON_TYPE_PJ, validate_document
 
 PROFILE_FIELDS = (
     "person_type",
@@ -24,6 +25,25 @@ PROFILE_FIELDS = (
     "trade_name",
     "responsible_name",
     "phone",
+)
+EDITABLE_PROFILE_FIELDS = (
+    "phone",
+    "full_name",
+    "legal_name",
+    "trade_name",
+    "responsible_name",
+)
+PROFILE_NAME_FIELDS = {
+    PERSON_TYPE_PF: ("full_name",),
+    PERSON_TYPE_PJ: ("legal_name", "trade_name", "responsible_name"),
+}
+PROFILE_OWNER_FIELDS = (
+    "user",
+    "user_id",
+    "profile",
+    "profile_id",
+    "client_profile",
+    "client_profile_id",
 )
 ADDRESS_FIELDS = (
     "label",
@@ -171,6 +191,16 @@ def confirm_client_profile(
     )
 
     with transaction.atomic():
+        user_model = get_user_model()
+        try:
+            user_model.objects.select_for_update().get(
+                pk=user.pk, is_active=True
+            )
+        except user_model.DoesNotExist:
+            raise InactiveAccount(
+                "Only an active account can confirm a profile."
+            ) from None
+
         existing = ClientProfile.objects.select_for_update().filter(user=user).first()
         if existing is not None:
             if _profile_matches(existing, values):
@@ -201,6 +231,58 @@ def confirm_client_profile(
             raise ClientServiceError(
                 "The profile could not be saved."
             ) from None
+
+
+def update_client_profile(user, /, **changes):
+    """Update only the account's editable commercial fields.
+
+    Identity and owner fields are refused even when they carry the current
+    value. The profile row is locked and only the supplied editable columns
+    are written, so a concurrent administrative identity correction is not
+    overwritten by a stale instance.
+    """
+    with transaction.atomic():
+        profile = _active_profile(user, for_update=True)
+
+        forbidden = set(changes) & (
+            set(IDENTITY_FIELDS) | set(PROFILE_OWNER_FIELDS)
+        )
+        if forbidden:
+            raise IdentityChangeNotAllowed(
+                "The confirmed commercial identity cannot be changed here."
+            )
+
+        unknown = set(changes) - set(EDITABLE_PROFILE_FIELDS)
+        if unknown:
+            raise ValueError(f"Unknown profile fields: {sorted(unknown)}")
+
+        allowed = {"phone", *PROFILE_NAME_FIELDS.get(profile.person_type, ())}
+        not_allowed = set(changes) - allowed
+        if not_allowed:
+            raise ValidationError(
+                {
+                    field: [
+                        "This field is not allowed for the current person type."
+                    ]
+                    for field in not_allowed
+                }
+            )
+
+        for field, value in changes.items():
+            if not isinstance(value, str):
+                raise ValidationError(
+                    {field: ["Text fields must be strings."]}
+                )
+            setattr(profile, field, value)
+
+        profile.full_clean(validate_unique=False, validate_constraints=False)
+        if not profile.phone:
+            raise ValidationError({"phone": ["Phone is required."]})
+
+        if changes:
+            profile.save(update_fields=[*changes, "updated_at"])
+
+    return profile
 
 
 def _document_fingerprint(document):
@@ -292,6 +374,11 @@ def correct_client_profile_document(
     new_document = validate_document(document, person_type)
 
     with transaction.atomic():
+        # Keep the account-then-profile lock order used by the client
+        # services. The audit insert also takes a key-share lock on the actor;
+        # when the admin corrects their own profile this prevents a lock-order
+        # inversion with a concurrent client write.
+        get_user_model().objects.select_for_update().get(pk=profile.user_id)
         locked = ClientProfile.objects.select_for_update().get(pk=profile.pk)
         previous_document = locked.document
         previous_person_type = locked.person_type
@@ -406,10 +493,10 @@ def correct_client_profile_document(
 def _active_profile(user, *, for_update=False):
     """Return the profile only while the account is active in the database.
 
-    Address writes pass ``for_update=True``, so a concurrent deactivation
-    waits for the write transaction. Reads re-check the persisted flag but do
-    not lock it: a deactivation committed after the check can still complete
-    while a read already in flight returns its result.
+    Writes (addresses and profile updates) pass ``for_update=True``, so a
+    concurrent deactivation waits for them. Reads re-check the persisted flag
+    but do not lock it: a deactivation committed after the check can still
+    complete while a read already in flight returns its result.
     """
     if not getattr(user, "pk", None) or not getattr(
         user, "is_authenticated", False
@@ -430,7 +517,13 @@ def _active_profile(user, *, for_update=False):
             "Only an active authenticated account can manage addresses."
         ) from None
 
-    profile = ClientProfile.objects.filter(user_id=user.pk).first()
+    # Keep the same lock order as the profile update service: account row
+    # first, then the profile row. Administrative corrections lock only the
+    # profile, so they cannot deadlock against these writers.
+    profiles = ClientProfile.objects.filter(user_id=user.pk)
+    if for_update:
+        profiles = profiles.select_for_update()
+    profile = profiles.first()
     if profile is None:
         raise ProfileNotFound("A confirmed commercial profile is required.")
     return profile

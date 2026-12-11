@@ -8,4 +8,5 @@ urlpatterns = [
     path('api/auth/', include('allauth.headless.urls')),
     path('api/auth/google/callback/', google_callback, name='google_callback'),
     path('api/accounts/', include('accounts.urls')),
+    path('api/clients/', include('clients.urls')),
 ]
