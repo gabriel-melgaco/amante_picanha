@@ -1,0 +1,633 @@
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+from unittest.mock import patch
+
+from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Group, Permission
+from django.core.exceptions import ValidationError
+from django.db import close_old_connections
+from django.test import TestCase, TransactionTestCase
+
+from allauth.account.models import EmailAddress
+
+from accounts.constants import ADMIN_GROUP_NAME, ADMIN_PERMISSION_CODENAME
+from clients.models import Address, ClientDocumentAudit, ClientProfile
+from clients.services import (
+    AddressNotFound,
+    AdminAuthorizationRequired,
+    CorrectionReasonRequired,
+    DocumentAlreadyInUse,
+    DocumentUnchanged,
+    InactiveAccount,
+    ProfileAlreadyConfirmed,
+    confirm_client_profile,
+    correct_client_profile_document,
+    create_address,
+    get_owned_address,
+    list_addresses,
+    update_address,
+)
+
+User = get_user_model()
+
+PF = {
+    "person_type": "PF",
+    "document": "529.982.247-25",
+    "full_name": "Ana Silva",
+    "phone": "(11) 91234-5678",
+}
+PJ = {
+    "person_type": "PJ",
+    "document": "12.ABC.345/01DE-35",
+    "legal_name": "Picanha Alfa Ltda",
+    "responsible_name": "Bruno Souza",
+    "phone": "(11) 3234-5678",
+}
+
+
+def make_user(email, **extra):
+    return User.objects.create_user(email, "password-123", **extra)
+
+
+def verified_primary_email(user):
+    return EmailAddress.objects.create(
+        user=user, email=user.email, primary=True, verified=True
+    )
+
+
+def grant_admin(user):
+    permission = Permission.objects.get(
+        content_type__app_label="accounts",
+        content_type__model="user",
+        codename=ADMIN_PERMISSION_CODENAME,
+    )
+    group, _created = Group.objects.get_or_create(name=ADMIN_GROUP_NAME)
+    group.permissions.add(permission)
+    user.groups.add(group)
+
+
+class ConfirmationServiceTests(TestCase):
+    def test_confirms_a_pf_profile_with_canonical_data(self):
+        user = make_user("confirm-pf@example.com")
+
+        profile = confirm_client_profile(user, **PF)
+
+        self.assertEqual(profile.document, "52998224725")
+        self.assertEqual(profile.phone, "11912345678")
+        self.assertEqual(profile.full_name, "Ana Silva")
+        self.assertEqual(profile.person_type, "PF")
+        self.assertEqual(ClientProfile.objects.filter(user=user).count(), 1)
+
+    def test_confirms_a_pj_profile_with_optional_trade_name(self):
+        user = make_user("confirm-pj@example.com")
+        payload = dict(PJ, trade_name="Alfa Grill")
+
+        profile = confirm_client_profile(user, **payload)
+
+        self.assertEqual(profile.document, "12ABC34501DE35")
+        self.assertEqual(profile.legal_name, "Picanha Alfa Ltda")
+        self.assertEqual(profile.responsible_name, "Bruno Souza")
+        self.assertEqual(profile.trade_name, "Alfa Grill")
+
+    def test_phone_is_required_by_the_confirmation_service(self):
+        user = make_user("confirm-no-phone@example.com")
+
+        with self.assertRaises(ValidationError):
+            confirm_client_profile(user, **dict(PF, phone=""))
+
+        self.assertFalse(ClientProfile.objects.filter(user=user).exists())
+
+    def test_type_specific_required_and_forbidden_fields(self):
+        user = make_user("confirm-mixed@example.com")
+        cases = (
+            dict(PF, full_name=""),
+            dict(PF, legal_name="Picanha Ltda"),
+            dict(PF, trade_name="Picanha"),
+            dict(PF, responsible_name="Bruno"),
+            dict(PJ, legal_name=""),
+            dict(PJ, responsible_name=""),
+            dict(PJ, full_name="Ana Silva"),
+        )
+
+        for payload in cases:
+            with self.subTest(payload=payload):
+                with self.assertRaises(ValidationError):
+                    confirm_client_profile(user, **payload)
+                self.assertFalse(ClientProfile.objects.filter(user=user).exists())
+
+    def test_invalid_document_and_unknown_type_are_refused(self):
+        user = make_user("confirm-bad-doc@example.com")
+        for overrides in (
+            {"document": "529.982.247-24"},
+            {"document": "12.ABC.345/01DE-35"},
+            {"person_type": "XX"},
+        ):
+            with self.subTest(overrides=overrides):
+                with self.assertRaises(ValidationError):
+                    confirm_client_profile(user, **dict(PF, **overrides))
+                self.assertFalse(ClientProfile.objects.filter(user=user).exists())
+
+    def test_repeating_the_same_confirmation_is_idempotent(self):
+        user = make_user("confirm-idempotent@example.com")
+
+        first = confirm_client_profile(user, **PF)
+        second = confirm_client_profile(
+            user,
+            **dict(PF, document="52998224725", phone="11912345678"),
+        )
+
+        self.assertEqual(first.pk, second.pk)
+        self.assertEqual(ClientProfile.objects.filter(user=user).count(), 1)
+
+    def test_divergent_confirmation_is_refused_without_overwriting(self):
+        user = make_user("confirm-divergent@example.com")
+        original = confirm_client_profile(user, **PF)
+
+        with self.assertRaises(ProfileAlreadyConfirmed):
+            confirm_client_profile(user, **dict(PF, phone="(11) 3234-5678"))
+
+        original.refresh_from_db()
+        self.assertEqual(original.phone, "11912345678")
+        self.assertEqual(original.full_name, "Ana Silva")
+
+    def test_divergent_document_for_the_same_account_is_refused(self):
+        user = make_user("confirm-second-doc@example.com")
+        original = confirm_client_profile(user, **PF)
+
+        with self.assertRaises(ProfileAlreadyConfirmed):
+            confirm_client_profile(user, **dict(PF, document="111.444.777-35"))
+
+        original.refresh_from_db()
+        self.assertEqual(original.document, "52998224725")
+        self.assertEqual(ClientProfile.objects.filter(user=user).count(), 1)
+
+    def test_a_document_belongs_to_only_one_account(self):
+        first_user = make_user("document-first@example.com")
+        second_user = make_user("document-second@example.com")
+        confirm_client_profile(first_user, **PF)
+
+        with self.assertRaises(DocumentAlreadyInUse) as caught:
+            confirm_client_profile(second_user, **PF)
+
+        self.assertNotIn("52998224725", str(caught.exception))
+        self.assertFalse(ClientProfile.objects.filter(user=second_user).exists())
+        self.assertEqual(ClientProfile.objects.count(), 1)
+
+    def test_masked_and_lowercase_documents_collide(self):
+        first_user = make_user("case-first@example.com")
+        second_user = make_user("case-second@example.com")
+        confirm_client_profile(first_user, **PJ)
+
+        with self.assertRaises(DocumentAlreadyInUse):
+            confirm_client_profile(
+                second_user,
+                **dict(PJ, document="12.abc.345/01de-35"),
+            )
+
+        self.assertEqual(ClientProfile.objects.count(), 1)
+
+    def test_inactive_account_cannot_confirm(self):
+        user = make_user("inactive-confirm@example.com", is_active=False)
+
+        with self.assertRaises(InactiveAccount):
+            confirm_client_profile(user, **PF)
+
+        self.assertFalse(ClientProfile.objects.filter(user=user).exists())
+
+    def test_pf_and_pj_payloads_are_never_merged(self):
+        user = make_user("never-merged@example.com")
+
+        confirm_client_profile(user, **PF)
+
+        with self.assertRaises(ProfileAlreadyConfirmed):
+            confirm_client_profile(
+                user,
+                **dict(PJ, document="AA345678000A29"),
+            )
+
+        profile = ClientProfile.objects.get(user=user)
+        self.assertEqual(profile.person_type, "PF")
+        self.assertEqual(profile.document, "52998224725")
+        self.assertEqual(profile.legal_name, "")
+
+
+class ConfirmationConcurrencyTests(TransactionTestCase):
+    def _run(self, user_id, payload, barrier):
+        close_old_connections()
+        try:
+            user = User.objects.get(pk=user_id)
+            barrier.wait(timeout=10)
+            profile = confirm_client_profile(user, **payload)
+            return "ok", profile.pk
+        except (DocumentAlreadyInUse, ProfileAlreadyConfirmed) as exc:
+            return "refused", type(exc).__name__
+        finally:
+            close_old_connections()
+
+    def _run_pair(self, first, second):
+        barrier = Barrier(2)
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            futures = [
+                executor.submit(self._run, user_id, payload, barrier)
+                for user_id, payload in (first, second)
+            ]
+            return [future.result(timeout=20) for future in futures]
+
+    def test_concurrent_confirmation_with_the_same_document_creates_one_profile(self):
+        first_user = make_user("race-doc-first@example.com")
+        second_user = make_user("race-doc-second@example.com")
+
+        results = self._run_pair(
+            (first_user.pk, PF),
+            (second_user.pk, PF),
+        )
+
+        self.assertEqual(sorted(result[0] for result in results), ["ok", "refused"])
+        self.assertIn("DocumentAlreadyInUse", [result[1] for result in results])
+        self.assertEqual(
+            ClientProfile.objects.filter(document="52998224725").count(),
+            1,
+        )
+
+    def test_concurrent_same_account_same_data_is_idempotent(self):
+        user = make_user("race-same@example.com")
+
+        results = self._run_pair(
+            (user.pk, dict(PF)),
+            (user.pk, dict(PF)),
+        )
+
+        self.assertEqual([result[0] for result in results], ["ok", "ok"])
+        self.assertEqual(results[0][1], results[1][1])
+        self.assertEqual(ClientProfile.objects.filter(user=user).count(), 1)
+
+    def test_concurrent_same_account_divergent_data_creates_one_profile(self):
+        user = make_user("race-divergent@example.com")
+
+        results = self._run_pair(
+            (user.pk, dict(PF)),
+            (
+                user.pk,
+                dict(PF, document="111.444.777-35", phone="(11) 3234-5678"),
+            ),
+        )
+
+        self.assertEqual(sorted(result[0] for result in results), ["ok", "refused"])
+        self.assertIn("ProfileAlreadyConfirmed", [result[1] for result in results])
+        self.assertEqual(ClientProfile.objects.filter(user=user).count(), 1)
+
+
+class AddressServiceTests(TestCase):
+    def setUp(self):
+        self.profile = confirm_client_profile(
+            make_user("address-service@example.com"), **PF
+        )
+
+    def address_payload(self, **overrides):
+        payload = {
+            "postal_code": "01310-100",
+            "street": "Avenida Paulista",
+            "number": "1000",
+            "complement": "10o andar",
+            "district": "Bela Vista",
+            "city": "São Paulo",
+            "state": "sp",
+            "label": "Casa",
+        }
+        payload.update(overrides)
+        return payload
+
+    def test_creates_multiple_canonical_addresses_for_the_owner(self):
+        first = create_address(self.profile, **self.address_payload())
+        second = create_address(
+            self.profile, **self.address_payload(label="Trabalho", number="2000")
+        )
+
+        self.assertEqual(first.postal_code, "01310100")
+        self.assertEqual(first.state, "SP")
+        self.assertEqual(
+            {address.pk for address in list_addresses(self.profile)},
+            {first.pk, second.pk},
+        )
+
+    def test_no_number_address_is_supported(self):
+        address = create_address(
+            self.profile,
+            **self.address_payload(number="", no_number=True),
+        )
+
+        self.assertTrue(address.no_number)
+        self.assertEqual(address.number, "")
+
+    def test_invalid_or_partial_address_is_not_persisted(self):
+        cases = (
+            {"postal_code": "0131010"},
+            {"street": "   "},
+            {"district": ""},
+            {"city": ""},
+            {"state": "XX"},
+            {"number": "", "no_number": False},
+            {"number": "1000", "no_number": True},
+        )
+
+        for overrides in cases:
+            with self.subTest(overrides=overrides):
+                with self.assertRaises(ValidationError):
+                    create_address(self.profile, **self.address_payload(**overrides))
+                self.assertEqual(Address.objects.count(), 0)
+
+    def test_addresses_are_isolated_between_owners(self):
+        other_profile = confirm_client_profile(
+            make_user("other-address-owner@example.com"),
+            **dict(PF, document="111.444.777-35"),
+        )
+        address = create_address(self.profile, **self.address_payload())
+
+        with self.assertRaises(AddressNotFound):
+            get_owned_address(other_profile, address.pk)
+        with self.assertRaises(AddressNotFound):
+            update_address(other_profile, address.pk, city="Rio de Janeiro")
+
+        self.assertEqual(list(list_addresses(other_profile)), [])
+        address.refresh_from_db()
+        self.assertEqual(address.city, "São Paulo")
+
+    def test_manual_correction_updates_the_owned_address(self):
+        address = create_address(self.profile, **self.address_payload())
+
+        updated = update_address(
+            self.profile,
+            address.pk,
+            postal_code="20040-020",
+            street="Rua da Assembleia",
+            number="10",
+            complement="",
+            district="Centro",
+            city="Rio de Janeiro",
+            state="rj",
+            label="Escritório",
+        )
+
+        self.assertEqual(updated.postal_code, "20040020")
+        self.assertEqual(updated.state, "RJ")
+        self.assertEqual(updated.street, "Rua da Assembleia")
+        self.assertEqual(updated.number, "10")
+
+    def test_invalid_update_leaves_the_stored_row_untouched(self):
+        address = create_address(self.profile, **self.address_payload())
+
+        with self.assertRaises(ValidationError):
+            update_address(self.profile, address.pk, number="")
+
+        address.refresh_from_db()
+        self.assertEqual(address.number, "1000")
+
+    def test_unknown_update_field_is_a_programming_error(self):
+        address = create_address(self.profile, **self.address_payload())
+
+        with self.assertRaises(ValueError):
+            update_address(self.profile, address.pk, owner_id=1)
+
+
+class AdminCorrectionServiceTests(TestCase):
+    def setUp(self):
+        self.actor = make_user("correct-admin@example.com")
+        verified_primary_email(self.actor)
+        grant_admin(self.actor)
+
+        self.target = make_user("correct-target@example.com")
+        self.profile = confirm_client_profile(self.target, **PF)
+
+    def test_authorized_correction_updates_the_document_and_audits_without_pii(self):
+        old_document = self.profile.document
+        new_document = "11144477735"
+
+        corrected = correct_client_profile_document(
+            self.actor,
+            self.profile,
+            person_type="PF",
+            document="111.444.777-35",
+            reason="Documento digitado incorretamente no cadastro.",
+        )
+
+        self.assertEqual(corrected.document, new_document)
+        audit = ClientDocumentAudit.objects.get(profile=self.profile)
+        self.assertEqual(audit.actor, self.actor)
+        self.assertEqual(audit.previous_person_type, "PF")
+        self.assertEqual(audit.new_person_type, "PF")
+        self.assertEqual(
+            audit.reason,
+            "Documento digitado incorretamente no cadastro.",
+        )
+        self.assertEqual(len(audit.previous_document_fingerprint), 64)
+        self.assertEqual(len(audit.new_document_fingerprint), 64)
+        self.assertNotEqual(audit.previous_document_fingerprint, old_document)
+        self.assertNotEqual(audit.new_document_fingerprint, new_document)
+        self.assertNotIn(old_document, audit.previous_document_fingerprint)
+        self.assertNotIn(new_document, audit.new_document_fingerprint)
+        self.assertNotIn(old_document, str(audit))
+        self.assertNotIn(new_document, str(audit))
+
+    def test_authorized_type_change_requires_and_stores_new_type_fields(self):
+        corrected = correct_client_profile_document(
+            self.actor,
+            self.profile,
+            person_type="PJ",
+            document="AA345678/000A-29",
+            reason="Cliente informou que a compra é empresarial.",
+            legal_name="Picanha Beta Ltda",
+            trade_name="Beta Grill",
+            responsible_name="Carla Lima",
+        )
+
+        self.assertEqual(corrected.person_type, "PJ")
+        self.assertEqual(corrected.document, "AA345678000A29")
+        self.assertEqual(corrected.full_name, "")
+        self.assertEqual(corrected.legal_name, "Picanha Beta Ltda")
+        self.assertEqual(corrected.trade_name, "Beta Grill")
+        self.assertEqual(corrected.responsible_name, "Carla Lima")
+        audit = ClientDocumentAudit.objects.get(profile=self.profile)
+        self.assertEqual(audit.previous_person_type, "PF")
+        self.assertEqual(audit.new_person_type, "PJ")
+
+    def test_type_change_without_required_new_fields_is_refused(self):
+        with self.assertRaises(ValidationError):
+            correct_client_profile_document(
+                self.actor,
+                self.profile,
+                person_type="PJ",
+                document="AA345678/000A-29",
+                reason="Tipo errado.",
+            )
+
+        self.profile.refresh_from_db()
+        self.assertEqual(self.profile.person_type, "PF")
+        self.assertEqual(ClientDocumentAudit.objects.count(), 0)
+
+    def test_unauthorized_actor_is_refused_without_effect(self):
+        actor = make_user("not-admin@example.com")
+        verified_primary_email(actor)
+        original = self.profile.document
+
+        with self.assertRaises(AdminAuthorizationRequired):
+            correct_client_profile_document(
+                actor,
+                self.profile,
+                person_type="PF",
+                document="11144477735",
+                reason="Sem autorização.",
+            )
+
+        self.profile.refresh_from_db()
+        self.assertEqual(self.profile.document, original)
+        self.assertEqual(ClientDocumentAudit.objects.count(), 0)
+
+    def test_staff_or_superuser_flags_do_not_authorize(self):
+        actor = make_user(
+            "flags-only@example.com",
+            is_staff=True,
+            is_superuser=True,
+        )
+        verified_primary_email(actor)
+
+        with self.assertRaises(AdminAuthorizationRequired):
+            correct_client_profile_document(
+                actor,
+                self.profile,
+                person_type="PF",
+                document="11144477735",
+                reason="Sem grupo explícito.",
+            )
+
+        self.assertEqual(ClientDocumentAudit.objects.count(), 0)
+
+    def test_unverified_or_inactive_admin_is_refused(self):
+        unverified = make_user("unverified-admin@example.com")
+        EmailAddress.objects.create(
+            user=unverified, email=unverified.email, primary=True, verified=False
+        )
+        grant_admin(unverified)
+
+        inactive = make_user("inactive-admin@example.com", is_active=False)
+        verified_primary_email(inactive)
+        grant_admin(inactive)
+
+        for actor in (unverified, inactive):
+            with self.subTest(actor=actor.email):
+                with self.assertRaises(AdminAuthorizationRequired):
+                    correct_client_profile_document(
+                        actor,
+                        self.profile,
+                        person_type="PF",
+                        document="11144477735",
+                        reason="Tentativa.",
+                    )
+
+        self.assertEqual(ClientDocumentAudit.objects.count(), 0)
+
+    def test_missing_or_blank_reason_is_refused(self):
+        for reason in ("", "   ", None):
+            with self.subTest(reason=reason):
+                with self.assertRaises(CorrectionReasonRequired):
+                    correct_client_profile_document(
+                        self.actor,
+                        self.profile,
+                        person_type="PF",
+                        document="11144477735",
+                        reason=reason,
+                    )
+
+        self.assertEqual(ClientDocumentAudit.objects.count(), 0)
+
+    def test_unchanged_document_is_refused(self):
+        with self.assertRaises(DocumentUnchanged):
+            correct_client_profile_document(
+                self.actor,
+                self.profile,
+                person_type="PF",
+                document=self.profile.document,
+                reason="Nada a corrigir.",
+            )
+
+        self.assertEqual(ClientDocumentAudit.objects.count(), 0)
+
+    def test_document_conflict_is_refused_without_partial_effect(self):
+        other = confirm_client_profile(
+            make_user("other-corrected@example.com"),
+            **dict(PF, document="111.444.777-35"),
+        )
+
+        with self.assertRaises(DocumentAlreadyInUse):
+            correct_client_profile_document(
+                self.actor,
+                self.profile,
+                person_type="PF",
+                document=other.document,
+                reason="Documento de outra conta.",
+            )
+
+        self.profile.refresh_from_db()
+        self.assertEqual(self.profile.document, "52998224725")
+        self.assertEqual(ClientDocumentAudit.objects.count(), 0)
+
+    def test_invalid_document_is_refused_without_partial_effect(self):
+        with self.assertRaises(ValidationError):
+            correct_client_profile_document(
+                self.actor,
+                self.profile,
+                person_type="PF",
+                document="111.444.777-34",
+                reason="Documento inválido.",
+            )
+
+        with self.assertRaises(ValidationError):
+            correct_client_profile_document(
+                self.actor,
+                self.profile,
+                person_type="PJ",
+                document="AA345678/000A-28",
+                reason="Documento inválido.",
+                legal_name="Picanha Ltda",
+                responsible_name="Bruno",
+            )
+
+        self.profile.refresh_from_db()
+        self.assertEqual(self.profile.document, "52998224725")
+        self.assertEqual(self.profile.person_type, "PF")
+        self.assertEqual(ClientDocumentAudit.objects.count(), 0)
+
+    def test_audit_write_failure_rolls_back_the_correction(self):
+        with patch(
+            "clients.services.ClientDocumentAudit.objects.create",
+            side_effect=RuntimeError("audit unavailable"),
+        ):
+            with self.assertRaises(RuntimeError):
+                correct_client_profile_document(
+                    self.actor,
+                    self.profile,
+                    person_type="PF",
+                    document="111.444.777-35",
+                    reason="Teste de atomicidade.",
+                )
+
+        self.profile.refresh_from_db()
+        self.assertEqual(self.profile.document, "52998224725")
+        self.assertEqual(ClientDocumentAudit.objects.count(), 0)
+
+    def test_correction_does_not_touch_other_identities(self):
+        other = confirm_client_profile(
+            make_user("untouched@example.com"),
+            **dict(PF, document="111.444.777-35"),
+        )
+
+        correct_client_profile_document(
+            self.actor,
+            self.profile,
+            person_type="PF",
+            document="12345678909",
+            reason="Correção isolada.",
+        )
+
+        other.refresh_from_db()
+        self.assertEqual(other.document, "11144477735")
+        self.assertEqual(ClientProfile.objects.count(), 2)
