@@ -1,8 +1,9 @@
 from django.db import connection
+from django.db.migrations.executor import MigrationExecutor
 from django.db.migrations.loader import MigrationLoader
-from django.test import TestCase
+from django.test import TestCase, TransactionTestCase
 
-from clients.models import Address, ClientProfile
+from clients.models import Address, ClientDocumentAudit, ClientProfile
 
 
 class ClientsMigrationTests(TestCase):
@@ -17,6 +18,25 @@ class ClientsMigrationTests(TestCase):
         )
         self.assertIn(("clients", "0001_initial"), loader.applied_migrations)
         self.assertIn(("accounts", "0001_initial"), loader.applied_migrations)
+
+    def test_structured_reason_migration_is_additive_and_applied(self):
+        loader = MigrationLoader(connection)
+        migration = loader.disk_migrations[
+            ("clients", "0002_structured_audit_reason")
+        ]
+
+        self.assertEqual(
+            {operation.__class__.__name__ for operation in migration.operations},
+            {"AddField", "AlterField", "AddConstraint"},
+        )
+        self.assertIn(
+            ("clients", "0002_structured_audit_reason"),
+            loader.applied_migrations,
+        )
+        self.assertEqual(
+            ClientDocumentAudit._meta.get_field("reason_code").default,
+            "",
+        )
 
     def test_named_constraints_exist_in_postgresql(self):
         expected = {
@@ -33,6 +53,10 @@ class ClientsMigrationTests(TestCase):
                 "clients_address_required_text",
                 "clients_address_number_exclusive",
             },
+            ClientDocumentAudit._meta.db_table: {
+                "clients_audit_reason_code_valid",
+                "clients_audit_reason_shape",
+            },
         }
 
         with connection.cursor() as cursor:
@@ -48,3 +72,75 @@ class ClientsMigrationTests(TestCase):
                     )
                     found = {row[0] for row in cursor.fetchall()}
                     self.assertEqual(names - found, set())
+
+
+class StructuredReasonMigrationDataTests(TransactionTestCase):
+    migrate_from = [("clients", "0001_initial")]
+    migrate_to = [("clients", "0002_structured_audit_reason")]
+
+    def setUp(self):
+        executor = MigrationExecutor(connection)
+        executor.migrate(self.migrate_from)
+        old_apps = executor.loader.project_state(self.migrate_from).apps
+
+        ClientProfile = old_apps.get_model("clients", "ClientProfile")
+        ClientDocumentAudit = old_apps.get_model(
+            "clients", "ClientDocumentAudit"
+        )
+        LegacyUser = old_apps.get_model("accounts", "User")
+
+        # The accounts table is already at its latest schema while only
+        # clients is rolled back, so insert the row the historical model
+        # cannot fully describe.
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                INSERT INTO accounts_user (
+                    password, is_superuser, first_name, last_name, is_staff,
+                    is_active, date_joined, email, google_link_prompt_seen
+                )
+                VALUES (%s, false, '', '', false, true, NOW(), %s, false)
+                RETURNING id
+                """,
+                ["!", "legacy-migration@example.com"],
+            )
+            user_id = cursor.fetchone()[0]
+        user = LegacyUser.objects.get(pk=user_id)
+        profile = ClientProfile.objects.create(
+            user=user,
+            person_type="PF",
+            document="52998224725",
+            full_name="Ana Silva",
+            phone="11912345678",
+        )
+        audit = ClientDocumentAudit.objects.create(
+            actor=user,
+            profile=profile,
+            previous_person_type="PF",
+            new_person_type="PF",
+            previous_document_fingerprint="a" * 64,
+            new_document_fingerprint="b" * 64,
+            reason="Legacy free text with CPF 529:982:247:25",
+        )
+        self.audit_id = audit.pk
+
+        executor = MigrationExecutor(connection)
+        executor.migrate(self.migrate_to)
+
+    def tearDown(self):
+        executor = MigrationExecutor(connection)
+        executor.migrate(executor.loader.graph.leaf_nodes())
+        super().tearDown()
+
+    def test_existing_free_text_reason_is_preserved_and_not_rewritten(self):
+        audit = ClientDocumentAudit.objects.get(pk=self.audit_id)
+
+        self.assertEqual(
+            audit.reason,
+            "Legacy free text with CPF 529:982:247:25",
+        )
+        self.assertEqual(audit.reason_code, "")
+        self.assertEqual(audit.previous_document_fingerprint, "a" * 64)
+        self.assertEqual(audit.new_document_fingerprint, "b" * 64)
+        self.assertEqual(audit.previous_person_type, "PF")
+        self.assertEqual(audit.new_person_type, "PF")

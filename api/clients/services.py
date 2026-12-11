@@ -1,13 +1,20 @@
-import re
 from dataclasses import dataclass
 
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
+from django.db.models import QuerySet
+from django.utils import timezone
 from django.utils.crypto import salted_hmac
 
 from accounts.permissions import can_access_admin
 
-from .models import Address, ClientDocumentAudit, ClientProfile
+from .models import (
+    Address,
+    ClientDocumentAudit,
+    ClientProfile,
+    CorrectionReason,
+    IdentityChangeNotAllowed,
+)
 from .validators import PERSON_TYPE_PF, validate_document
 
 PROFILE_FIELDS = (
@@ -30,8 +37,14 @@ ADDRESS_FIELDS = (
     "city",
     "state",
 )
-AUDIT_REASON_MAX_LENGTH = 1000
-_REASON_DOCUMENT_MASK = re.compile(r"[.\-/\s()]")
+CORRECTION_WRITE_FIELDS = (
+    "person_type",
+    "document",
+    "full_name",
+    "legal_name",
+    "trade_name",
+    "responsible_name",
+)
 
 
 class ClientServiceError(Exception):
@@ -54,6 +67,10 @@ class AddressNotFound(ClientServiceError):
     pass
 
 
+class ProfileNotFound(ClientServiceError):
+    pass
+
+
 class AdminAuthorizationRequired(ClientServiceError):
     pass
 
@@ -62,7 +79,7 @@ class CorrectionReasonRequired(ClientServiceError):
     pass
 
 
-class CorrectionReasonContainsDocument(ClientServiceError):
+class CorrectionReasonInvalid(ClientServiceError):
     pass
 
 
@@ -124,9 +141,12 @@ def _required_correction_text(value, field):
     return value
 
 
-def _reason_contains_document(reason, *documents):
-    normalized = _REASON_DOCUMENT_MASK.sub("", reason).upper()
-    return any(document and document.upper() in normalized for document in documents)
+def _validated_reason_code(reason_code):
+    if not isinstance(reason_code, str) or not reason_code.strip():
+        raise CorrectionReasonRequired("A correction reason code is required.")
+    if reason_code not in CorrectionReason.values:
+        raise CorrectionReasonInvalid("Unknown correction reason code.")
+    return reason_code
 
 
 def confirm_client_profile(
@@ -200,13 +220,30 @@ def _document_fingerprint(document):
     ).hexdigest()
 
 
+def _persist_identity_correction(profile):
+    """Private write path for the already-authorized correction service.
+
+    The query-set bypass is deliberate: the public model/manager guard blocks
+    every other ORM save/update. Raw SQL remains outside this perimeter.
+    """
+    values = {
+        field: getattr(profile, field) for field in CORRECTION_WRITE_FIELDS
+    }
+    values["updated_at"] = timezone.now()
+    return QuerySet.update(
+        ClientProfile.objects.filter(pk=profile.pk),
+        **values,
+    )
+
+
 def correct_client_profile_document(
     actor,
     profile,
     *,
     person_type,
     document,
-    reason,
+    reason_code=None,
+    reason=None,
     full_name=None,
     legal_name=None,
     trade_name=None,
@@ -214,11 +251,14 @@ def correct_client_profile_document(
 ):
     """Administrative correction of a document/type, never by the client.
 
-    Requires the explicit admin grant, a reason and a valid unique document.
-    Only document/type are corrected: when the type is unchanged, a name
-    change is refused; when it changes, the target type's names are required.
-    The audit row is written in the same transaction; no audit means no
-    correction.
+    Requires the explicit admin grant, a closed reason code and a valid unique
+    document. Only document/type are corrected: when the type is unchanged, a
+    name change is refused; when it changes, the target type's names are
+    required. The audit row is written in the same transaction; no audit means
+    no correction.
+
+    ``reason`` is accepted only as a compatibility alias for a catalog code;
+    free text is always refused and never stored.
 
     shortcut: a type change clears the previous type's names and the audit
     keeps only document/type fingerprints. Retaining old names needs a PII
@@ -229,13 +269,14 @@ def correct_client_profile_document(
             "The actor cannot correct commercial documents."
         )
 
-    if not isinstance(reason, str) or not reason.strip():
-        raise CorrectionReasonRequired("A correction reason is required.")
-    reason = reason.strip()
-    if len(reason) > AUDIT_REASON_MAX_LENGTH:
-        raise ValidationError(
-            {"reason": ["The correction reason is too long."]}
-        )
+    if reason is not None:
+        if reason_code is not None:
+            raise CorrectionReasonInvalid(
+                "Provide a single correction reason code."
+            )
+        reason_code = reason
+
+    reason_code = _validated_reason_code(reason_code)
 
     new_document = validate_document(document, person_type)
 
@@ -249,11 +290,6 @@ def correct_client_profile_document(
             and person_type == previous_person_type
         ):
             raise DocumentUnchanged("The document and type are unchanged.")
-
-        if _reason_contains_document(reason, previous_document, new_document):
-            raise CorrectionReasonContainsDocument(
-                "The reason must not contain the previous or new document."
-            )
 
         if (
             ClientProfile.objects.filter(document=new_document)
@@ -309,10 +345,11 @@ def correct_client_profile_document(
 
         locked.person_type = person_type
         locked.document = new_document
+        locked.full_clean(validate_unique=False, validate_constraints=False)
 
         try:
             with transaction.atomic():
-                locked.save()
+                updated = _persist_identity_correction(locked)
         except IntegrityError:
             if (
                 ClientProfile.objects.filter(document=new_document)
@@ -328,6 +365,10 @@ def correct_client_profile_document(
                 "The correction could not be saved."
             ) from None
 
+        if updated != 1:
+            raise ClientServiceError("The correction could not be saved.")
+
+        locked.refresh_from_db()
         ClientDocumentAudit.objects.create(
             actor=actor,
             profile=locked,
@@ -335,14 +376,31 @@ def correct_client_profile_document(
             new_person_type=person_type,
             previous_document_fingerprint=_document_fingerprint(previous_document),
             new_document_fingerprint=_document_fingerprint(new_document),
-            reason=reason,
+            reason_code=reason_code,
+            reason="",
         )
 
     return locked
 
 
+def _active_profile(user):
+    if (
+        not getattr(user, "pk", None)
+        or not getattr(user, "is_authenticated", False)
+        or not getattr(user, "is_active", False)
+    ):
+        raise InactiveAccount(
+            "Only an active authenticated account can manage addresses."
+        )
+
+    profile = ClientProfile.objects.filter(user=user).first()
+    if profile is None:
+        raise ProfileNotFound("A confirmed commercial profile is required.")
+    return profile
+
+
 def create_address(
-    profile,
+    user,
     *,
     postal_code,
     street,
@@ -355,7 +413,7 @@ def create_address(
     label="",
 ):
     address = Address(
-        profile=profile,
+        profile=_active_profile(user),
         postal_code=postal_code,
         street=street,
         number=number,
@@ -370,23 +428,23 @@ def create_address(
     return address
 
 
-def get_owned_address(profile, address_id):
+def get_owned_address(user, address_id):
     try:
-        return profile.addresses.get(pk=address_id)
-    except Address.DoesNotExist:
-        raise AddressNotFound("Address not found for this profile.") from None
+        return _active_profile(user).addresses.get(pk=address_id)
+    except (Address.DoesNotExist, TypeError, ValueError):
+        raise AddressNotFound("Address not found.") from None
 
 
-def list_addresses(profile):
-    return profile.addresses.all()
+def list_addresses(user):
+    return _active_profile(user).addresses.all()
 
 
-def update_address(profile, address_id, **changes):
+def update_address(user, address_id, **changes):
     unknown = set(changes) - set(ADDRESS_FIELDS)
     if unknown:
         raise ValueError(f"Unknown address fields: {sorted(unknown)}")
 
-    address = get_owned_address(profile, address_id)
+    address = get_owned_address(user, address_id)
     for field, value in changes.items():
         setattr(address, field, value)
     address.save()

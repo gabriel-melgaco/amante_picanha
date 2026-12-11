@@ -16,7 +16,7 @@ from clients.services import (
     AddressNotFound,
     AdminAuthorizationRequired,
     ClientServiceError,
-    CorrectionReasonContainsDocument,
+    CorrectionReasonInvalid,
     CorrectionReasonRequired,
     DocumentAlreadyInUse,
     DocumentUnchanged,
@@ -340,7 +340,7 @@ class AdminCorrectionConcurrencyTests(TransactionTestCase):
                 profile,
                 person_type="PF",
                 document="12345678909",
-                reason="Concurrent correction.",
+                reason_code="document_typo",
             )
             return "ok", corrected.pk
         except DocumentAlreadyInUse as exc:
@@ -391,21 +391,22 @@ class AddressServiceTests(TestCase):
         return payload
 
     def test_creates_multiple_canonical_addresses_for_the_owner(self):
-        first = create_address(self.profile, **self.address_payload())
+        first = create_address(self.profile.user, **self.address_payload())
         second = create_address(
-            self.profile, **self.address_payload(label="Trabalho", number="2000")
+            self.profile.user,
+            **self.address_payload(label="Trabalho", number="2000"),
         )
 
         self.assertEqual(first.postal_code, "01310100")
         self.assertEqual(first.state, "SP")
         self.assertEqual(
-            {address.pk for address in list_addresses(self.profile)},
+            {address.pk for address in list_addresses(self.profile.user)},
             {first.pk, second.pk},
         )
 
     def test_no_number_address_is_supported(self):
         address = create_address(
-            self.profile,
+            self.profile.user,
             **self.address_payload(number="", no_number=True),
         )
 
@@ -426,7 +427,7 @@ class AddressServiceTests(TestCase):
         for overrides in cases:
             with self.subTest(overrides=overrides):
                 with self.assertRaises(ValidationError):
-                    create_address(self.profile, **self.address_payload(**overrides))
+                    create_address(self.profile.user, **self.address_payload(**overrides))
                 self.assertEqual(Address.objects.count(), 0)
 
     def test_addresses_are_isolated_between_owners(self):
@@ -434,22 +435,22 @@ class AddressServiceTests(TestCase):
             make_user("other-address-owner@example.com"),
             **dict(PF, document="111.444.777-35"),
         )
-        address = create_address(self.profile, **self.address_payload())
+        address = create_address(self.profile.user, **self.address_payload())
 
         with self.assertRaises(AddressNotFound):
-            get_owned_address(other_profile, address.pk)
+            get_owned_address(other_profile.user, address.pk)
         with self.assertRaises(AddressNotFound):
-            update_address(other_profile, address.pk, city="Rio de Janeiro")
+            update_address(other_profile.user, address.pk, city="Rio de Janeiro")
 
-        self.assertEqual(list(list_addresses(other_profile)), [])
+        self.assertEqual(list(list_addresses(other_profile.user)), [])
         address.refresh_from_db()
         self.assertEqual(address.city, "São Paulo")
 
     def test_manual_correction_updates_the_owned_address(self):
-        address = create_address(self.profile, **self.address_payload())
+        address = create_address(self.profile.user, **self.address_payload())
 
         updated = update_address(
-            self.profile,
+            self.profile.user,
             address.pk,
             postal_code="20040-020",
             street="Rua da Assembleia",
@@ -467,19 +468,19 @@ class AddressServiceTests(TestCase):
         self.assertEqual(updated.number, "10")
 
     def test_invalid_update_leaves_the_stored_row_untouched(self):
-        address = create_address(self.profile, **self.address_payload())
+        address = create_address(self.profile.user, **self.address_payload())
 
         with self.assertRaises(ValidationError):
-            update_address(self.profile, address.pk, number="")
+            update_address(self.profile.user, address.pk, number="")
 
         address.refresh_from_db()
         self.assertEqual(address.number, "1000")
 
     def test_unknown_update_field_is_a_programming_error(self):
-        address = create_address(self.profile, **self.address_payload())
+        address = create_address(self.profile.user, **self.address_payload())
 
         with self.assertRaises(ValueError):
-            update_address(self.profile, address.pk, owner_id=1)
+            update_address(self.profile.user, address.pk, owner_id=1)
 
 
 class AdminCorrectionServiceTests(TestCase):
@@ -500,7 +501,7 @@ class AdminCorrectionServiceTests(TestCase):
             self.profile,
             person_type="PF",
             document="111.444.777-35",
-            reason="Documento digitado incorretamente no cadastro.",
+            reason_code="document_typo",
         )
 
         self.assertEqual(corrected.document, new_document)
@@ -508,9 +509,11 @@ class AdminCorrectionServiceTests(TestCase):
         self.assertEqual(audit.actor, self.actor)
         self.assertEqual(audit.previous_person_type, "PF")
         self.assertEqual(audit.new_person_type, "PF")
+        self.assertEqual(audit.reason_code, "document_typo")
+        self.assertEqual(audit.reason, "")
         self.assertEqual(
-            audit.reason,
-            "Documento digitado incorretamente no cadastro.",
+            audit.get_reason_code_display(),
+            "Erro de digitação no documento",
         )
         self.assertEqual(len(audit.previous_document_fingerprint), 64)
         self.assertEqual(len(audit.new_document_fingerprint), 64)
@@ -527,7 +530,7 @@ class AdminCorrectionServiceTests(TestCase):
             self.profile,
             person_type="PJ",
             document="AA345678/000A-29",
-            reason="Cliente informou que a compra é empresarial.",
+            reason_code="person_type_change",
             legal_name="Picanha Beta Ltda",
             trade_name="Beta Grill",
             responsible_name="Carla Lima",
@@ -550,7 +553,7 @@ class AdminCorrectionServiceTests(TestCase):
                 self.profile,
                 person_type="PF",
                 document="111.444.777-35",
-                reason="Tentativa de troca de nome.",
+                reason_code="document_typo",
                 full_name="Ana Souza",
             )
 
@@ -565,7 +568,7 @@ class AdminCorrectionServiceTests(TestCase):
             self.profile,
             person_type="PF",
             document="111.444.777-35",
-            reason="Correção apenas do documento.",
+            reason_code="document_typo",
             full_name="Ana Silva",
         )
 
@@ -584,7 +587,7 @@ class AdminCorrectionServiceTests(TestCase):
             pj_profile,
             person_type="PJ",
             document="AA345678/000A-29",
-            reason="Correção apenas do CNPJ.",
+            reason_code="document_typo",
         )
 
         self.assertEqual(corrected.document, "AA345678000A29")
@@ -604,7 +607,7 @@ class AdminCorrectionServiceTests(TestCase):
             pj_profile,
             person_type="PF",
             document="123.456.789-09",
-            reason="Cliente informou que a compra é pessoal.",
+            reason_code="person_type_change",
             full_name="Ana Silva",
         )
 
@@ -618,49 +621,51 @@ class AdminCorrectionServiceTests(TestCase):
         self.assertEqual(audit.previous_person_type, "PJ")
         self.assertEqual(audit.new_person_type, "PF")
 
-    def test_reason_containing_previous_or_new_document_is_refused(self):
-        reasons = (
-            f"Corrigido de {self.profile.document}",
+    def test_reason_code_outside_catalog_is_refused_without_pii(self):
+        payloads = (
+            f"Corrigido de {self.profile.document[:3]}:{self.profile.document[3:6]}:"
+            f"{self.profile.document[6:9]}:{self.profile.document[9:]}",
             "Novo documento: 111.444.777-35",
             "Novo documento: 11144477735",
         )
 
-        for reason in reasons:
-            with self.subTest(reason=reason):
-                with self.assertRaises(CorrectionReasonContainsDocument):
+        for reason_code in payloads:
+            with self.subTest(reason_code=reason_code):
+                with self.assertRaises(CorrectionReasonInvalid) as caught:
                     correct_client_profile_document(
                         self.actor,
                         self.profile,
                         person_type="PF",
                         document="111.444.777-35",
-                        reason=reason,
+                        reason_code=reason_code,
                     )
 
+                self.assertNotIn(self.profile.document, str(caught.exception))
                 self.profile.refresh_from_db()
                 self.assertEqual(self.profile.document, "52998224725")
                 self.assertEqual(ClientDocumentAudit.objects.count(), 0)
 
-        with self.assertRaises(CorrectionReasonContainsDocument):
+        with self.assertRaises(CorrectionReasonInvalid):
             correct_client_profile_document(
                 self.actor,
                 self.profile,
                 person_type="PJ",
                 document="AA345678/000A-29",
-                reason="Novo CNPJ AA.345.678/000A-29",
+                reason_code="AA.345.678/000A-29",
                 legal_name="Picanha Beta Ltda",
                 responsible_name="Carla Lima",
             )
 
         self.assertEqual(ClientDocumentAudit.objects.count(), 0)
 
-    def test_reason_length_boundary(self):
-        with self.assertRaises(ValidationError):
+    def test_reason_code_catalog_is_closed(self):
+        with self.assertRaises(CorrectionReasonInvalid):
             correct_client_profile_document(
                 self.actor,
                 self.profile,
                 person_type="PF",
                 document="111.444.777-35",
-                reason="x" * 1001,
+                reason_code="x" * 1000,
             )
         self.assertEqual(ClientDocumentAudit.objects.count(), 0)
 
@@ -669,24 +674,28 @@ class AdminCorrectionServiceTests(TestCase):
             self.profile,
             person_type="PF",
             document="111.444.777-35",
-            reason="x" * 1000,
+            reason_code="document_typo",
         )
 
         self.assertEqual(corrected.document, "11144477735")
         audit = ClientDocumentAudit.objects.get(profile=self.profile)
-        self.assertEqual(len(audit.reason), 1000)
+        self.assertEqual(audit.reason_code, "document_typo")
+        self.assertEqual(audit.reason, "")
 
     def test_unexpected_database_error_is_wrapped_without_row_data(self):
         error = IntegrityError("DETAIL: (52998224725, Ana Silva)")
 
-        with patch.object(ClientProfile, "save", side_effect=error):
+        with patch(
+            "clients.services._persist_identity_correction",
+            side_effect=error,
+        ):
             with self.assertRaises(ClientServiceError) as caught:
                 correct_client_profile_document(
                     self.actor,
                     self.profile,
                     person_type="PF",
                     document="111.444.777-35",
-                    reason="Correção válida.",
+                    reason_code="document_typo",
                 )
 
         self.assertEqual(type(caught.exception), ClientServiceError)
@@ -708,14 +717,14 @@ class AdminCorrectionServiceTests(TestCase):
             self.profile,
             person_type="PF",
             document="111.444.777-35",
-            reason="Troca do primeiro documento.",
+            reason_code="document_typo",
         )
         correct_client_profile_document(
             self.actor,
             other,
             person_type="PF",
             document="529.982.247-25",
-            reason="Troca do segundo documento.",
+            reason_code="document_typo",
         )
 
         first_audit = ClientDocumentAudit.objects.get(profile=self.profile)
@@ -732,7 +741,7 @@ class AdminCorrectionServiceTests(TestCase):
                 self.profile,
                 person_type="PJ",
                 document="AA345678/000A-29",
-                reason="Tipo errado.",
+                reason_code="document_typo",
             )
 
         self.profile.refresh_from_db()
@@ -750,7 +759,7 @@ class AdminCorrectionServiceTests(TestCase):
                 self.profile,
                 person_type="PF",
                 document="11144477735",
-                reason="Sem autorização.",
+                reason_code="document_typo",
             )
 
         self.profile.refresh_from_db()
@@ -771,7 +780,7 @@ class AdminCorrectionServiceTests(TestCase):
                 self.profile,
                 person_type="PF",
                 document="11144477735",
-                reason="Sem grupo explícito.",
+                reason_code="document_typo",
             )
 
         self.assertEqual(ClientDocumentAudit.objects.count(), 0)
@@ -795,21 +804,21 @@ class AdminCorrectionServiceTests(TestCase):
                         self.profile,
                         person_type="PF",
                         document="11144477735",
-                        reason="Tentativa.",
+                        reason_code="document_typo",
                     )
 
         self.assertEqual(ClientDocumentAudit.objects.count(), 0)
 
-    def test_missing_or_blank_reason_is_refused(self):
-        for reason in ("", "   ", None):
-            with self.subTest(reason=reason):
+    def test_missing_or_blank_reason_code_is_refused(self):
+        for reason_code in ("", "   ", None):
+            with self.subTest(reason_code=reason_code):
                 with self.assertRaises(CorrectionReasonRequired):
                     correct_client_profile_document(
                         self.actor,
                         self.profile,
                         person_type="PF",
                         document="11144477735",
-                        reason=reason,
+                        reason_code=reason_code,
                     )
 
         self.assertEqual(ClientDocumentAudit.objects.count(), 0)
@@ -821,7 +830,7 @@ class AdminCorrectionServiceTests(TestCase):
                 self.profile,
                 person_type="PF",
                 document=self.profile.document,
-                reason="Nada a corrigir.",
+                reason_code="document_typo",
             )
 
         self.assertEqual(ClientDocumentAudit.objects.count(), 0)
@@ -838,7 +847,7 @@ class AdminCorrectionServiceTests(TestCase):
                 self.profile,
                 person_type="PF",
                 document=other.document,
-                reason="Documento de outra conta.",
+                reason_code="document_typo",
             )
 
         self.profile.refresh_from_db()
@@ -852,7 +861,7 @@ class AdminCorrectionServiceTests(TestCase):
                 self.profile,
                 person_type="PF",
                 document="111.444.777-34",
-                reason="Documento inválido.",
+                reason_code="document_typo",
             )
 
         with self.assertRaises(ValidationError):
@@ -861,7 +870,7 @@ class AdminCorrectionServiceTests(TestCase):
                 self.profile,
                 person_type="PJ",
                 document="AA345678/000A-28",
-                reason="Documento inválido.",
+                reason_code="document_typo",
                 legal_name="Picanha Ltda",
                 responsible_name="Bruno",
             )
@@ -882,7 +891,7 @@ class AdminCorrectionServiceTests(TestCase):
                     self.profile,
                     person_type="PF",
                     document="111.444.777-35",
-                    reason="Teste de atomicidade.",
+                    reason_code="document_typo",
                 )
 
         self.profile.refresh_from_db()
@@ -900,7 +909,7 @@ class AdminCorrectionServiceTests(TestCase):
             self.profile,
             person_type="PF",
             document="12345678909",
-            reason="Correção isolada.",
+            reason_code="document_typo",
         )
 
         other.refresh_from_db()

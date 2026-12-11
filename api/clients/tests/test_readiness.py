@@ -31,9 +31,9 @@ def make_user(email, **extra):
     return User.objects.create_user(email, "password-123", **extra)
 
 
-def make_address(profile):
+def make_address(user):
     return create_address(
-        profile,
+        user,
         postal_code="01310-100",
         street="Avenida Paulista",
         number="1000",
@@ -77,7 +77,7 @@ class CheckoutReadinessTests(TestCase):
             full_name="Ana Silva",
             phone="",
         )
-        make_address(profile)
+        make_address(user)
 
         result = checkout_readiness(user)
 
@@ -96,7 +96,7 @@ class CheckoutReadinessTests(TestCase):
     def test_complete_pf_profile_is_ready(self):
         user = make_user("ready-pf@example.com")
         profile = confirm_client_profile(user, **PF)
-        make_address(profile)
+        make_address(user)
 
         result = checkout_readiness(user)
 
@@ -107,7 +107,7 @@ class CheckoutReadinessTests(TestCase):
     def test_complete_pj_profile_is_ready(self):
         user = make_user("ready-pj@example.com")
         profile = confirm_client_profile(user, **PJ)
-        make_address(profile)
+        make_address(user)
 
         result = checkout_readiness(user)
 
@@ -145,7 +145,7 @@ class CheckoutReadinessTests(TestCase):
     def test_readiness_does_not_write(self):
         user = make_user("readiness-readonly@example.com")
         profile = confirm_client_profile(user, **PF)
-        make_address(profile)
+        make_address(user)
         before = (
             ClientProfile.objects.count(),
             Address.objects.count(),
@@ -167,7 +167,7 @@ class CheckoutReadinessTests(TestCase):
     def test_readiness_has_no_pii_in_its_representation(self):
         user = make_user("readiness-private@example.com")
         profile = confirm_client_profile(user, **PF)
-        make_address(profile)
+        make_address(user)
 
         result = checkout_readiness(user)
         text = repr(result)

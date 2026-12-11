@@ -14,21 +14,64 @@ from .validators import (
 )
 
 
+IDENTITY_FIELDS = ("person_type", "document")
+
+
+class IdentityChangeNotAllowed(ValidationError):
+    """A confirmed commercial identity changed outside the correction service."""
+
+
 class PersonType(models.TextChoices):
     PF = PERSON_TYPE_PF, "Pessoa física"
     PJ = PERSON_TYPE_PJ, "Pessoa jurídica"
 
 
+class CorrectionReason(models.TextChoices):
+    DOCUMENT_TYPO = "document_typo", "Erro de digitação no documento"
+    PERSON_TYPE_CHANGE = (
+        "person_type_change",
+        "Mudança entre pessoa física e jurídica",
+    )
+    CUSTOMER_REQUEST = "customer_request", "Solicitação do cliente"
+    OTHER = "other", "Outra atualização cadastral"
+
+
+class ClientProfileQuerySet(models.QuerySet):
+    """Blocks ORM batch writes that could replace a confirmed identity."""
+
+    def update(self, **kwargs):
+        if set(IDENTITY_FIELDS) & kwargs.keys():
+            raise IdentityChangeNotAllowed(
+                "The confirmed commercial identity cannot be changed here."
+            )
+        return super().update(**kwargs)
+
+    def bulk_update(self, objs, fields, batch_size=None):
+        if set(IDENTITY_FIELDS) & set(fields):
+            raise IdentityChangeNotAllowed(
+                "The confirmed commercial identity cannot be changed here."
+            )
+        return super().bulk_update(objs, fields, batch_size)
+
+    def bulk_create(self, objs, *args, **kwargs):
+        if kwargs.get("update_conflicts") and set(IDENTITY_FIELDS) & set(
+            kwargs.get("update_fields") or ()
+        ):
+            raise IdentityChangeNotAllowed(
+                "The confirmed commercial identity cannot be changed here."
+            )
+        return super().bulk_create(objs, *args, **kwargs)
+
+
 class ClientProfile(models.Model):
     """The single commercial identity of an account.
 
-    Rows only come from the confirmation service. Direct ORM writes still
-    pass through model validation, and the database checks below reject
-    malformed rows written by bulk operations or raw SQL.
+    Rows only come from the confirmation service. After confirmation, model
+    saves and the project's ORM batch writes refuse to replace person_type or
+    document; only the audited administrative correction service may do it.
 
-    shortcut: check digits are model-level only; bulk_create/update/raw SQL
-    bypass them. Add a database function/trigger if untrusted writers can
-    reach PostgreSQL directly.
+    shortcut: raw SQL from a privileged database operator can still bypass
+    this application guard. A database trigger would be required to close it.
     """
 
     user = models.OneToOneField(
@@ -46,6 +89,8 @@ class ClientProfile(models.Model):
     phone = models.CharField(max_length=11, blank=True, default="")
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+
+    objects = ClientProfileQuerySet.as_manager()
 
     class Meta:
         constraints = [
@@ -150,7 +195,26 @@ class ClientProfile(models.Model):
 
     def save(self, *args, **kwargs):
         self.full_clean(validate_unique=False, validate_constraints=False)
-        super().save(*args, **kwargs)
+
+        update_fields = kwargs.get("update_fields")
+        if update_fields is not None and not (
+            set(update_fields) & set(IDENTITY_FIELDS)
+        ):
+            return super().save(*args, **kwargs)
+
+        if not self._state.adding:
+            stored = (
+                type(self)
+                .objects.filter(pk=self.pk)
+                .values_list(*IDENTITY_FIELDS)
+                .first()
+            )
+            if stored is None or stored != (self.person_type, self.document):
+                raise IdentityChangeNotAllowed(
+                    "The confirmed commercial identity cannot be changed here."
+                )
+
+        return super().save(*args, **kwargs)
 
 
 class Address(models.Model):
@@ -279,11 +343,32 @@ class ClientDocumentAudit(models.Model):
     new_person_type = models.CharField(max_length=2)
     previous_document_fingerprint = models.CharField(max_length=64)
     new_document_fingerprint = models.CharField(max_length=64)
-    reason = models.TextField()
+    reason_code = models.CharField(
+        max_length=32,
+        choices=CorrectionReason.choices,
+        blank=True,
+        default="",
+    )
+    # Legacy free-text reason. New rows keep it empty; existing rows are
+    # preserved until a separate inspection/remediation decision.
+    reason = models.TextField(blank=True, default="")
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
         ordering = ("-created_at", "-pk")
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    models.Q(reason_code="")
+                    | models.Q(reason_code__in=CorrectionReason.values)
+                ),
+                name="clients_audit_reason_code_valid",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(reason_code="") | models.Q(reason=""),
+                name="clients_audit_reason_shape",
+            ),
+        ]
 
     def __str__(self):
         return f"Document correction {self.pk} of profile {self.profile_id}"
