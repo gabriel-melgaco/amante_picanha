@@ -63,6 +63,8 @@ describe('AccountHome', () => {
     auth.status = 'anonymous'
     const anonymous = renderAccount()
     expect(screen.getByRole('link', { name: 'Entrar' })).toHaveAttribute('href', '/account/login')
+    expect(screen.queryByRole('link', { name: 'Dados para compra' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'Meus endereços' })).not.toBeInTheDocument()
     anonymous.unmount()
 
     auth.status = 'unavailable'
@@ -82,6 +84,12 @@ describe('AccountHome', () => {
     expect(
       screen.getByRole('link', { name: 'Painel administrativo' }),
     ).toHaveAttribute('href', '/management')
+    expect(
+      screen.getByRole('link', { name: 'Dados para compra' }),
+    ).toHaveAttribute('href', '/account/customer')
+    expect(
+      screen.getByRole('link', { name: 'Meus endereços' }),
+    ).toHaveAttribute('href', '/account/addresses')
     expect(document.querySelector('a[href^="/admin"]')).toBeNull()
     authorized.unmount()
 

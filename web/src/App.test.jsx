@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -93,6 +93,24 @@ describe('App routes', () => {
     renderApp('/management')
 
     expect(await screen.findByRole('heading', { name: 'Entrar' })).toBeInTheDocument()
+  })
+
+  it('renders the customer data route directly with a login offer when anonymous', async () => {
+    renderApp('/account/customer')
+
+    expect(await screen.findByRole('heading', { name: 'Dados para compra' })).toBeInTheDocument()
+    const main = screen.getByRole('main')
+    expect(await within(main).findByRole('link', { name: 'Entrar' }))
+      .toHaveAttribute('href', '/account/login')
+  })
+
+  it('renders the addresses route directly with a login offer when anonymous', async () => {
+    renderApp('/account/addresses')
+
+    expect(await screen.findByRole('heading', { name: 'Meus endereços' })).toBeInTheDocument()
+    const main = screen.getByRole('main')
+    expect(await within(main).findByRole('link', { name: 'Entrar' }))
+      .toHaveAttribute('href', '/account/login')
   })
 
   it('renders /management only after the access endpoint allows it', async () => {

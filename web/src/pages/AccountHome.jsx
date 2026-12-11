@@ -123,6 +123,10 @@ export default function AccountHome() {
           </p>
         )}
       </div>
+      <div className="account-links">
+        <Link className="account-link" to="/account/customer">Dados para compra</Link>
+        <Link className="account-link" to="/account/addresses">Meus endereços</Link>
+      </div>
       <GoogleLink />
       <div className="account-actions">
         <button className="account-submit" type="button" onClick={handleLogout} disabled={pending}>

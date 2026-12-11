@@ -15,6 +15,8 @@ import VerifyEmailKey from './pages/VerifyEmailKey.jsx'
 import PasswordReset from './pages/PasswordReset.jsx'
 import PasswordResetKey from './pages/PasswordResetKey.jsx'
 import AccountHome from './pages/AccountHome.jsx'
+import CustomerData from './pages/CustomerData.jsx'
+import Addresses from './pages/Addresses.jsx'
 import Management from './pages/Management.jsx'
 import GoogleReturn from './pages/GoogleReturn.jsx'
 
@@ -48,6 +50,8 @@ export default function App() {
           <Route path="/account/google/return/login" element={<GoogleReturn flow="login" />} />
           <Route path="/account/google/return/connect" element={<GoogleReturn flow="connect" />} />
           <Route path="/account" element={<AccountHome />} />
+          <Route path="/account/customer" element={<CustomerData />} />
+          <Route path="/account/addresses" element={<Addresses />} />
           <Route path="/management" element={<Management />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>

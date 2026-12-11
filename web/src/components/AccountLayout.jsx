@@ -1,7 +1,10 @@
-export default function AccountLayout({ title, intro, children, footer }) {
+export default function AccountLayout({ title, intro, children, footer, wide = false }) {
   return (
     <main className="account-page">
-      <section className="account-card" aria-labelledby="account-title">
+      <section
+        className={wide ? 'account-card account-card--wide' : 'account-card'}
+        aria-labelledby="account-title"
+      >
         <header className="account-header">
           <p className="eyebrow">Amante Picanha</p>
           <h1 id="account-title">{title}</h1>

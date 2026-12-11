@@ -10,4 +10,17 @@ if (!globalThis.IntersectionObserver) {
   }
 }
 
+if (
+  globalThis.HTMLDialogElement
+  && typeof globalThis.HTMLDialogElement.prototype.showModal !== 'function'
+) {
+  globalThis.HTMLDialogElement.prototype.showModal = function showModal() {
+    this.open = true
+  }
+  globalThis.HTMLDialogElement.prototype.close = function close() {
+    this.open = false
+    this.dispatchEvent(new Event('close'))
+  }
+}
+
 afterEach(() => cleanup())
