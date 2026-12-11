@@ -285,6 +285,21 @@ def update_client_profile(user, /, **changes):
     return profile
 
 
+def _lock_accounts(*user_ids):
+    """Lock account rows in ascending id order, deduplicating equal ids.
+
+    Every write path locks the account before the profile. Administrative
+    corrections involve two accounts (actor and target), so they need one
+    deterministic order across both to avoid reciprocal deadlocks.
+    """
+    user_model = get_user_model()
+    ordered_ids = sorted(
+        {user_id for user_id in user_ids if user_id is not None}
+    )
+    for user_id in ordered_ids:
+        user_model.objects.select_for_update().get(pk=user_id)
+
+
 def _document_fingerprint(document):
     return salted_hmac(
         "clients.document-audit.v1",
@@ -374,11 +389,11 @@ def correct_client_profile_document(
     new_document = validate_document(document, person_type)
 
     with transaction.atomic():
-        # Keep the account-then-profile lock order used by the client
-        # services. The audit insert also takes a key-share lock on the actor;
-        # when the admin corrects their own profile this prevents a lock-order
-        # inversion with a concurrent client write.
-        get_user_model().objects.select_for_update().get(pk=profile.user_id)
+        # The audit insert takes a key-share lock on the actor, so both the
+        # actor and target account rows must be acquired before the profile.
+        # A single global order (ascending user id) makes reciprocal
+        # corrections serialize instead of deadlocking; equal ids dedupe.
+        _lock_accounts(actor.pk, profile.user_id)
         locked = ClientProfile.objects.select_for_update().get(pk=profile.pk)
         previous_document = locked.document
         previous_person_type = locked.person_type

@@ -335,7 +335,8 @@ class ProfilePatchTests(ClientsAPITestCase):
 
         self.assertEqual(response.status_code, 400)
         self.assertEqual(response.json()["code"], "validation_error")
-        self.assertIn("confirmed", response.json()["fields"])
+        self.assertIn("non_field_errors", response.json()["fields"])
+        self.assertNotIn("confirmed", response.content.decode())
         profile.refresh_from_db()
         self.assertEqual(profile.phone, "11912345678")
 

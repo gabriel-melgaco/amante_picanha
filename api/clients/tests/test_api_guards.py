@@ -2,9 +2,11 @@ import json
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
+from django.core.exceptions import ValidationError
 from django.db import IntegrityError
-from django.test import Client, TestCase, override_settings
+from django.test import Client, SimpleTestCase, TestCase, override_settings
 
+from clients.http import field_error_response, validation_fields
 from clients.models import Address, ClientDocumentAudit, ClientProfile
 from clients.services import create_address
 
@@ -368,7 +370,7 @@ class ClientsPayloadTests(ClientsAPITestCase):
 
     def test_unknown_fields_and_wrong_types_are_400(self):
         cases = (
-            (dict(PF, unknown="value"), "unknown"),
+            (dict(PF, unknown="value"), "non_field_errors"),
             (dict(PF, person_type=1), "person_type"),
             (dict(PF, person_type="XX"), "person_type"),
             (dict(PF, document=["52998224725"]), "document"),
@@ -453,6 +455,141 @@ class ClientsPayloadTests(ClientsAPITestCase):
             self.assertNotIn(value, body)
             self.assertNotIn(value, headers)
         self.assert_private(response)
+
+
+class ClientsUnknownFieldPrivacyTests(ClientsAPITestCase):
+    def setUp(self):
+        super().setUp()
+        self.markers = (
+            PF["document"],
+            "pessoa@example.com",
+            "texto-arbitrario",
+        )
+        self.secret_values = (
+            "valor-secreto-1",
+            "valor-secreto-2",
+            "valor-secreto-3",
+        )
+
+    def unknown_payload(self, base):
+        payload = dict(base)
+        for marker, value in zip(self.markers, self.secret_values):
+            payload[marker] = value
+        return payload
+
+    def assert_no_markers(self, response):
+        body = response.content.decode()
+        for marker in self.markers:
+            self.assertNotIn(marker, body)
+        for value in self.secret_values:
+            self.assertNotIn(value, body)
+        self.assert_private(response)
+
+    def test_confirm_unknown_fields_do_not_echo_keys_or_values(self):
+        user = self.create_user(
+            "unknown-confirm@example.com", verified=True
+        )
+        self.client.force_login(user)
+
+        response = self.post_json(
+            self.confirm_url, self.unknown_payload(PF)
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()["code"], "validation_error")
+        self.assertIn("non_field_errors", response.json()["fields"])
+        self.assert_no_markers(response)
+        self.assertFalse(ClientProfile.objects.filter(user=user).exists())
+        self.assertEqual(ClientDocumentAudit.objects.count(), 0)
+
+    def test_patch_profile_unknown_fields_do_not_echo_keys_or_values(self):
+        user = self.create_user("unknown-patch@example.com", verified=True)
+        profile = self.create_profile(user)
+        self.client.force_login(user)
+
+        response = self.patch_json(
+            self.me_url,
+            self.unknown_payload({"phone": "(11) 3234-5678"}),
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()["code"], "validation_error")
+        self.assertIn("non_field_errors", response.json()["fields"])
+        self.assert_no_markers(response)
+        profile.refresh_from_db()
+        self.assertEqual(profile.phone, "11912345678")
+
+    def test_create_address_unknown_fields_do_not_echo_keys_or_values(self):
+        user = self.create_user(
+            "unknown-address-create@example.com", verified=True
+        )
+        self.create_profile(user)
+        self.client.force_login(user)
+        before = Address.objects.count()
+
+        response = self.post_json(
+            self.addresses_url, self.unknown_payload(address_payload())
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()["code"], "validation_error")
+        self.assertIn("non_field_errors", response.json()["fields"])
+        self.assert_no_markers(response)
+        self.assertEqual(Address.objects.count(), before)
+
+    def test_patch_address_unknown_fields_do_not_echo_keys_or_values(self):
+        user = self.create_user(
+            "unknown-address-patch@example.com", verified=True
+        )
+        self.create_profile(user)
+        address = create_address(user, **address_payload())
+        self.client.force_login(user)
+
+        response = self.patch_json(
+            self.address_url(address.pk),
+            self.unknown_payload({"city": "Rio de Janeiro"}),
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()["code"], "validation_error")
+        self.assertIn("non_field_errors", response.json()["fields"])
+        self.assert_no_markers(response)
+        address.refresh_from_db()
+        self.assertEqual(address.city, "São Paulo")
+
+    def test_known_field_error_stays_useful_without_echoing_the_value(self):
+        user = self.create_user("known-field@example.com", verified=True)
+        self.create_profile(user)
+        self.client.force_login(user)
+
+        response = self.patch_json(self.me_url, {"phone": "telefone-invalido"})
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("phone", response.json()["fields"])
+        self.assertNotIn("telefone-invalido", response.content.decode())
+
+
+class ErrorSerializationTests(SimpleTestCase):
+    def test_validation_fields_maps_arbitrary_keys_to_non_field_errors(self):
+        marker = PF["document"]
+
+        fields = validation_fields(
+            ValidationError({marker: ["mensagem controlada"]})
+        )
+
+        self.assertNotIn(marker, fields)
+        self.assertIn("non_field_errors", fields)
+
+    def test_field_error_response_maps_arbitrary_keys_to_non_field_errors(self):
+        marker = "pessoa@example.com"
+
+        response = field_error_response({marker: ["mensagem controlada"]})
+
+        self.assertEqual(response.status_code, 400)
+        self.assertNotIn(marker, response.content.decode())
+        self.assertIn(
+            "non_field_errors", json.loads(response.content)["fields"]
+        )
 
 
 class ClientsReadinessTests(ClientsAPITestCase):

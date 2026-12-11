@@ -172,7 +172,9 @@ contém documento, telefone, endereço nem efeitos colaterais.
 | 503 | `authentication_api_disabled` | flag `ACCOUNTS_API_ENABLED` desligada |
 
 Erros usam `{code, detail, fields?}`; `fields` mapeia campo para lista de
-mensagens em português, sem repetir valores sensíveis.
+mensagens em português, sem repetir valores sensíveis. Somente campos de uma
+whitelist do servidor aparecem individualmente; chaves desconhecidas são
+agrupadas em `non_field_errors` com mensagem genérica e nunca são ecoadas.
 
 ## Fora de escopo
 

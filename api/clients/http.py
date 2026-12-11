@@ -38,6 +38,20 @@ ADDRESS_FORBIDDEN_FIELDS = frozenset(
     }
 )
 ADDRESS_TEXT_FIELDS = frozenset(ADDRESS_FIELDS) - {"no_number"}
+KNOWN_ERROR_FIELDS = frozenset(
+    set(PROFILE_FIELDS)
+    | set(ADDRESS_FIELDS)
+    | set(PROFILE_FORBIDDEN_FIELDS)
+    | set(ADDRESS_FORBIDDEN_FIELDS)
+    | {
+        "page",
+        "page_size",
+        "id",
+        "created_at",
+        "updated_at",
+        "non_field_errors",
+    }
+)
 
 FIELD_MESSAGES = {
     "person_type": "Tipo de pessoa inválido.",
@@ -65,10 +79,31 @@ TEXT_MESSAGE = "Texto inválido."
 BOOL_MESSAGE = "Deve ser verdadeiro ou falso."
 
 
+def _safe_error_fields(fields):
+    """Keep only server-known field names; never echo arbitrary JSON keys."""
+    safe = {}
+    for field, messages in fields.items():
+        if field == "__all__":
+            key = "non_field_errors"
+            safe_messages = list(messages)
+        elif field in KNOWN_ERROR_FIELDS:
+            key = field
+            safe_messages = list(messages)
+        else:
+            key = "non_field_errors"
+            safe_messages = [UNKNOWN_MESSAGE]
+
+        bucket = safe.setdefault(key, [])
+        for message in safe_messages:
+            if message not in bucket:
+                bucket.append(message)
+    return safe
+
+
 def error_response(status, code, detail, fields=None):
     data = {"code": code, "detail": detail}
     if fields is not None:
-        data["fields"] = fields
+        data["fields"] = _safe_error_fields(fields)
     return private_json(data, status=status)
 
 
@@ -79,12 +114,15 @@ def _field_message(field):
 def validation_fields(exc):
     if not hasattr(exc, "message_dict"):
         return {"non_field_errors": ["Dados inválidos."]}
-    return {
-        "non_field_errors" if field == "__all__" else field: [
-            _field_message(field)
-        ]
-        for field in exc.message_dict
-    }
+
+    fields = {}
+    for field in exc.message_dict:
+        key = "non_field_errors" if field == "__all__" else field
+        if key in KNOWN_ERROR_FIELDS:
+            fields[key] = [_field_message(key)]
+        else:
+            fields["non_field_errors"] = [UNKNOWN_MESSAGE]
+    return _safe_error_fields(fields)
 
 
 def validation_error_response(exc):
@@ -103,9 +141,9 @@ def field_error_response(fields):
 
 
 def unknown_fields_errors(data, allowed):
-    return {
-        field: [UNKNOWN_MESSAGE] for field in data if field not in allowed
-    }
+    if any(field not in allowed for field in data):
+        return {"non_field_errors": [UNKNOWN_MESSAGE]}
+    return {}
 
 
 def forbidden_fields_errors(data, forbidden):
