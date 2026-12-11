@@ -91,5 +91,5 @@ await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-m
 await evaluate(`window.scrollTo(0, document.querySelector('#story').offsetHeight - innerHeight / 2)`)
 await until(`!window.pilotCup.visible`)
 assert.deepEqual(errors, [])
-console.log('Passed: reference engraving, Cruzeiro-only cup, scrolling, mobile layouts, catalog transition, reduced motion, no runtime exceptions.')
+console.log('Passed: Cruzeiro 360-degree wrap, scrolling, mobile layouts, catalog transition, reduced motion, no runtime exceptions.')
 ws.close()
