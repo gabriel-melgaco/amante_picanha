@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -694,5 +694,161 @@ describe('Addresses failures and session safety', () => {
     await waitFor(() => {
       expect(screen.queryByText(/Rua da Conta Anterior/)).not.toBeInTheDocument()
     })
+  })
+
+  it('keeps an uncertain create when the recovery read is temporarily disabled', async () => {
+    const user = userEvent.setup()
+    let resolveProfile
+    createAddress.mockResolvedValue({ kind: 'timeout', status: 0 })
+    fetchAddresses
+      .mockResolvedValueOnce(listResponse([]))
+      .mockResolvedValueOnce({ kind: 'disabled', status: 503 })
+      .mockResolvedValueOnce(listResponse([]))
+    fetchClientProfile
+      .mockResolvedValueOnce({ kind: 'ok', status: 200, profile: PROFILE })
+      .mockReturnValueOnce(new Promise(done => { resolveProfile = done }))
+    renderAddresses()
+    await screen.findByText('Você ainda não tem endereços.')
+    await openCreate(user)
+    await fillAddress(user)
+    await user.click(screen.getByRole('button', { name: 'Salvar endereço' }))
+
+    expect(await screen.findByText(/Não foi possível concluir a consulta/i)).toBeInTheDocument()
+    expect(fetchClientProfile).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('button', { name: 'Adicionar endereço' })).not.toBeInTheDocument()
+    expect(createAddress).toHaveBeenCalledTimes(1)
+
+    await user.click(screen.getByRole('button', { name: 'Tentar consulta novamente' }))
+
+    expect(await screen.findByText(/A ausência não prova que o envio pendente não será gravado/i))
+      .toBeInTheDocument()
+    expect(fetchClientProfile).toHaveBeenCalledTimes(1)
+    expect(createAddress).toHaveBeenCalledTimes(1)
+    resolveProfile?.({ kind: 'ok', status: 200, profile: PROFILE })
+  })
+
+  it('keeps an uncertain edit and retries the same resource when the recovery read is disabled', async () => {
+    const user = userEvent.setup()
+    let resolveProfile
+    const recovered = { ...WORK, city: 'Santos' }
+    fetchAddresses
+      .mockResolvedValueOnce(listResponse([HOME], 1, true))
+      .mockResolvedValueOnce(listResponse([WORK], 2, false))
+    updateAddress.mockResolvedValue({ kind: 'timeout', status: 0 })
+    fetchAddress
+      .mockResolvedValueOnce({ kind: 'disabled', status: 503 })
+      .mockResolvedValueOnce({ kind: 'ok', status: 200, address: recovered })
+    fetchClientProfile
+      .mockResolvedValueOnce({ kind: 'ok', status: 200, profile: PROFILE })
+      .mockReturnValueOnce(new Promise(done => { resolveProfile = done }))
+    renderAddresses()
+    await screen.findByText(/Avenida Exemplo/)
+    await user.click(screen.getByRole('button', { name: 'Próxima' }))
+    await screen.findByText(/Rua Dois/)
+    await user.click(screen.getByRole('button', { name: 'Editar endereço Trabalho' }))
+    const city = screen.getByLabelText('Cidade')
+    await user.clear(city)
+    await user.type(city, 'Santos')
+    await user.click(screen.getByRole('button', { name: 'Salvar endereço' }))
+
+    expect(await screen.findByText(/Não foi possível concluir a consulta/i)).toBeInTheDocument()
+    expect(fetchClientProfile).toHaveBeenCalledTimes(1)
+    expect(fetchAddress).toHaveBeenCalledTimes(1)
+    expect(fetchAddress).toHaveBeenLastCalledWith(4, expect.any(Object))
+    expect(updateAddress).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('button', { name: 'Adicionar endereço' })).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Tentar consulta novamente' }))
+
+    expect(await screen.findByText(/A consulta mostra o estado persistido do endereço/i))
+      .toBeInTheDocument()
+    expect(screen.getByText('Bela Vista · Santos - SP')).toBeInTheDocument()
+    expect(fetchAddress).toHaveBeenCalledTimes(2)
+    expect(fetchAddress).toHaveBeenLastCalledWith(4, expect.any(Object))
+    expect(fetchClientProfile).toHaveBeenCalledTimes(1)
+    expect(updateAddress).toHaveBeenCalledTimes(1)
+    resolveProfile?.({ kind: 'ok', status: 200, profile: PROFILE })
+  })
+
+  it('continues past a candidate, retains it on a page error, and shows both by id', async () => {
+    const user = userEvent.setup()
+    const oldCandidate = { ...HOME, id: 22, label: '' }
+    const newCandidate = { ...HOME, id: 23, label: '' }
+    createAddress.mockResolvedValue({ kind: 'timeout', status: 0 })
+    fetchAddresses
+      .mockResolvedValueOnce(listResponse([]))
+      .mockResolvedValueOnce(listResponse([oldCandidate], 1, true))
+      .mockResolvedValueOnce({ kind: 'network', status: 0 })
+      .mockResolvedValueOnce(listResponse([newCandidate], 2, false))
+    renderAddresses()
+    await screen.findByText('Você ainda não tem endereços.')
+    await openCreate(user)
+    await fillAddress(user)
+    await user.click(screen.getByRole('button', { name: 'Salvar endereço' }))
+
+    const recovery = document.getElementById('address-recovery-title').closest('section')
+    expect(await within(recovery).findByText('Avenida Exemplo, 1000')).toBeInTheDocument()
+    expect(within(recovery).getByRole('button', { name: 'Verificar próxima página' })).toBeInTheDocument()
+    expect(createAddress).toHaveBeenCalledTimes(1)
+
+    await user.click(within(recovery).getByRole('button', { name: 'Verificar próxima página' }))
+
+    expect(await screen.findByText(/Não foi possível concluir a consulta/i)).toBeInTheDocument()
+    expect(within(recovery).getByText('Avenida Exemplo, 1000')).toBeInTheDocument()
+    expect(within(recovery).queryByRole('button', { name: 'Verificar próxima página' }))
+      .not.toBeInTheDocument()
+    expect(fetchAddresses).toHaveBeenNthCalledWith(3, expect.objectContaining({ page: 2 }))
+
+    await user.click(within(recovery).getByRole('button', { name: 'Tentar consulta novamente' }))
+
+    await waitFor(() => {
+      expect(within(recovery).getAllByText('Avenida Exemplo, 1000')).toHaveLength(2)
+    })
+    const ids = [...recovery.querySelectorAll('li[data-address-id]')]
+      .map(item => item.getAttribute('data-address-id'))
+    expect(ids).toEqual(['22', '23'])
+    expect(fetchAddresses).toHaveBeenNthCalledWith(4, expect.objectContaining({ page: 2 }))
+    expect(createAddress).toHaveBeenCalledTimes(1)
+  })
+
+  it('restarts a candidate verification explicitly and replaces old results', async () => {
+    const user = userEvent.setup()
+    const oldCandidate = { ...HOME, id: 22, label: '' }
+    const newCandidate = { ...HOME, id: 23, label: '' }
+    const refreshedCandidate = { ...HOME, id: 24, label: '' }
+    let resolveRestart
+    createAddress.mockResolvedValue({ kind: 'timeout', status: 0 })
+    fetchAddresses
+      .mockResolvedValueOnce(listResponse([]))
+      .mockResolvedValueOnce(listResponse([oldCandidate], 1, true))
+      .mockResolvedValueOnce(listResponse([newCandidate], 2, false))
+      .mockReturnValueOnce(new Promise(done => { resolveRestart = done }))
+    renderAddresses()
+    await screen.findByText('Você ainda não tem endereços.')
+    await openCreate(user)
+    await fillAddress(user)
+    await user.click(screen.getByRole('button', { name: 'Salvar endereço' }))
+
+    const recovery = document.getElementById('address-recovery-title').closest('section')
+    expect(await within(recovery).findByText('Avenida Exemplo, 1000')).toBeInTheDocument()
+    await user.click(within(recovery).getByRole('button', { name: 'Verificar próxima página' }))
+    await waitFor(() => {
+      expect(within(recovery).getAllByText('Avenida Exemplo, 1000')).toHaveLength(2)
+    })
+
+    await user.click(within(recovery).getByRole('button', { name: 'Verificar novamente' }))
+
+    expect(await within(recovery).findByText('Consultando os endereços…')).toBeInTheDocument()
+    expect(within(recovery).queryByText('Avenida Exemplo, 1000')).not.toBeInTheDocument()
+    expect(fetchAddresses).toHaveBeenCalledTimes(4)
+
+    resolveRestart(listResponse([refreshedCandidate], 1, false))
+
+    await waitFor(() => {
+      expect(within(recovery).getAllByText('Avenida Exemplo, 1000')).toHaveLength(1)
+    })
+    expect(recovery.querySelectorAll('li[data-address-id]')).toHaveLength(1)
+    expect(recovery.querySelector('li[data-address-id]').getAttribute('data-address-id')).toBe('24')
+    expect(createAddress).toHaveBeenCalledTimes(1)
   })
 })

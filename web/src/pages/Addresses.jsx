@@ -536,24 +536,26 @@ function AddressBook({ profile, onNotice, onReload }) {
       const matches = result.results.filter(address => matchesSnapshot(address, operation.snapshot))
       setRecovery(current => {
         if (!current || current.token !== token) return current
+        const candidates = matches.length > 0
+          ? [
+              ...current.candidates,
+              ...matches.filter(
+                candidate => !current.candidates.some(existing => existing.id === candidate.id),
+              ),
+            ]
+          : current.candidates
         return {
           ...current,
-          phase: matches.length > 0 ? 'found' : result.hasMore ? 'idle' : 'exhausted',
+          phase: candidates.length > 0 ? 'found' : result.hasMore ? 'idle' : 'exhausted',
           nextPage: pageToCheck + 1,
-          candidates: matches.length > 0
-            ? [
-                ...current.candidates,
-                ...matches.filter(
-                  candidate => !current.candidates.some(existing => existing.id === candidate.id),
-                ),
-              ]
-            : current.candidates,
+          hasMore: result.hasMore,
+          candidates,
           error: null,
         }
       })
       return
     }
-    if (['anonymous', 'verification_required', 'inactive', 'disabled'].includes(result.kind)) {
+    if (['anonymous', 'verification_required', 'inactive'].includes(result.kind)) {
       setRecovery(current => current?.token === token
         ? { ...current, phase: 'error', error: result, nextPage: pageToCheck }
         : current)
@@ -592,7 +594,7 @@ function AddressBook({ profile, onNotice, onReload }) {
         : current)
       return
     }
-    if (['anonymous', 'verification_required', 'inactive', 'disabled'].includes(result.kind)) {
+    if (['anonymous', 'verification_required', 'inactive'].includes(result.kind)) {
       setRecovery(current => current?.token === token
         ? { ...current, phase: 'error', error: result }
         : current)
@@ -615,6 +617,7 @@ function AddressBook({ profile, onNotice, onReload }) {
       snapshot: operation.snapshot,
       phase: 'checking',
       nextPage: 1,
+      hasMore: false,
       candidates: [],
       recovered: null,
       error: null,
@@ -628,6 +631,21 @@ function AddressBook({ profile, onNotice, onReload }) {
     else checkCreatePage(next, 1)
   }
 
+  function restartCreateRecovery() {
+    if (!recovery || recovery.kind !== 'create') return
+    const restarted = {
+      ...recovery,
+      candidates: [],
+      hasMore: false,
+      nextPage: 1,
+      recovered: null,
+      phase: 'checking',
+      error: null,
+    }
+    setRecovery(restarted)
+    checkCreatePage(restarted, 1)
+  }
+
   function retryRecovery() {
     if (!recovery) return
     if (recovery.kind === 'edit') {
@@ -635,9 +653,7 @@ function AddressBook({ profile, onNotice, onReload }) {
       return
     }
     if (recovery.phase === 'exhausted') {
-      const restarted = { ...recovery, candidates: [], nextPage: 1 }
-      setRecovery(restarted)
-      checkCreatePage(restarted, 1)
+      restartCreateRecovery()
       return
     }
     checkCreatePage(recovery, recovery.nextPage)
@@ -707,14 +723,19 @@ function AddressBook({ profile, onNotice, onReload }) {
               O endereço não foi encontrado na consulta. O envio anterior não teve resposta conclusiva; revise a lista.
             </AuthAlert>
           )}
-          {recovery.phase === 'found' && recovery.kind === 'create' && (
+          {recovery.kind === 'create' && recovery.candidates.length > 0 && (
             <>
               <AuthAlert tone="error" autoFocus>
                 Encontramos um endereço com os mesmos dados enviados. Isso não comprova que este envio criou o registro; pode ser um endereço que já existia. Revise abaixo antes de cadastrar novamente.
               </AuthAlert>
+              {recovery.hasMore && (
+                <p className="account-pending">
+                  Ainda há mais páginas; a consulta não terminou.
+                </p>
+              )}
               <ul className="address-list">
                 {recovery.candidates.map(address => (
-                  <li className="address-card" key={address.id}>
+                  <li className="address-card" key={address.id} data-address-id={address.id}>
                     <div className="address-card-header">
                       <h3>{address.label || 'Endereço'}</h3>
                     </div>
@@ -740,7 +761,8 @@ function AddressBook({ profile, onNotice, onReload }) {
             </>
           )}
           <div className="account-actions">
-            {recovery.phase === 'idle' && (
+            {(recovery.phase === 'idle'
+              || (recovery.phase === 'found' && recovery.hasMore)) && (
               <button
                 className="account-secondary"
                 type="button"
@@ -750,8 +772,18 @@ function AddressBook({ profile, onNotice, onReload }) {
               </button>
             )}
             {recovery.phase === 'found' && recovery.kind === 'edit' && (
-              <button className="account-secondary" type="button" onClick={editRecovered}>
-                Editar novamente
+              <>
+                <button className="account-secondary" type="button" onClick={editRecovered}>
+                  Editar novamente
+                </button>
+                <button className="account-secondary" type="button" onClick={retryRecovery}>
+                  Verificar novamente
+                </button>
+              </>
+            )}
+            {recovery.phase === 'found' && recovery.kind === 'create' && (
+              <button className="account-secondary" type="button" onClick={restartCreateRecovery}>
+                Verificar novamente
               </button>
             )}
             {['exhausted', 'missing', 'error'].includes(recovery.phase) && (
