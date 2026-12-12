@@ -203,14 +203,18 @@ export default function PreCheckout({ catalogStatus, onRetryCatalog }) {
   const [review, setReview] = useState({ phase: 'idle' })
   const [reviewMessage, setReviewMessage] = useState('')
   const [profileWriteUncertain, setProfileWriteUncertain] = useState(false)
+  const [profileSync, setProfileSync] = useState({ phase: 'idle' })
   const [editingAddress, setEditingAddress] = useState(false)
   const [addressRevision, setAddressRevision] = useState(0)
   const [editRequest, setEditRequest] = useState(null)
   const ownerId = client.user?.id ?? null
+  const ownerIdRef = useRef(ownerId)
   const previousOwner = useRef(ownerId)
+  const wasReady = useRef(false)
   const mounted = useRef(true)
   const reviewEpoch = useRef(0)
   const reviewController = useRef(null)
+  const profileSyncEpoch = useRef(0)
   const cartKey = Object.entries(cart.quantities ?? {})
     .filter(([slug]) => cart.productBySlug.has(slug))
     .map(([slug, count]) => `${slug}:${count}`)
@@ -228,6 +232,34 @@ export default function PreCheckout({ catalogStatus, onRetryCatalog }) {
     setReview({ phase: 'idle' })
     setReviewMessage(message)
   }, [])
+
+  const syncProfile = useCallback(async () => {
+    const version = ++profileSyncEpoch.current
+    const syncOwner = ownerIdRef.current
+    const syncProfileId = client.profile?.id ?? null
+    setProfileSync({ phase: 'checking' })
+    const result = await reloadClient({ quiet: true })
+    if (
+      !mounted.current
+      || version !== profileSyncEpoch.current
+      || ownerIdRef.current !== syncOwner
+    ) {
+      return
+    }
+    if (result.kind === 'ok') {
+      if (result.profile === null || result.profile.id !== syncProfileId) {
+        setEditingAddress(false)
+        setEditRequest(null)
+        setProfileWriteUncertain(false)
+      }
+      setProfileSync({ phase: 'idle' })
+      return
+    }
+    // A superseded read means another load now owns the profile state.
+    setProfileSync({
+      phase: result.kind === 'stale' || result.kind === 'aborted' ? 'idle' : 'error',
+    })
+  }, [reloadClient, client.profile?.id])
 
   useEffect(() => {
     mounted.current = true
@@ -250,8 +282,14 @@ export default function PreCheckout({ catalogStatus, onRetryCatalog }) {
   }, [client.view])
 
   useEffect(() => {
+    ownerIdRef.current = ownerId
+  }, [ownerId])
+
+  useEffect(() => {
     if (previousOwner.current === ownerId) return
     previousOwner.current = ownerId
+    profileSyncEpoch.current += 1
+    setProfileSync({ phase: 'idle' })
     setSelected(null)
     setRecentAddress(null)
     setEditingProfile(false)
@@ -261,6 +299,27 @@ export default function PreCheckout({ catalogStatus, onRetryCatalog }) {
     setEditRequest(null)
     invalidateReview('')
   }, [ownerId, invalidateReview])
+
+  useEffect(() => {
+    if (client.view === 'ready') {
+      wasReady.current = true
+      return
+    }
+    if (!wasReady.current) return
+    // The page left its confirmed state (logout, account change, revoked
+    // access or a failed reload): private state must not survive it.
+    wasReady.current = false
+    profileSyncEpoch.current += 1
+    setProfileSync({ phase: 'idle' })
+    setSelected(null)
+    setRecentAddress(null)
+    setEditingProfile(false)
+    setNotice(null)
+    setProfileWriteUncertain(false)
+    setEditingAddress(false)
+    setEditRequest(null)
+    invalidateReview('')
+  }, [client.view, invalidateReview])
 
   useEffect(() => {
     if (previousCartKey.current === cartKey) return
@@ -273,13 +332,13 @@ export default function PreCheckout({ catalogStatus, onRetryCatalog }) {
   useEffect(() => {
     function handleExternalChange(event) {
       const detail = event.detail ?? {}
-      if (detail.kind !== 'profile' && detail.kind !== 'address') return
       if (detail.kind === 'profile') {
         setProfileWriteUncertain(detail.uncertain === true)
         invalidateReview('Os dados do comprador mudaram. Revise os dados novamente.')
-        reloadClient()
+        syncProfile()
         return
       }
+      if (detail.kind !== 'address') return
 
       setAddressRevision(current => current + 1)
       invalidateReview('Os endereços da conta mudaram. Revise os dados novamente.')
@@ -289,12 +348,13 @@ export default function PreCheckout({ catalogStatus, onRetryCatalog }) {
         setEditRequest(null)
         return
       }
+      const fetchOwner = ownerId
       fetchAddress(detail.id).then(result => {
-        if (!mounted.current) return
+        if (!mounted.current || ownerIdRef.current !== fetchOwner) return
         if (result.kind === 'ok') {
           setSelected(current => (
             current?.address.id === detail.id
-              ? { ownerId, address: result.address }
+              ? { ownerId: fetchOwner, address: result.address }
               : current
           ))
         } else if (result.kind === 'not_found') {
@@ -307,7 +367,7 @@ export default function PreCheckout({ catalogStatus, onRetryCatalog }) {
 
     window.addEventListener(CLIENTS_CHANGED_EVENT, handleExternalChange)
     return () => window.removeEventListener(CLIENTS_CHANGED_EVENT, handleExternalChange)
-  }, [selected?.address.id, ownerId, reloadClient, invalidateReview])
+  }, [selected?.address.id, ownerId, syncProfile, invalidateReview])
 
   useEffect(() => {
     if (review.phase !== 'ready') return
@@ -316,6 +376,8 @@ export default function PreCheckout({ catalogStatus, onRetryCatalog }) {
 
   function handleProfileSaved(profile, message, tone = 'success') {
     const hadReview = review.phase === 'ready' || review.phase === 'loading'
+    profileSyncEpoch.current += 1
+    setProfileSync({ phase: 'idle' })
     client.setProfile(profile)
     setEditingProfile(false)
     setEditRequest(null)
@@ -353,6 +415,8 @@ export default function PreCheckout({ catalogStatus, onRetryCatalog }) {
     setEditingAddress(active)
     if (active) {
       invalidateReview('Conclua a edição do endereço antes de revisar os dados.')
+    } else {
+      setReviewMessage('')
     }
   }
 
@@ -383,6 +447,9 @@ export default function PreCheckout({ catalogStatus, onRetryCatalog }) {
       !selected
       || selected.ownerId !== ownerId
       || profileWriteUncertain
+      || profileSync.phase !== 'idle'
+      || editingProfile
+      || editingAddress
       || review.phase === 'loading'
     ) {
       return
@@ -543,6 +610,17 @@ export default function PreCheckout({ catalogStatus, onRetryCatalog }) {
           />
         ) : (
           <>
+            {profileSync.phase === 'checking' && (
+              <p className="account-pending" role="status">Atualizando os dados do comprador…</p>
+            )}
+            {profileSync.phase === 'error' && (
+              <AuthAlert tone="error">
+                Não foi possível atualizar os dados do comprador; a revisão está bloqueada até a leitura ser concluída. Os dados abaixo são da última leitura confirmada; o endereço em edição foi mantido.{' '}
+                <button className="account-inline" type="button" onClick={syncProfile}>
+                  Tentar atualizar novamente
+                </button>
+              </AuthAlert>
+            )}
             {profileWriteUncertain && (
               <AuthAlert tone="error" autoFocus>
                 A alteração do cadastro não foi confirmada e pode ainda ser aplicada.
@@ -625,6 +703,13 @@ export default function PreCheckout({ catalogStatus, onRetryCatalog }) {
               <p className="account-pending">
                 Confira os dados do comprador e o endereço escolhido antes de continuar.
               </p>
+              {profileSync.phase !== 'idle' && (
+                <p className="account-pending">
+                  {profileSync.phase === 'checking'
+                    ? 'Aguarde a atualização dos dados do comprador.'
+                    : 'Atualize os dados do comprador antes de revisar.'}
+                </p>
+              )}
               {review.phase === 'error' && reviewMessage && (
                 <AuthAlert tone="error" autoFocus>{reviewMessage}</AuthAlert>
               )}
@@ -643,6 +728,7 @@ export default function PreCheckout({ catalogStatus, onRetryCatalog }) {
                     !selected
                     || review.phase === 'loading'
                     || profileWriteUncertain
+                    || profileSync.phase !== 'idle'
                     || editingProfile
                     || editingAddress
                   }

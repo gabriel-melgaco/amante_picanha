@@ -12,6 +12,16 @@ const PASS_THROUGH = new Set([
   'csrf',
 ])
 
+const TRANSIENT = new Set([
+  'disabled',
+  'timeout',
+  'network',
+  'server',
+  'invalid_response',
+  'http',
+  'too_large',
+])
+
 export default function useClientPage() {
   const { status, user, verificationRequired, refresh } = useAuth()
   const [state, setState] = useState(EMPTY)
@@ -39,7 +49,7 @@ export default function useClientPage() {
         profile: result.profile,
         error: null,
       })
-    } else if (PASS_THROUGH.has(result.kind)) {
+    } else if (PASS_THROUGH.has(result.kind) && !(quiet && result.kind === 'disabled')) {
       setState({
         phase: result.kind,
         ownerId: userID,
@@ -49,6 +59,14 @@ export default function useClientPage() {
       if (result.kind === 'anonymous' || result.kind === 'verification_required') {
         refresh({ quiet: true })
       }
+    } else if (quiet && TRANSIENT.has(result.kind)) {
+      // A failed background read must not unmount an open form. Keep the last
+      // confirmed state; the caller reports the failure and blocks progress.
+      setState(current => (
+        current.ownerId === userID && current.phase === 'ready'
+          ? current
+          : { phase: 'error', ownerId: userID, profile: null, error: result }
+      ))
     } else {
       setState({
         phase: 'error',

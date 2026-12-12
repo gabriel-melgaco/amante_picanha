@@ -308,12 +308,20 @@ review = { phase: 'idle' | 'loading' | 'ready' | 'error', ... }
   endereço não invalida o endereço escolhido.
 - Alteração confirmada ou incerta feita pelo painel global: um evento
   interno `clients:changed` (tipo, ID e sinal `uncertain`, sem PII) faz a
-  página invalidar a revisão, recarregar perfil/lista e reler o endereço
-  escolhido por ID. Se ele não existir mais, a seleção é limpa. Se a
-  escrita incerta for do endereço escolhido, a seleção também é limpa; se
-  for do perfil, novo pedido de revisão fica bloqueado até a recuperação.
-  Os componentes usados dentro do próprio pré-checkout desligam essa
-  publicação e são tratados pelos callbacks diretos.
+  página invalidar a revisão imediatamente e reler o perfil em segundo
+  plano. A releitura da mesma conta é quieta: `AddressBook`, o formulário
+  aberto, o rascunho, os erros e a recuperação incerta permanecem
+  montados. Enquanto a releitura estiver pendente ou tiver falhado
+  (inclusive 503/timeout), “Revisar dados” fica bloqueado com erro seguro
+  e ação de repetir somente a leitura; os dados exibidos são identificados
+  como a última leitura confirmada. Respostas de conta/requisição anterior
+  são descartadas por epoch e checagem de conta. Logout, troca de conta,
+  conta inativa ou acesso revogado limpam o estado privado. Se o endereço
+  escolhido não existir mais, a seleção é limpa; se a escrita incerta for
+  do endereço escolhido, a seleção também é limpa; se for do perfil, novo
+  pedido de revisão fica bloqueado até a recuperação. Os componentes
+  usados dentro do próprio pré-checkout desligam essa publicação e são
+  tratados pelos callbacks diretos.
 - Itens ou quantidades mudam: limpa revisão via assinatura do carrinho.
 - Sessão/usuário mudam: limpa seleção, revisão e requisições.
 - Review 404: limpa seleção, recarrega a lista e mostra erro.
@@ -449,7 +457,8 @@ Cenários:
   isso faz a visita direta e o link pós-confirmação funcionarem sem URL
   arbitrária.
 - Alterações confirmadas no painel global publicam um evento interno sem
-  PII, e a página relê o perfil/endereço escolhido; a página não mantém
+  PII, e a página relê o perfil/endereço escolhido. A releitura do perfil
+  da mesma conta não desmonta o editor de endereço; a página não mantém
   uma revisão que o painel possa invalidar.
 - “Editar endereço” usa um pedido de edição controlado no `AddressBook`;
   “Voltar ao carrinho” abre o dialog existente, sem rota de checkout.

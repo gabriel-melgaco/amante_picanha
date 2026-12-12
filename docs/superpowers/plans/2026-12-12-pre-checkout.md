@@ -400,8 +400,12 @@ Add tests:
   with an explicit action to reopen the editor and save again.
 - `uncertain selected address edit invalidates and clears selection`.
 - `review does not replace an open editor and is disabled while one is open`.
-- `global clients:changed event reloads profile/list and invalidates review`;
+- `global clients:changed event reloads profile/list and invalidates review`,
+  with an open address editor/create/recovery and a controlled profile read:
+  the draft survives loading, success and 503, review stays blocked until the
+  editor closes, and the failed read can be retried without writes;
 - `global uncertain selected-address event clears selection`.
+- `logout/account switch during a profile re-read drops the old response`.
 - `delayed review response A cannot replace review B`.
 - `review 404 clears selection and reloads list`.
 - `review 409 profile/address incomplete shows safe guidance and no success`.
@@ -438,6 +442,17 @@ Invalidate review on:
 Pass `notifyChanges={false}` to the page's own `AddressBook` and `EditProfile`,
 so their writes are handled once by the direct callbacks; the global listener
 is for the account panel and other surfaces.
+
+**Correction: preserve the editor on a same-account profile refresh**
+
+A profile `clients:changed` event must not use the non-quiet `useClientPage`
+reload: that sets `view=loading` and clears the profile, unmounting
+`AddressBook` and losing the draft. Use a quiet read guarded by owner and
+epoch. `useClientPage` keeps the last ready state on transient failures
+(including 503), and the page tracks `checking | idle | error`, blocks review
+while not idle, and offers a retry that repeats only the read. Reset
+`editingAddress` when the page leaves ready, the account changes, or the
+profile is replaced; cancel/save already report the real editor lifecycle.
 
 On global address change, re-fetch the selected address by ID; if missing,
 clear selection. On 404, clear selection and bump `AddressBook` revision.
