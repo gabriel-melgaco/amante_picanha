@@ -226,6 +226,17 @@ export async function fetchAddresses({ page = 1, pageSize = 20, signal } = {}) {
   return failure(result)
 }
 
+export async function fetchAddress(id, { signal } = {}) {
+  const result = await requestJson(ENDPOINTS.address(id), { signal })
+  if (result.ok) {
+    if (validAddress(result.data?.address)) {
+      return { kind: 'ok', status: result.status, address: result.data.address }
+    }
+    return { kind: 'invalid_response', status: result.status }
+  }
+  return failure(result)
+}
+
 export async function createAddress(payload, { signal } = {}) {
   const result = await mutate(ENDPOINTS.addresses, 'POST', payload, { signal })
   if (result.ok) {

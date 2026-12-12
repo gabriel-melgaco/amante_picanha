@@ -46,6 +46,17 @@ function emptyValues() {
   }
 }
 
+function editableProfileValues(profile) {
+  const names = profile.person_type === 'PF'
+    ? { full_name: profile.full_name ?? '' }
+    : {
+        legal_name: profile.legal_name ?? '',
+        trade_name: profile.trade_name ?? '',
+        responsible_name: profile.responsible_name ?? '',
+      }
+  return { ...names, phone: profile.phone }
+}
+
 function pickFieldErrors(fields) {
   const picked = {}
   for (const name of PROFILE_ERROR_FIELDS) {
@@ -82,8 +93,8 @@ function visibleProfileErrors(personType, fields) {
   return { visible, hidden }
 }
 
-function AccountNotice({ notice }) {
-  return <AuthAlert tone="success" autoFocus>{notice}</AuthAlert>
+function AccountNotice({ notice, tone }) {
+  return <AuthAlert tone={tone} autoFocus>{notice}</AuthAlert>
 }
 
 function ConfirmProfile({ user, onConfirmed, onNotice, onReload }) {
@@ -498,21 +509,16 @@ function ConfirmProfile({ user, onConfirmed, onNotice, onReload }) {
 }
 
 function EditProfile({ profile, onSaved, onReload }) {
-  const names = profile.person_type === 'PF'
-    ? { full_name: profile.full_name ?? '' }
-    : {
-        legal_name: profile.legal_name ?? '',
-        trade_name: profile.trade_name ?? '',
-        responsible_name: profile.responsible_name ?? '',
-      }
-  const [values, setValues] = useState({ ...names, phone: profile.phone })
+  const [values, setValues] = useState(() => editableProfileValues(profile))
   const [fieldErrors, setFieldErrors] = useState({})
   const [alert, setAlert] = useState('')
   const [statusMessage, setStatusMessage] = useState('')
   const [pending, setPending] = useState(false)
-  const [uncertain, setUncertain] = useState(false)
+  const [uncertain, setUncertain] = useState(null)
+  const [checking, setChecking] = useState(false)
   const [focusRequest, setFocusRequest] = useState(null)
   const submitting = useRef(false)
+  const reading = useRef(false)
   const request = useRef(null)
   const mounted = useRef(true)
 
@@ -549,17 +555,40 @@ function EditProfile({ profile, onSaved, onReload }) {
     })
   }
 
-  async function readPersisted(message) {
+  async function readPersisted(snapshot) {
+    if (!snapshot || reading.current) return
+    reading.current = true
+    setChecking(true)
+    setAlert('O envio anterior não teve resposta conclusiva. Consultando o estado do cadastro…')
     const controller = new AbortController()
     request.current = controller
     const result = await fetchClientProfile({ signal: controller.signal })
     if (!mounted.current) return
+    reading.current = false
+    setChecking(false)
     if (result.kind === 'ok') {
       if (result.profile) {
-        onSaved(result.profile, message)
+        const persisted = Object.entries(snapshot).every(
+          ([field, value]) => (result.profile[field] ?? '') === value,
+        )
+        setValues(editableProfileValues(result.profile))
+        setFieldErrors({})
+        setUncertain(null)
+        setAlert('')
+        if (persisted) {
+          onSaved(
+            result.profile,
+            'Não foi possível confirmar a resposta, mas o cadastro foi consultado: a alteração está persistida. Os dados abaixo são os do servidor.',
+          )
+        } else {
+          onSaved(
+            result.profile,
+            'A consulta foi concluída, mas a alteração enviada não aparece no cadastro persistido. O envio anterior não teve resposta conclusiva; se ainda estiver em processamento, ele pode ser aplicado depois. Confira os dados e salve de novo se necessário.',
+            'error',
+          )
+        }
       } else {
-        setUncertain(true)
-        setAlert('Não foi possível verificar o estado do cadastro. Tente de novo antes de salvar.')
+        setAlert('O cadastro não foi encontrado na consulta. O envio anterior continua sem confirmação; consulte novamente antes de salvar.')
       }
       return
     }
@@ -568,8 +597,7 @@ function EditProfile({ profile, onSaved, onReload }) {
       await onReload()
       return
     }
-    setUncertain(true)
-    setAlert('Não foi possível verificar o estado do cadastro. Tente de novo antes de salvar.')
+    setAlert('Não foi possível verificar o estado do cadastro. O envio anterior continua sem confirmação; consulte novamente antes de salvar.')
   }
 
   async function save(event) {
@@ -655,10 +683,8 @@ function EditProfile({ profile, onSaved, onReload }) {
       return
     }
     if (['network', 'timeout', 'server', 'invalid_response'].includes(result.kind)) {
-      setUncertain(true)
-      await readPersisted(
-        'Não foi possível confirmar a resposta, mas o cadastro foi consultado. Os dados abaixo são os persistidos; se sua alteração não aparecer, edite novamente.',
-      )
+      setUncertain(payload)
+      await readPersisted(payload)
       return
     }
     setAlert('Não foi possível salvar os dados. Tente novamente.')
@@ -701,6 +727,7 @@ function EditProfile({ profile, onSaved, onReload }) {
                 onChange={event => update('phone', event.target.value)}
                 error={fieldErrors.phone}
                 hint="DDD e número, com 10 ou 11 dígitos."
+                disabled={pending || uncertain !== null}
               />
             )
           }
@@ -720,6 +747,7 @@ function EditProfile({ profile, onSaved, onReload }) {
               value={values[field]}
               onChange={event => update(field, event.target.value)}
               error={fieldErrors[field]}
+              disabled={pending || uncertain !== null}
             />
           )
         })}
@@ -727,7 +755,7 @@ function EditProfile({ profile, onSaved, onReload }) {
           <button
             className="account-submit"
             type="submit"
-            disabled={pending || uncertain}
+            disabled={pending || uncertain !== null}
           >
             {pending ? 'Salvando…' : 'Salvar alterações'}
           </button>
@@ -735,12 +763,10 @@ function EditProfile({ profile, onSaved, onReload }) {
             <button
               className="account-secondary"
               type="button"
-              onClick={() => readPersisted(
-                'Não foi possível confirmar a resposta, mas o cadastro foi consultado. Os dados abaixo são os persistidos; se sua alteração não aparecer, edite novamente.',
-              )}
-              disabled={pending}
+              onClick={() => readPersisted(uncertain)}
+              disabled={pending || checking}
             >
-              Verificar estado
+              {checking ? 'Consultando…' : 'Verificar estado'}
             </button>
           )}
         </div>
@@ -751,15 +777,19 @@ function EditProfile({ profile, onSaved, onReload }) {
 
 export default function CustomerData() {
   const client = useClientPage()
-  const [notice, setNotice] = useState('')
+  const [notice, setNotice] = useState(null)
 
   useEffect(() => {
-    setNotice('')
+    setNotice(null)
   }, [client.user?.id])
 
-  function handleSaved(profile, message) {
+  function handleSaved(profile, message, tone = 'success') {
     client.setProfile(profile)
-    setNotice(message)
+    setNotice(message ? { message, tone } : null)
+  }
+
+  function handleNotice(message) {
+    setNotice({ message, tone: 'success' })
   }
 
   return (
@@ -773,7 +803,7 @@ export default function CustomerData() {
       {client.profile && (
         <>
           <ReadinessNote revision={client.profile.updated_at} />
-          {notice && <AccountNotice notice={notice} />}
+          {notice && <AccountNotice notice={notice.message} tone={notice.tone} />}
           <EditProfile
             key={`${client.user?.id}-${client.profile.id}-${client.profile.updated_at}`}
             profile={client.profile}
@@ -788,10 +818,10 @@ export default function CustomerData() {
             key={client.user?.id}
             user={client.user}
             onConfirmed={handleSaved}
-            onNotice={setNotice}
+            onNotice={handleNotice}
             onReload={client.reload}
           />
-          {notice && <AccountNotice notice={notice} />}
+          {notice && <AccountNotice notice={notice.message} tone={notice.tone} />}
         </>
       )}
     </ClientPageLayout>

@@ -61,7 +61,7 @@ async function openReview(user) {
 }
 
 beforeEach(() => {
-  vi.clearAllMocks()
+  vi.resetAllMocks()
   auth = {
     status: 'authenticated',
     user: {
@@ -537,8 +537,75 @@ describe('CustomerData editing', () => {
 
     expect(await screen.findByText(/Não foi possível confirmar a resposta, mas o cadastro foi consultado/i))
       .toBeInTheDocument()
+    expect(screen.getByText(/alteração está persistida/i)).toHaveClass('auth-alert--success')
     expect(screen.getByLabelText('Telefone com DDD')).toHaveValue('1132345678')
+    expect(screen.getByRole('button', { name: 'Salvar alterações' })).toBeEnabled()
     expect(fetchClientProfile).toHaveBeenCalledTimes(2)
+    expect(updateClientProfile).toHaveBeenCalledTimes(1)
+  })
+
+  it('syncs an unchanged readback and unlocks a later explicit edit', async () => {
+    const user = userEvent.setup()
+    const persisted = { ...PROFILE, phone: '1132345678', updated_at: '2026-12-11T12:05:00+00:00' }
+    fetchClientProfile
+      .mockResolvedValueOnce({ kind: 'ok', status: 200, profile: PROFILE })
+      .mockResolvedValueOnce({ kind: 'ok', status: 200, profile: PROFILE })
+    updateClientProfile
+      .mockResolvedValueOnce({ kind: 'timeout', status: 0 })
+      .mockResolvedValueOnce({ kind: 'ok', status: 200, profile: persisted })
+    renderCustomer()
+    await screen.findByText('***.***.***-25')
+    const phone = screen.getByLabelText('Telefone com DDD')
+    await user.clear(phone)
+    await user.type(phone, '1132345678')
+    await user.click(screen.getByRole('button', { name: 'Salvar alterações' }))
+
+    expect(await screen.findByText(/A consulta foi concluída, mas a alteração enviada não aparece/i))
+      .toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveClass('auth-alert--error')
+    expect(screen.getByLabelText('Telefone com DDD')).toHaveValue('11912345678')
+    expect(screen.getByRole('button', { name: 'Salvar alterações' })).toBeEnabled()
+    expect(updateClientProfile).toHaveBeenCalledTimes(1)
+
+    await user.clear(screen.getByLabelText('Telefone com DDD'))
+    await user.type(screen.getByLabelText('Telefone com DDD'), '1132345678')
+    await user.click(screen.getByRole('button', { name: 'Salvar alterações' }))
+
+    await waitFor(() => expect(updateClientProfile).toHaveBeenCalledTimes(2))
+    expect(updateClientProfile).toHaveBeenLastCalledWith(
+      { phone: '1132345678' },
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    )
+  })
+
+  it('keeps verification pending when the recovery read fails, then unlocks after a later read', async () => {
+    const user = userEvent.setup()
+    fetchClientProfile
+      .mockResolvedValueOnce({ kind: 'ok', status: 200, profile: PROFILE })
+      .mockResolvedValueOnce({ kind: 'network', status: 0 })
+      .mockResolvedValueOnce({ kind: 'ok', status: 200, profile: PROFILE })
+    updateClientProfile.mockResolvedValue({ kind: 'timeout', status: 0 })
+    renderCustomer()
+    await screen.findByText('***.***.***-25')
+    const phone = screen.getByLabelText('Telefone com DDD')
+    await user.clear(phone)
+    await user.type(phone, '1132345678')
+    await user.click(screen.getByRole('button', { name: 'Salvar alterações' }))
+
+    expect(await screen.findByText(/Não foi possível verificar o estado do cadastro/i))
+      .toBeInTheDocument()
+    expect(screen.getByLabelText('Telefone com DDD')).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Salvar alterações' })).toBeDisabled()
+    expect(updateClientProfile).toHaveBeenCalledTimes(1)
+
+    await user.click(screen.getByRole('button', { name: 'Verificar estado' }))
+
+    expect(await screen.findByText(/A consulta foi concluída, mas a alteração enviada não aparece/i))
+      .toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveClass('auth-alert--error')
+    expect(screen.getByLabelText('Telefone com DDD')).toHaveValue('11912345678')
+    expect(screen.getByRole('button', { name: 'Salvar alterações' })).toBeEnabled()
+    expect(updateClientProfile).toHaveBeenCalledTimes(1)
   })
 })
 

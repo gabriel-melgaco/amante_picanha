@@ -3,6 +3,7 @@ import { resetAuthApiForTests } from './accounts.js'
 import {
   confirmClientProfile,
   createAddress,
+  fetchAddress,
   fetchAddresses,
   fetchClientProfile,
   fetchReadiness,
@@ -145,6 +146,26 @@ describe('clients API reads', () => {
       ready: false,
       missing: ['profile', 'address'],
     })
+  })
+
+  it('reads a single address by id without falling back to the list', async () => {
+    fetch.mockResolvedValueOnce(jsonResponse({ address: ADDRESS }))
+
+    expect(await fetchAddress(3)).toEqual({
+      kind: 'ok',
+      status: 200,
+      address: ADDRESS,
+    })
+    expect(fetch).toHaveBeenCalledWith(
+      '/api/clients/addresses/3/',
+      expect.objectContaining({ method: 'GET', credentials: 'same-origin' }),
+    )
+  })
+
+  it('maps a missing single address distinctly', async () => {
+    fetch.mockResolvedValueOnce(jsonResponse({ code: 'not_found' }, 404))
+
+    expect(await fetchAddress(3)).toMatchObject({ kind: 'not_found', status: 404 })
   })
 })
 

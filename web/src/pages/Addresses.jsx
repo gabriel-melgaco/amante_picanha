@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
   createAddress,
+  fetchAddress,
   fetchAddresses,
   updateAddress,
 } from '../api/clients.js'
@@ -84,7 +85,38 @@ function formatPostalCode(value) {
   return `${digits.slice(0, 5)}-${digits.slice(5)}`
 }
 
-function AddressForm({ address, onSaved, onRefresh, onCancel, onReload }) {
+const ADDRESS_SNAPSHOT_FIELDS = [
+  'label',
+  'postal_code',
+  'street',
+  'number',
+  'no_number',
+  'complement',
+  'district',
+  'city',
+  'state',
+]
+
+function matchesSnapshot(address, snapshot) {
+  return ADDRESS_SNAPSHOT_FIELDS.every(
+    field => (address[field] ?? '') === (snapshot[field] ?? ''),
+  )
+}
+
+function AddressLines({ address }) {
+  return (
+    <>
+      <p>
+        {address.street}, {address.no_number ? 's/n' : address.number}
+        {address.complement ? ` — ${address.complement}` : ''}
+      </p>
+      <p>{address.district} · {address.city} - {address.state}</p>
+      <p>CEP {formatPostalCode(address.postal_code)}</p>
+    </>
+  )
+}
+
+function AddressForm({ address, onSaved, onRefresh, onUncertain, onCancel, onReload }) {
   const isEdit = Boolean(address)
   const [values, setValues] = useState(() => addressValues(address))
   const [fieldErrors, setFieldErrors] = useState({})
@@ -218,9 +250,11 @@ function AddressForm({ address, onSaved, onRefresh, onCancel, onReload }) {
       return
     }
     if (['network', 'timeout', 'server', 'invalid_response'].includes(result.kind)) {
-      onRefresh(
-        'Não foi possível confirmar se o endereço foi salvo. A lista foi atualizada; confira antes de tentar novamente.',
-      )
+      onUncertain({
+        kind: isEdit ? 'edit' : 'create',
+        addressID: isEdit ? address.id : null,
+        snapshot: isEdit ? body : payload,
+      })
       return
     }
     if (result.kind === 'too_large') {
@@ -373,7 +407,12 @@ function AddressBook({ profile, onNotice, onReload }) {
   const [page, setPage] = useState(1)
   const [revision, setRevision] = useState(0)
   const [mode, setMode] = useState(null)
+  const [recovery, setRecovery] = useState(null)
+  const [endedWarning, setEndedWarning] = useState('')
   const returnFocus = useRef(false)
+  const recoveryToken = useRef(0)
+  const recoveryReading = useRef(false)
+  const recoveryRequest = useRef(null)
   const [list, setList] = useState({
     phase: 'loading',
     results: [],
@@ -430,6 +469,12 @@ function AddressBook({ profile, onNotice, onReload }) {
     }
   }, [mode])
 
+  useEffect(() => {
+    if (recovery?.phase === 'checking') {
+      document.getElementById('address-recovery-title')?.focus()
+    }
+  }, [recovery?.token, recovery?.phase])
+
   function closeForm() {
     returnFocus.current = true
     setMode(null)
@@ -439,11 +484,20 @@ function AddressBook({ profile, onNotice, onReload }) {
     setRevision(current => current + 1)
   }
 
+  useEffect(() => () => {
+    recoveryToken.current += 1
+    recoveryRequest.current?.abort()
+  }, [])
+
   function openCreate() {
+    onNotice('')
+    setEndedWarning('')
     setMode('create')
   }
 
   function openEdit(address) {
+    onNotice('')
+    setEndedWarning('')
     setMode({ edit: address })
   }
 
@@ -459,18 +513,260 @@ function AddressBook({ profile, onNotice, onReload }) {
     reloadList()
   }
 
+  async function checkCreatePage(operation, pageToCheck) {
+    if (recoveryReading.current) return
+    recoveryReading.current = true
+    const token = operation.token
+    recoveryRequest.current?.abort()
+    const controller = new AbortController()
+    recoveryRequest.current = controller
+    setRecovery(current => current?.token === token
+      ? { ...current, phase: 'checking', error: null }
+      : current)
+
+    const result = await fetchAddresses({
+      page: pageToCheck,
+      pageSize: 20,
+      signal: controller.signal,
+    })
+    if (token !== recoveryToken.current) return
+    recoveryReading.current = false
+    if (result.kind === 'aborted') return
+    if (result.kind === 'ok') {
+      const matches = result.results.filter(address => matchesSnapshot(address, operation.snapshot))
+      setRecovery(current => {
+        if (!current || current.token !== token) return current
+        return {
+          ...current,
+          phase: matches.length > 0 ? 'found' : result.hasMore ? 'idle' : 'exhausted',
+          nextPage: pageToCheck + 1,
+          candidates: matches.length > 0
+            ? [
+                ...current.candidates,
+                ...matches.filter(
+                  candidate => !current.candidates.some(existing => existing.id === candidate.id),
+                ),
+              ]
+            : current.candidates,
+          error: null,
+        }
+      })
+      return
+    }
+    if (['anonymous', 'verification_required', 'inactive', 'disabled'].includes(result.kind)) {
+      setRecovery(current => current?.token === token
+        ? { ...current, phase: 'error', error: result, nextPage: pageToCheck }
+        : current)
+      await onReload()
+      return
+    }
+    setRecovery(current => current?.token === token
+      ? { ...current, phase: 'error', error: result, nextPage: pageToCheck }
+      : current)
+  }
+
+  async function checkEdit(operation) {
+    if (recoveryReading.current) return
+    recoveryReading.current = true
+    const token = operation.token
+    recoveryRequest.current?.abort()
+    const controller = new AbortController()
+    recoveryRequest.current = controller
+    setRecovery(current => current?.token === token
+      ? { ...current, phase: 'checking', error: null }
+      : current)
+
+    const result = await fetchAddress(operation.addressID, { signal: controller.signal })
+    if (token !== recoveryToken.current) return
+    recoveryReading.current = false
+    if (result.kind === 'aborted') return
+    if (result.kind === 'ok') {
+      setRecovery(current => current?.token === token
+        ? { ...current, phase: 'found', recovered: result.address, error: null }
+        : current)
+      return
+    }
+    if (result.kind === 'not_found') {
+      setRecovery(current => current?.token === token
+        ? { ...current, phase: 'missing', error: result }
+        : current)
+      return
+    }
+    if (['anonymous', 'verification_required', 'inactive', 'disabled'].includes(result.kind)) {
+      setRecovery(current => current?.token === token
+        ? { ...current, phase: 'error', error: result }
+        : current)
+      await onReload()
+      return
+    }
+    setRecovery(current => current?.token === token
+      ? { ...current, phase: 'error', error: result }
+      : current)
+  }
+
+  function beginRecovery(operation) {
+    recoveryRequest.current?.abort()
+    recoveryReading.current = false
+    const token = ++recoveryToken.current
+    const next = {
+      token,
+      kind: operation.kind,
+      addressID: operation.addressID,
+      snapshot: operation.snapshot,
+      phase: 'checking',
+      nextPage: 1,
+      candidates: [],
+      recovered: null,
+      error: null,
+    }
+    setMode(null)
+    returnFocus.current = true
+    onNotice('')
+    setEndedWarning('')
+    setRecovery(next)
+    if (next.kind === 'edit') checkEdit(next)
+    else checkCreatePage(next, 1)
+  }
+
+  function retryRecovery() {
+    if (!recovery) return
+    if (recovery.kind === 'edit') {
+      checkEdit(recovery)
+      return
+    }
+    if (recovery.phase === 'exhausted') {
+      const restarted = { ...recovery, candidates: [], nextPage: 1 }
+      setRecovery(restarted)
+      checkCreatePage(restarted, 1)
+      return
+    }
+    checkCreatePage(recovery, recovery.nextPage)
+  }
+
+  function endRecovery() {
+    recoveryRequest.current?.abort()
+    recoveryToken.current += 1
+    recoveryReading.current = false
+    setRecovery(null)
+    setEndedWarning(
+      'Verificação encerrada sem confirmação. O envio anterior pode ter gravado ou alterado um endereço; revise a lista antes de editar ou cadastrar novamente.',
+    )
+    reloadList()
+  }
+
+  function editRecovered() {
+    if (!recovery?.recovered) return
+    recoveryToken.current += 1
+    recoveryRequest.current?.abort()
+    recoveryReading.current = false
+    setRecovery(null)
+    reloadList()
+    setMode({ edit: recovery.recovered })
+  }
+
   const editing = mode && mode.edit ? mode.edit : null
 
   return (
     <section className="account-section" aria-labelledby="address-list-title">
       <div className="account-toolbar">
         <h2 id="address-list-title" tabIndex={-1}>Seus endereços</h2>
-        {!mode && (
+        {!mode && !recovery && (
           <button className="account-submit" type="button" onClick={openCreate}>
             Adicionar endereço
           </button>
         )}
       </div>
+
+      {endedWarning && <AuthAlert tone="error" autoFocus>{endedWarning}</AuthAlert>}
+
+      {recovery && (
+        <section className="account-section" aria-labelledby="address-recovery-title">
+          <h2 id="address-recovery-title" tabIndex={-1}>Verificação pendente</h2>
+          {recovery.phase === 'checking' && (
+            <p className="account-pending" role="status">
+              {recovery.kind === 'edit' ? 'Consultando o endereço…' : 'Consultando os endereços…'}
+            </p>
+          )}
+          {recovery.phase === 'idle' && (
+            <p className="account-pending" role="status">
+              Ainda não encontramos um endereço com todos os dados enviados. A consulta não terminou: há mais endereços.
+            </p>
+          )}
+          {recovery.phase === 'exhausted' && (
+            <AuthAlert tone="error" autoFocus>
+              Não encontramos um endereço com todos os dados enviados. A ausência não prova que o envio pendente não será gravado; se a requisição ainda estiver em execução, ela pode concluir depois.
+            </AuthAlert>
+          )}
+          {recovery.phase === 'error' && (
+            <AuthAlert tone="error" autoFocus>
+              Não foi possível concluir a consulta. O envio anterior continua sem confirmação.
+            </AuthAlert>
+          )}
+          {recovery.phase === 'missing' && (
+            <AuthAlert tone="error" autoFocus>
+              O endereço não foi encontrado na consulta. O envio anterior não teve resposta conclusiva; revise a lista.
+            </AuthAlert>
+          )}
+          {recovery.phase === 'found' && recovery.kind === 'create' && (
+            <>
+              <AuthAlert tone="error" autoFocus>
+                Encontramos um endereço com os mesmos dados enviados. Isso não comprova que este envio criou o registro; pode ser um endereço que já existia. Revise abaixo antes de cadastrar novamente.
+              </AuthAlert>
+              <ul className="address-list">
+                {recovery.candidates.map(address => (
+                  <li className="address-card" key={address.id}>
+                    <div className="address-card-header">
+                      <h3>{address.label || 'Endereço'}</h3>
+                    </div>
+                    <AddressLines address={address} />
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+          {recovery.phase === 'found' && recovery.kind === 'edit' && (
+            <>
+              <AuthAlert tone="error" autoFocus>
+                A consulta mostra o estado persistido do endereço. O envio anterior não teve resposta conclusiva; se ainda estiver em processamento, ele pode alterar o endereço depois.
+              </AuthAlert>
+              <ul className="address-list">
+                <li className="address-card">
+                  <div className="address-card-header">
+                    <h3>{recovery.recovered.label || 'Endereço'}</h3>
+                  </div>
+                  <AddressLines address={recovery.recovered} />
+                </li>
+              </ul>
+            </>
+          )}
+          <div className="account-actions">
+            {recovery.phase === 'idle' && (
+              <button
+                className="account-secondary"
+                type="button"
+                onClick={() => checkCreatePage(recovery, recovery.nextPage)}
+              >
+                Verificar próxima página
+              </button>
+            )}
+            {recovery.phase === 'found' && recovery.kind === 'edit' && (
+              <button className="account-secondary" type="button" onClick={editRecovered}>
+                Editar novamente
+              </button>
+            )}
+            {['exhausted', 'missing', 'error'].includes(recovery.phase) && (
+              <button className="account-secondary" type="button" onClick={retryRecovery}>
+                {recovery.phase === 'error' ? 'Tentar consulta novamente' : 'Verificar novamente'}
+              </button>
+            )}
+            {recovery.phase !== 'checking' && (
+              <button className="account-secondary" type="button" onClick={endRecovery}>
+                Encerrar verificação
+              </button>
+            )}
+          </div>
+        </section>
+      )}
 
       {mode && (
         <AddressForm
@@ -478,6 +774,7 @@ function AddressBook({ profile, onNotice, onReload }) {
           address={editing}
           onSaved={handleSaved}
           onRefresh={handleRefresh}
+          onUncertain={beginRecovery}
           onCancel={closeForm}
           onReload={onReload}
         />
@@ -517,16 +814,12 @@ function AddressBook({ profile, onNotice, onReload }) {
                     type="button"
                     aria-label={`Editar endereço ${address.label || address.street}`}
                     onClick={() => openEdit(address)}
+                    disabled={Boolean(recovery)}
                   >
                     Editar
                   </button>
                 </div>
-                <p>
-                  {address.street}, {address.no_number ? 's/n' : address.number}
-                  {address.complement ? ` — ${address.complement}` : ''}
-                </p>
-                <p>{address.district} · {address.city} - {address.state}</p>
-                <p>CEP {formatPostalCode(address.postal_code)}</p>
+                <AddressLines address={address} />
               </li>
             ))}
           </ul>

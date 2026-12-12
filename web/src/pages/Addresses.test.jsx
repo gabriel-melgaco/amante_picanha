@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -12,6 +12,7 @@ vi.mock('../auth/useAuth.js', () => ({
 
 vi.mock('../api/clients.js', () => ({
   createAddress: vi.fn(),
+  fetchAddress: vi.fn(),
   fetchAddresses: vi.fn(),
   fetchClientProfile: vi.fn(),
   fetchReadiness: vi.fn(),
@@ -20,6 +21,7 @@ vi.mock('../api/clients.js', () => ({
 
 import {
   createAddress,
+  fetchAddress,
   fetchAddresses,
   fetchClientProfile,
   fetchReadiness,
@@ -112,7 +114,7 @@ async function fillAddress(user, overrides = {}) {
 }
 
 beforeEach(() => {
-  vi.clearAllMocks()
+  vi.resetAllMocks()
   auth = {
     status: 'authenticated',
     user: {
@@ -134,6 +136,7 @@ beforeEach(() => {
   })
   createAddress.mockResolvedValue({ kind: 'ok', status: 201, address: WORK })
   updateAddress.mockResolvedValue({ kind: 'ok', status: 200, address: HOME })
+  fetchAddress.mockResolvedValue({ kind: 'ok', status: 200, address: HOME })
 })
 
 describe('Addresses access and dependency', () => {
@@ -236,6 +239,24 @@ describe('Addresses creation and editing', () => {
     expect(await screen.findByText('Endereço adicionado.')).toBeInTheDocument()
     expect(await screen.findByText('Rua Dois, s/n — Sala 2')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /Excluir|Remover|Principal/i })).not.toBeInTheDocument()
+  })
+
+  it('does not send two POSTs on a repeated save click', async () => {
+    const user = userEvent.setup()
+    let resolveCreate
+    createAddress.mockReturnValue(new Promise(done => { resolveCreate = done }))
+    renderAddresses()
+    await screen.findByText('Você ainda não tem endereços.')
+    await openCreate(user)
+    await fillAddress(user)
+    const save = screen.getByRole('button', { name: 'Salvar endereço' })
+
+    fireEvent.click(save)
+    fireEvent.click(save)
+
+    expect(createAddress).toHaveBeenCalledTimes(1)
+    resolveCreate({ kind: 'ok', status: 201, address: WORK })
+    expect(await screen.findByText('Endereço adicionado.')).toBeInTheDocument()
   })
 
   it('edits only the changed fields and reloads the list', async () => {
@@ -355,23 +376,265 @@ describe('Addresses creation and editing', () => {
 })
 
 describe('Addresses failures and session safety', () => {
-  it('treats an uncertain create as pending, reloads the list, and never retries automatically', async () => {
+  it('recovers an off-page created address without resending the POST', async () => {
     const user = userEvent.setup()
+    const created = { ...WORK, id: 21, street: 'Avenida Exemplo' }
     createAddress.mockResolvedValue({ kind: 'timeout', status: 0 })
     fetchAddresses
-      .mockResolvedValueOnce(listResponse([]))
-      .mockResolvedValueOnce(listResponse([]))
+      .mockResolvedValueOnce(listResponse([HOME], 1, true))
+      .mockResolvedValueOnce(listResponse([HOME], 1, true))
+      .mockResolvedValueOnce(listResponse([created], 2, false))
+    renderAddresses()
+    await screen.findByText(/Avenida Exemplo/)
+    await openCreate(user)
+    await fillAddress(user, {
+      label: 'Trabalho',
+      noNumber: true,
+      complement: 'Sala 2',
+      district: 'Bela Vista',
+      city: 'Campinas',
+    })
+    await user.click(screen.getByRole('button', { name: 'Salvar endereço' }))
+
+    expect(await screen.findByText(/Ainda não encontramos um endereço com todos os dados enviados/i))
+      .toBeInTheDocument()
+    expect(createAddress).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('button', { name: 'Adicionar endereço' })).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Verificar próxima página' }))
+
+    expect(await screen.findByText(/Encontramos um endereço com os mesmos dados enviados/i))
+      .toBeInTheDocument()
+    expect(screen.getByText('Avenida Exemplo, s/n — Sala 2')).toBeInTheDocument()
+    expect(screen.getByText(/não comprova que este envio criou o registro/i)).toBeInTheDocument()
+    expect(createAddress).toHaveBeenCalledTimes(1)
+    expect(fetchAddresses).toHaveBeenNthCalledWith(2, expect.objectContaining({ page: 1, pageSize: 20 }))
+    expect(fetchAddresses).toHaveBeenNthCalledWith(3, expect.objectContaining({ page: 2, pageSize: 20 }))
+
+    await user.click(screen.getByRole('button', { name: 'Encerrar verificação' }))
+
+    expect(await screen.findByText(/pode ter gravado ou alterado um endereço/i)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Adicionar endereço' })).toBeInTheDocument()
+    expect(createAddress).toHaveBeenCalledTimes(1)
+  })
+
+  it('ends a create verification without claiming failure or retrying the POST', async () => {
+    const user = userEvent.setup()
+    createAddress.mockResolvedValue({ kind: 'timeout', status: 0 })
     renderAddresses()
     await screen.findByText('Você ainda não tem endereços.')
     await openCreate(user)
     await fillAddress(user)
     await user.click(screen.getByRole('button', { name: 'Salvar endereço' }))
 
-    expect(await screen.findByText(/Não foi possível confirmar se o endereço foi salvo/i))
+    expect(await screen.findByText(/A ausência não prova que o envio pendente não será gravado/i))
       .toBeInTheDocument()
+    expect(screen.queryByText(/não foi salvo/i)).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Adicionar endereço' })).not.toBeInTheDocument()
     expect(createAddress).toHaveBeenCalledTimes(1)
-    expect(fetchAddresses).toHaveBeenCalledTimes(2)
-    expect(screen.queryByRole('button', { name: /Tentar novamente|Repetir/i })).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Encerrar verificação' }))
+
+    expect(await screen.findByText(/pode ter gravado ou alterado um endereço/i)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Adicionar endereço' })).toBeInTheDocument()
+    expect(createAddress).toHaveBeenCalledTimes(1)
+  })
+
+  it('clears a previous success notice when a later save becomes uncertain', async () => {
+    const user = userEvent.setup()
+    createAddress
+      .mockResolvedValueOnce({ kind: 'ok', status: 201, address: WORK })
+      .mockResolvedValueOnce({ kind: 'timeout', status: 0 })
+    fetchAddresses
+      .mockResolvedValueOnce(listResponse([]))
+      .mockResolvedValueOnce(listResponse([WORK]))
+    renderAddresses()
+    await screen.findByText('Você ainda não tem endereços.')
+
+    await openCreate(user)
+    await fillAddress(user, {
+      label: 'Trabalho',
+      noNumber: true,
+      complement: 'Sala 2',
+      district: 'Bela Vista',
+      city: 'Campinas',
+    })
+    await user.click(screen.getByRole('button', { name: 'Salvar endereço' }))
+    expect(await screen.findByText('Endereço adicionado.')).toBeInTheDocument()
+
+    await openCreate(user)
+    await fillAddress(user)
+    await user.click(screen.getByRole('button', { name: 'Salvar endereço' }))
+
+    expect(await screen.findByText(/A ausência não prova que o envio pendente não será gravado/i))
+      .toBeInTheDocument()
+    expect(screen.queryByText('Endereço adicionado.')).not.toBeInTheDocument()
+    expect(createAddress).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not treat a preexisting identical address as proof that the POST succeeded', async () => {
+    const user = userEvent.setup()
+    createAddress.mockResolvedValue({ kind: 'timeout', status: 0 })
+    fetchAddresses
+      .mockResolvedValueOnce(listResponse([]))
+      .mockResolvedValueOnce(listResponse([HOME]))
+    renderAddresses()
+    await screen.findByText('Você ainda não tem endereços.')
+    await openCreate(user)
+    await fillAddress(user, { label: 'Casa' })
+    await user.click(screen.getByRole('button', { name: 'Salvar endereço' }))
+
+    expect(await screen.findByText(/Encontramos um endereço com os mesmos dados enviados/i))
+      .toBeInTheDocument()
+    expect(screen.getByText(/pode ser um endereço que já existia/i)).toBeInTheDocument()
+    expect(screen.getByText('Avenida Exemplo, 1000')).toBeInTheDocument()
+    expect(createAddress).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('button', { name: 'Adicionar endereço' })).not.toBeInTheDocument()
+  })
+
+  it('rejects a candidate that differs in a single normalized field', async () => {
+    const user = userEvent.setup()
+    const nearMatch = { ...WORK, id: 22, street: 'Avenida Exemplo', complement: 'Apto 99' }
+    createAddress.mockResolvedValue({ kind: 'timeout', status: 0 })
+    fetchAddresses
+      .mockResolvedValueOnce(listResponse([]))
+      .mockResolvedValueOnce(listResponse([nearMatch]))
+    renderAddresses()
+    await screen.findByText('Você ainda não tem endereços.')
+    await openCreate(user)
+    await fillAddress(user, {
+      label: 'Trabalho',
+      noNumber: true,
+      complement: 'Sala 2',
+      district: 'Bela Vista',
+      city: 'Campinas',
+    })
+    await user.click(screen.getByRole('button', { name: 'Salvar endereço' }))
+
+    expect(await screen.findByText(/A ausência não prova que o envio pendente não será gravado/i))
+      .toBeInTheDocument()
+    expect(screen.queryByText(/Encontramos um endereço com os mesmos dados enviados/i))
+      .not.toBeInTheDocument()
+    expect(createAddress).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows a retry when an intermediate recovery page fails', async () => {
+    const user = userEvent.setup()
+    const created = { ...WORK, id: 21, street: 'Avenida Exemplo' }
+    createAddress.mockResolvedValue({ kind: 'timeout', status: 0 })
+    fetchAddresses
+      .mockResolvedValueOnce(listResponse([HOME], 1, true))
+      .mockResolvedValueOnce(listResponse([HOME], 1, true))
+      .mockResolvedValueOnce({ kind: 'network', status: 0 })
+      .mockResolvedValueOnce(listResponse([created], 2, false))
+    renderAddresses()
+    await screen.findByText(/Avenida Exemplo/)
+    await openCreate(user)
+    await fillAddress(user, {
+      label: 'Trabalho',
+      noNumber: true,
+      complement: 'Sala 2',
+      district: 'Bela Vista',
+      city: 'Campinas',
+    })
+    await user.click(screen.getByRole('button', { name: 'Salvar endereço' }))
+    await screen.findByText(/Ainda não encontramos um endereço com todos os dados enviados/i)
+
+    await user.click(screen.getByRole('button', { name: 'Verificar próxima página' }))
+
+    expect(await screen.findByText(/Não foi possível concluir a consulta/i)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Tentar consulta novamente' })).toBeInTheDocument()
+    expect(createAddress).toHaveBeenCalledTimes(1)
+    expect(fetchAddresses).toHaveBeenNthCalledWith(3, expect.objectContaining({ page: 2, pageSize: 20 }))
+
+    await user.click(screen.getByRole('button', { name: 'Tentar consulta novamente' }))
+
+    expect(await screen.findByText(/Encontramos um endereço com os mesmos dados enviados/i))
+      .toBeInTheDocument()
+    expect(screen.getByText('Avenida Exemplo, s/n — Sala 2')).toBeInTheDocument()
+    expect(createAddress).toHaveBeenCalledTimes(1)
+    expect(fetchAddresses).toHaveBeenNthCalledWith(4, expect.objectContaining({ page: 2, pageSize: 20 }))
+  })
+
+  it('reads an off-page edited address by id before presenting it again', async () => {
+    const user = userEvent.setup()
+    const recovered = { ...WORK, city: 'Santos' }
+    fetchAddresses
+      .mockResolvedValueOnce(listResponse([HOME], 1, true))
+      .mockResolvedValueOnce(listResponse([WORK], 2, false))
+    updateAddress.mockResolvedValue({ kind: 'timeout', status: 0 })
+    fetchAddress.mockResolvedValue({ kind: 'ok', status: 200, address: recovered })
+    renderAddresses()
+    await screen.findByText(/Avenida Exemplo/)
+
+    await user.click(screen.getByRole('button', { name: 'Próxima' }))
+    await screen.findByText(/Rua Dois/)
+    await user.click(screen.getByRole('button', { name: 'Editar endereço Trabalho' }))
+    const city = screen.getByLabelText('Cidade')
+    await user.clear(city)
+    await user.type(city, 'Santos')
+    await user.click(screen.getByRole('button', { name: 'Salvar endereço' }))
+
+    expect(await screen.findByText(/A consulta mostra o estado persistido do endereço/i))
+      .toBeInTheDocument()
+    expect(fetchAddress).toHaveBeenCalledWith(
+      4,
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    )
+    expect(screen.getByText('Bela Vista · Santos - SP')).toBeInTheDocument()
+    expect(updateAddress).toHaveBeenCalledTimes(1)
+    expect(updateAddress).toHaveBeenCalledWith(4, { city: 'Santos' }, expect.any(Object))
+
+    await user.click(screen.getByRole('button', { name: 'Editar novamente' }))
+
+    expect(screen.getByRole('heading', { name: 'Editar endereço' })).toBeInTheDocument()
+    expect(screen.getByLabelText('Cidade')).toHaveValue('Santos')
+    expect(updateAddress).toHaveBeenCalledTimes(1)
+  })
+
+  it('drops a recovery response from the previous account', async () => {
+    const user = userEvent.setup()
+    let resolveRecovery
+    createAddress.mockResolvedValue({ kind: 'timeout', status: 0 })
+    fetchAddresses
+      .mockResolvedValueOnce(listResponse([]))
+      .mockResolvedValueOnce(new Promise(done => { resolveRecovery = done }))
+    const view = renderAddresses()
+    await screen.findByText('Você ainda não tem endereços.')
+    await openCreate(user)
+    await fillAddress(user)
+    await user.click(screen.getByRole('button', { name: 'Salvar endereço' }))
+    expect(await screen.findByText(/Consultando os endereços/i)).toBeInTheDocument()
+
+    auth = {
+      ...auth,
+      user: { id: 2, email: 'bia@example.invalid', display_name: 'Bia' },
+    }
+    fetchClientProfile.mockResolvedValue({
+      kind: 'ok',
+      status: 200,
+      profile: { ...PROFILE, id: 9, full_name: 'Bia' },
+    })
+    fetchAddresses.mockResolvedValueOnce(listResponse([
+      { ...HOME, id: 8, street: 'Rua da Conta Nova' },
+    ]))
+    view.rerender(
+      <MemoryRouter initialEntries={['/account/addresses']}>
+        <Routes>
+          <Route path="/account/addresses" element={<Addresses />} />
+          <Route path="/account/login" element={<p>Tela de entrar</p>} />
+        </Routes>
+      </MemoryRouter>,
+    )
+    expect(await screen.findByText(/Rua da Conta Nova/)).toBeInTheDocument()
+
+    resolveRecovery(listResponse([HOME], 1, false))
+
+    await waitFor(() => {
+      expect(screen.queryByText(/Encontramos um endereço com os mesmos dados enviados/i))
+        .not.toBeInTheDocument()
+    })
+    expect(screen.queryByText(/Avenida Exemplo, 1000/)).not.toBeInTheDocument()
   })
 
   it('shows a safe error for a disabled service without losing the page', async () => {
