@@ -1,9 +1,13 @@
+import http.client
+import io
 import json
+import threading
 from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 
 from django.core.cache import cache
+from django.core.cache.backends.locmem import LocMemCache
 from django.test import SimpleTestCase, override_settings
 
 from clients import postal_codes
@@ -17,6 +21,7 @@ from clients.postal_codes import (
     _decode_provider_body,
     _fetch_provider,
     _parse_provider_payload,
+    _retry_after,
     lookup_postal_code,
 )
 from clients.services import create_address
@@ -58,6 +63,41 @@ def body_for(cep):
     return provider_body(cep=f"{cep[:5]}-{cep[5:]}")
 
 
+def run_concurrent_lookups(cache_instance, ceps, user_id):
+    start = threading.Barrier(len(ceps), timeout=2)
+    results = []
+    results_lock = threading.Lock()
+    calls = []
+    calls_lock = threading.Lock()
+
+    def fake_fetch(cep):
+        with calls_lock:
+            calls.append(cep)
+        return body_for(cep)
+
+    def request(cep):
+        try:
+            start.wait()
+            result = lookup_postal_code(cep, user_id=user_id)
+            with results_lock:
+                results.append(("ok", result))
+        except Exception as exc:
+            with results_lock:
+                results.append(("error", exc))
+
+    with patch("clients.postal_codes.cache", cache_instance), patch(
+        "clients.postal_codes._fetch_provider", side_effect=fake_fetch
+    ):
+        threads = [
+            threading.Thread(target=request, args=(cep,)) for cep in ceps
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=5)
+    return results, calls, threads
+
+
 class FakeResponse:
     def __init__(self, body=b"", status=200):
         self.body = body
@@ -93,6 +133,29 @@ class FakeOpener:
         if self.error is not None:
             raise self.error
         return self.response
+
+
+class MemorySocket:
+    def __init__(self, payload):
+        self.payload = payload
+
+    def makefile(self, *args, **kwargs):
+        return io.BytesIO(self.payload)
+
+
+def chunked_parser_response():
+    raw = (
+        b"HTTP/1.1 200 OK\r\n"
+        b"Content-Type: application/json\r\n"
+        b"Transfer-Encoding: chunked\r\n"
+        b"\r\n"
+        b"zz\r\n"
+        b"not-json\r\n"
+        b"0\r\n\r\n"
+    )
+    response = http.client.HTTPResponse(MemorySocket(raw))
+    response.begin()
+    return response
 
 
 class PostalCodeAdapterTests(SimpleTestCase):
@@ -176,6 +239,64 @@ class PostalCodeAdapterTests(SimpleTestCase):
             with self.assertRaises(PostalCodeRateLimited) as caught:
                 _fetch_provider("01001000")
         self.assertEqual(caught.exception.retry_after, 30)
+
+    def test_retry_after_is_bounded_ascii_and_never_raises(self):
+        cases = (
+            ({"Retry-After": "1"}, 1),
+            ({"Retry-After": "30"}, 30),
+            ({"Retry-After": "3600"}, 3600),
+            ({"Retry-After": "0"}, None),
+            ({"Retry-After": "3601"}, None),
+            ({"Retry-After": "-1"}, None),
+            ({"Retry-After": "３０"}, None),
+            ({"Retry-After": "9" * 5000}, None),
+            ({"Retry-After": ""}, None),
+            ({}, None),
+            (None, None),
+        )
+        for index, (headers, expected) in enumerate(cases):
+            with self.subTest(index=index):
+                self.assertEqual(_retry_after(headers), expected)
+
+    def test_chunked_parser_failure_is_unavailable(self):
+        response = chunked_parser_response()
+        with patch(
+            "clients.postal_codes.urllib.request.build_opener",
+            return_value=FakeOpener(response=response),
+        ):
+            with self.assertRaises(PostalCodeUnavailable):
+                _fetch_provider("01001000")
+
+    def test_protocol_parser_errors_are_unavailable(self):
+        errors = (
+            http.client.BadStatusLine("bad status"),
+            http.client.LineTooLong("too long"),
+            http.client.IncompleteRead(b""),
+        )
+        for index, error in enumerate(errors):
+            with self.subTest(index=index):
+                with patch(
+                    "clients.postal_codes.urllib.request.build_opener",
+                    return_value=FakeOpener(error=error),
+                ):
+                    with self.assertRaises(PostalCodeUnavailable):
+                        _fetch_provider("01001000")
+
+    def test_provider_429_with_oversized_retry_after_is_safe(self):
+        error = HTTPError(
+            "https://viacep.com.br/ws/01001000/json/",
+            429,
+            "Too Many Requests",
+            {"Retry-After": "9" * 5000},
+            None,
+        )
+        with patch(
+            "clients.postal_codes.urllib.request.build_opener",
+            return_value=FakeOpener(error=error),
+        ):
+            with self.assertRaises(PostalCodeRateLimited) as caught:
+                _fetch_provider("01001000")
+        self.assertIsNone(caught.exception.retry_after)
 
     def test_redirect_and_provider_5xx_are_unavailable(self):
         for code in (301, 302, 307, 500, 503):
@@ -362,6 +483,215 @@ class PostalCodeCacheAndLimitTests(SimpleTestCase):
         self.assertEqual(fetch.call_count, 1)
 
 
+    @override_settings(
+        CLIENTS_POSTAL_CODE_RATE_LIMIT=1,
+        CLIENTS_POSTAL_CODE_RATE_WINDOW_SECONDS=60,
+    )
+    def test_concurrent_missing_key_allows_exactly_one_request(self):
+        local_cache = LocMemCache("postal-rate-create", {})
+        local_cache.clear()
+
+        results, calls, threads = run_concurrent_lookups(
+            local_cache,
+            ("01001000", "01001001"),
+            user_id=71,
+        )
+
+        self.assertFalse(any(thread.is_alive() for thread in threads))
+        self.assertEqual(len(calls), 1)
+        self.assertIn(calls[0], ("01001000", "01001001"))
+        self.assertEqual(
+            sorted(kind for kind, _value in results), ["error", "ok"]
+        )
+        error = next(
+            value for kind, value in results if kind == "error"
+        )
+        self.assertIsInstance(error, PostalCodeRateLimited)
+
+    @override_settings(
+        CLIENTS_POSTAL_CODE_RATE_LIMIT=2,
+        CLIENTS_POSTAL_CODE_RATE_WINDOW_SECONDS=60,
+    )
+    def test_concurrent_increment_inside_window_rejects_only_the_excess(
+        self,
+    ):
+        local_cache = LocMemCache("postal-rate-window", {})
+        local_cache.clear()
+        key = f"{postal_codes.RATE_KEY_PREFIX}72"
+        local_cache.set(key, 1, timeout=60)
+
+        results, calls, threads = run_concurrent_lookups(
+            local_cache,
+            ("01001000", "01001001"),
+            user_id=72,
+        )
+
+        self.assertFalse(any(thread.is_alive() for thread in threads))
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(
+            sorted(kind for kind, _value in results), ["error", "ok"]
+        )
+        error = next(
+            value for kind, value in results if kind == "error"
+        )
+        self.assertIsInstance(error, PostalCodeRateLimited)
+        self.assertEqual(local_cache.get(key), 3)
+
+    @override_settings(
+        CLIENTS_POSTAL_CODE_RATE_LIMIT=1,
+        CLIENTS_POSTAL_CODE_RATE_WINDOW_SECONDS=60,
+    )
+    def test_normal_expiration_reopens_the_window(self):
+        local_cache = LocMemCache("postal-rate-expired", {})
+        local_cache.clear()
+        key = f"{postal_codes.RATE_KEY_PREFIX}73"
+        local_cache.set(key, 1, timeout=0)
+        self.assertIsNone(local_cache.get(key))
+
+        with patch("clients.postal_codes.cache", local_cache), patch(
+            "clients.postal_codes._fetch_provider",
+            return_value=provider_body(),
+        ):
+            result = lookup_postal_code("01001000", user_id=73)
+
+        self.assertEqual(result, EXPECTED)
+        self.assertEqual(local_cache.get(key), 1)
+
+    @override_settings(
+        CLIENTS_POSTAL_CODE_RATE_LIMIT=1,
+        CLIENTS_POSTAL_CODE_RATE_WINDOW_SECONDS=60,
+    )
+    def test_expiry_race_allows_exactly_one_request(self):
+        local_cache = LocMemCache("postal-rate-expiry-race", {})
+        local_cache.clear()
+        rate_key = f"{postal_codes.RATE_KEY_PREFIX}74"
+        local_cache.set(rate_key, 1, timeout=60)
+
+        first_incr = threading.Barrier(2, timeout=2)
+        after_delete = threading.Barrier(2, timeout=2)
+        after_incr = threading.Barrier(2, timeout=2)
+        state = {"first_calls": 0}
+        state_lock = threading.Lock()
+        original_incr = local_cache.incr
+
+        def instrumented_incr(cache_key, delta=1, version=None):
+            with state_lock:
+                first = state["first_calls"] < 2
+                if first:
+                    state["first_calls"] += 1
+                    leader = state["first_calls"] == 1
+                else:
+                    leader = False
+            if not first:
+                return original_incr(cache_key, delta, version=version)
+            first_incr.wait()
+            if leader:
+                local_cache.delete(rate_key)
+            after_delete.wait()
+            try:
+                return original_incr(cache_key, delta, version=version)
+            finally:
+                after_incr.wait()
+
+        local_cache.incr = instrumented_incr
+
+        original_set = local_cache.set
+        set_barrier = threading.Barrier(2, timeout=2)
+        set_state = {"rate_sets": 0}
+        set_lock = threading.Lock()
+
+        def instrumented_set(cache_key, value, timeout=None, version=None):
+            if cache_key == rate_key:
+                with set_lock:
+                    first = set_state["rate_sets"] < 2
+                    if first:
+                        set_state["rate_sets"] += 1
+                if first:
+                    set_barrier.wait()
+            return original_set(
+                cache_key, value, timeout=timeout, version=version
+            )
+
+        local_cache.set = instrumented_set
+
+        start = threading.Barrier(2, timeout=2)
+        results = []
+        results_lock = threading.Lock()
+        calls = []
+        calls_lock = threading.Lock()
+
+        def fake_fetch(cep):
+            with calls_lock:
+                calls.append(cep)
+            return body_for(cep)
+
+        def request(cep):
+            try:
+                start.wait()
+                result = lookup_postal_code(cep, user_id=74)
+                with results_lock:
+                    results.append(("ok", result))
+            except Exception as exc:
+                with results_lock:
+                    results.append(("error", exc))
+
+        with patch("clients.postal_codes.cache", local_cache), patch(
+            "clients.postal_codes._fetch_provider",
+            side_effect=fake_fetch,
+        ):
+            threads = [
+                threading.Thread(target=request, args=(cep,))
+                for cep in ("01001000", "01001001")
+            ]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=5)
+
+        self.assertFalse(any(thread.is_alive() for thread in threads))
+        self.assertEqual(len(calls), 1)
+        self.assertIn(calls[0], ("01001000", "01001001"))
+        self.assertEqual(set_state["rate_sets"], 0)
+        self.assertEqual(
+            sorted(kind for kind, _value in results), ["error", "ok"]
+        )
+        error = next(
+            value for kind, value in results if kind == "error"
+        )
+        self.assertIsInstance(error, PostalCodeRateLimited)
+
+    @override_settings(
+        CLIENTS_POSTAL_CODE_RATE_LIMIT=1,
+        CLIENTS_POSTAL_CODE_RATE_WINDOW_SECONDS=60,
+    )
+    def test_unresolvable_contention_refuses_safely(self):
+        class UnresolvableCache:
+            def __init__(self):
+                self.add_calls = 0
+                self.incr_calls = 0
+                self.set_calls = 0
+
+            def add(self, *args, **kwargs):
+                self.add_calls += 1
+                return False
+
+            def incr(self, *args, **kwargs):
+                self.incr_calls += 1
+                raise ValueError
+
+            def set(self, *args, **kwargs):
+                self.set_calls += 1
+
+        fake_cache = UnresolvableCache()
+        with patch("clients.postal_codes.cache", fake_cache):
+            with self.assertRaises(PostalCodeRateLimited):
+                postal_codes._consume_rate_limit(75)
+
+        self.assertEqual(fake_cache.add_calls, 3)
+        self.assertEqual(fake_cache.incr_calls, 3)
+        self.assertEqual(fake_cache.set_calls, 0)
+
+
 @override_settings(CLIENTS_POSTAL_CODE_RATE_LIMIT=1000)
 class PostalCodeLookupAPITests(ClientsAPITestCase):
     def setUp(self):
@@ -447,6 +777,44 @@ class PostalCodeLookupAPITests(ClientsAPITestCase):
             response.json()["code"], "postal_lookup_rate_limited"
         )
         self.assertEqual(response["Retry-After"], "30")
+        self.assert_private(response)
+
+    def test_chunked_parser_failure_is_503_private_json(self):
+        self.client.raise_request_exception = False
+        parser_response = chunked_parser_response()
+        with patch(
+            "clients.postal_codes.urllib.request.build_opener",
+            return_value=FakeOpener(response=parser_response),
+        ):
+            response = self.client.get(self.url())
+
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(
+            response.json()["code"], "postal_lookup_unavailable"
+        )
+        self.assert_private(response)
+        self.assertNotIn(b"IncompleteRead", response.content)
+
+    def test_provider_429_with_oversized_retry_after_is_safe_429(self):
+        self.client.raise_request_exception = False
+        error = HTTPError(
+            "https://viacep.com.br/ws/01001000/json/",
+            429,
+            "Too Many Requests",
+            {"Retry-After": "9" * 5000},
+            None,
+        )
+        with patch(
+            "clients.postal_codes.urllib.request.build_opener",
+            return_value=FakeOpener(error=error),
+        ):
+            response = self.client.get(self.url())
+
+        self.assertEqual(response.status_code, 429)
+        self.assertEqual(
+            response.json()["code"], "postal_lookup_rate_limited"
+        )
+        self.assertEqual(response["Retry-After"], "60")
         self.assert_private(response)
 
     @override_settings(

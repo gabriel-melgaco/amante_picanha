@@ -7,6 +7,7 @@ Cache and rate limit use Django's default locmem cache: they are bounded and
 per-process until a shared cache is provisioned for a multi-worker rollout.
 """
 
+import http.client
 import json
 import urllib.error
 import urllib.request
@@ -26,6 +27,9 @@ DEFAULT_TIMEOUT_SECONDS = 3.0
 DEFAULT_CACHE_SECONDS = 86400
 DEFAULT_RATE_LIMIT = 20
 DEFAULT_RATE_WINDOW_SECONDS = 60
+# Bounded retries for the atomic add/incr window reopening. Exhaustion is a
+# safe refusal, never an unbounded loop or a silent allow.
+RATE_LIMIT_ATTEMPTS = 3
 
 
 class PostalCodeError(Exception):
@@ -124,9 +128,14 @@ def _read_limited(response):
 
 def _retry_after(headers):
     raw = headers.get("Retry-After") if headers is not None else None
-    if isinstance(raw, str) and raw.isascii() and raw.isdigit():
+    if (
+        isinstance(raw, str)
+        and len(raw) <= 4
+        and raw.isascii()
+        and raw.isdigit()
+    ):
         seconds = int(raw)
-        if 0 < seconds <= 3600:
+        if 1 <= seconds <= 3600:
             return seconds
     return None
 
@@ -157,7 +166,13 @@ def _fetch_provider(postal_code):
             raise PostalCodeUnavailable from None
         finally:
             exc.close()
-    except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+    except (
+        urllib.error.URLError,
+        TimeoutError,
+        OSError,
+        ValueError,
+        http.client.HTTPException,
+    ):
         raise PostalCodeUnavailable from None
 
 
@@ -245,15 +260,17 @@ def _consume_rate_limit(user_id):
         DEFAULT_RATE_WINDOW_SECONDS,
     )
     key = f"{RATE_KEY_PREFIX}{user_id}"
-    if cache.add(key, 1, timeout=window):
+    for _attempt in range(RATE_LIMIT_ATTEMPTS):
+        if cache.add(key, 1, timeout=window):
+            return
+        try:
+            count = cache.incr(key)
+        except ValueError:
+            continue
+        if count > limit:
+            raise PostalCodeRateLimited(retry_after=window)
         return
-    try:
-        count = cache.incr(key)
-    except ValueError:
-        cache.set(key, 1, timeout=window)
-        return
-    if count > limit:
-        raise PostalCodeRateLimited(retry_after=window)
+    raise PostalCodeRateLimited(retry_after=window)
 
 
 def lookup_postal_code(postal_code, user_id):
