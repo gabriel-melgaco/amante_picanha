@@ -22,6 +22,8 @@ export default function AccountPanel({ open, onClose }) {
 
   const ownerId = status === 'authenticated' ? user?.id ?? null : null
   const previousOwner = useRef(ownerId)
+  const lastPath = useRef(pathname)
+  const currentPath = pathname.replace(/\/+$/, '').toLowerCase()
 
   useEffect(() => {
     closeHandler.current = onClose
@@ -43,7 +45,8 @@ export default function AccountPanel({ open, onClose }) {
       closeHandler.current?.()
       setView('menu')
       setAlert('')
-      const target = previousFocus.current
+      let target = previousFocus.current
+      if (!target || target === document.body) target = document.getElementById('account-nav')
       previousFocus.current = null
       if (target && document.body.contains(target)) target.focus()
     }
@@ -73,6 +76,12 @@ export default function AccountPanel({ open, onClose }) {
     dialogRef.current?.close()
   }, [ownerId])
 
+  useEffect(() => {
+    if (lastPath.current === pathname) return
+    lastPath.current = pathname
+    dialogRef.current?.close()
+  }, [pathname])
+
   async function handleLogout() {
     if (pending) return
     setPending(true)
@@ -98,11 +107,10 @@ export default function AccountPanel({ open, onClose }) {
   }
 
   function selectView(next) {
+    if (pending) return
     setAlert('')
-    if (
-      (next === 'personal' && pathname === '/account/customer')
-      || (next === 'addresses' && pathname === '/account/addresses')
-    ) {
+    const samePage = next === 'personal' ? '/account/customer' : '/account/addresses'
+    if (currentPath === samePage) {
       dialogRef.current?.close()
       return
     }
@@ -165,10 +173,20 @@ export default function AccountPanel({ open, onClose }) {
                   {user?.display_name !== user?.email && <p>{user?.email}</p>}
                 </div>
                 <div className="account-panel-menu">
-                  <button type="button" className="account-panel-option" onClick={() => selectView('personal')}>
+                  <button
+                    type="button"
+                    className="account-panel-option"
+                    onClick={() => selectView('personal')}
+                    disabled={pending}
+                  >
                     Informações pessoais
                   </button>
-                  <button type="button" className="account-panel-option" onClick={() => selectView('addresses')}>
+                  <button
+                    type="button"
+                    className="account-panel-option"
+                    onClick={() => selectView('addresses')}
+                    disabled={pending}
+                  >
                     Meus endereços
                   </button>
                   <button type="button" className="account-panel-option" disabled>

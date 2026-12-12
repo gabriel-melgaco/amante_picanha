@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { MemoryRouter, useLocation } from 'react-router-dom'
+import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom'
 import { useState } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import AccountPanel from './AccountPanel.jsx'
@@ -37,11 +37,17 @@ function LocationProbe() {
   return <p data-testid="path">{pathname}</p>
 }
 
-function Harness({ initialPath = '/' }) {
-  const [open, setOpen] = useState(false)
+function PathJump() {
+  const navigate = useNavigate()
+  return <button type="button" onClick={() => navigate('/account/customer')}>mudar rota</button>
+}
+
+function Harness({ initialPath = '/', defaultOpen = false }) {
+  const [open, setOpen] = useState(defaultOpen)
   return (
     <MemoryRouter initialEntries={[initialPath]}>
-      <button type="button" onClick={() => setOpen(true)}>abrir conta</button>
+      <button id="account-nav" type="button" onClick={() => setOpen(true)}>abrir conta</button>
+      <PathJump />
       <LocationProbe />
       <AccountPanel open={open} onClose={() => setOpen(false)} />
     </MemoryRouter>
@@ -108,6 +114,7 @@ describe('AccountPanel', () => {
 
     await waitFor(() => expect(screen.getByTestId('path')).toHaveTextContent('/'))
     expect(screen.queryByRole('button', { name: 'Informações pessoais' })).not.toBeInTheDocument()
+    expect(document.getElementById('account-panel').open).toBe(false)
   })
 
   it('shows logout failures without closing the panel', async () => {
@@ -207,5 +214,47 @@ describe('AccountPanel', () => {
     expect(await screen.findByRole('dialog', { name: 'Confira seu cadastro' })).toBeInTheDocument()
     fireEvent.click(dialog, { clientX: 5, clientY: 5 })
     expect(screen.getByRole('dialog', { name: 'Minha conta' })).toBeInTheDocument()
+  })
+
+  it('closes when the matching page uses a trailing slash', async () => {
+    render(<Harness initialPath="/account/addresses/" />)
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'abrir conta' }))
+    await user.click(screen.getByRole('button', { name: 'Meus endereços' }))
+
+    expect(document.getElementById('account-panel').open).toBe(false)
+    expect(screen.getByTestId('path')).toHaveTextContent('/account/addresses/')
+  })
+
+  it('closes when the route changes while open', async () => {
+    render(<Harness />)
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'abrir conta' }))
+    await user.click(screen.getByRole('button', { name: 'mudar rota' }))
+
+    await waitFor(() => {
+      expect(document.getElementById('account-panel').open).toBe(false)
+    })
+  })
+
+  it('restores focus to the header control when the opener was not focused', async () => {
+    render(<Harness defaultOpen />)
+    const opener = screen.getByRole('button', { name: 'abrir conta' })
+
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Fechar' }))
+
+    expect(opener).toHaveFocus()
+  })
+
+  it('keeps the menu inert while logout is pending', async () => {
+    auth.logout.mockReturnValue(new Promise(() => {}))
+    render(<Harness />)
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'abrir conta' }))
+    await user.click(screen.getByRole('button', { name: 'Sair' }))
+
+    expect(await screen.findByRole('button', { name: 'Saindo…' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Informações pessoais' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Meus endereços' })).toBeDisabled()
   })
 })
