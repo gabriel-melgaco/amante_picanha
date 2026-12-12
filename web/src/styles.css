@@ -219,6 +219,23 @@ html:has(#account-panel[open]){overflow:hidden}
 .account-page{min-height:100dvh;display:grid;place-items:center;padding:calc(7rem + env(safe-area-inset-top,0px)) 6vw calc(3rem + env(safe-area-inset-bottom,0px));background:radial-gradient(ellipse at 78% 12%,rgba(71,111,144,.28),transparent 52%),radial-gradient(ellipse at 12% 88%,rgba(54,89,117,.22),transparent 50%),var(--bg)}
 .account-card{width:min(28rem,100%);padding:clamp(1.5rem,4vw,2.5rem);border:1px solid var(--line);border-radius:.75rem;background:linear-gradient(160deg,rgba(34,53,68,.96),rgba(21,34,46,.98));box-shadow:0 18px 50px rgba(0,0,0,.28)}
 .account-card--wide{width:min(52rem,100%)}
+.cart-actions{display:flex;justify-content:flex-end;margin-top:1rem}
+.precheckout-steps{display:flex;flex-wrap:wrap;gap:.4rem .8rem;margin:1.4rem 0 0;padding:0;list-style:none;color:var(--mut);font-size:.75rem;letter-spacing:.06em;text-transform:uppercase}
+.precheckout-steps li{display:flex;align-items:center;gap:.4rem}
+.precheckout-steps li+li::before{content:"·";color:var(--line)}
+.precheckout-steps [aria-current='step']{color:var(--accent)}
+.precheckout-selected{margin-top:1rem;color:var(--mut);line-height:1.5}
+.address-card-actions{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem}
+.precheckout-review-card{margin-top:1.8rem;padding-top:1.5rem;border-top:1px solid var(--line)}
+.precheckout-review-card h2{font:500 1.6rem/1.2 'Cormorant Garamond',Georgia,serif}
+.precheckout-review-card h2:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.precheckout-review-card h3{margin-top:1.2rem;font:500 1.1rem/1.3 'Cormorant Garamond',Georgia,serif;color:var(--fg)}
+.precheckout-review-address,.precheckout-review-items{margin-top:1.2rem;padding:1rem;border:1px solid var(--line);border-radius:.5rem;background:var(--surface)}
+.precheckout-review-address p{margin-top:.35rem;color:var(--mut);line-height:1.55}
+.precheckout-review-address p:first-of-type{color:var(--fg)}
+.precheckout-review-items ul{display:grid;gap:.5rem;margin:1rem 0 0;padding:0;list-style:none}
+.precheckout-review-items li{display:flex;flex-wrap:wrap;justify-content:space-between;gap:.5rem;border-bottom:1px solid rgba(134,189,232,.16);padding-bottom:.5rem;color:var(--mut)}
+.precheckout-review-items li span:first-child{color:var(--fg)}
 .account-header .eyebrow{margin-bottom:.6rem}
 .account-header h1{font:500 clamp(2rem,6vw,2.8rem)/1.05 'Cormorant Garamond',Georgia,serif;letter-spacing:-.01em}
 .account-intro{margin-top:.8rem;color:var(--mut);line-height:1.6;font-size:.95rem}

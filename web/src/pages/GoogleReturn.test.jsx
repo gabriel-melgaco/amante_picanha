@@ -2,6 +2,10 @@ import { render, screen } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import GoogleReturn from './GoogleReturn.jsx'
+import {
+  PRECHECKOUT_INTENT_KEY,
+  clearPrecheckoutIntent,
+} from '../lib/precheckoutIntent.js'
 
 let auth
 
@@ -28,12 +32,15 @@ function renderReturn(path) {
         <Route path="/account/google/return/login" element={<GoogleReturn flow="login" />} />
         <Route path="/account/google/return/connect" element={<GoogleReturn flow="connect" />} />
         <Route path="/account" element={<p>Minha conta confirmada</p>} />
+        <Route path="/pre-checkout" element={<p>Pré-checkout</p>} />
       </Routes>
     </MemoryRouter>,
   )
 }
 
 beforeEach(() => {
+  clearPrecheckoutIntent()
+  sessionStorage.clear()
   auth = {
     refresh: vi.fn().mockResolvedValue({ status: 'authenticated' }),
   }
@@ -62,6 +69,21 @@ describe('GoogleReturn', () => {
 
     expect(await screen.findByText('Minha conta confirmada')).toBeInTheDocument()
     expect(ensureCsrfToken).toHaveBeenCalledWith({ force: true })
+  })
+
+  it('returns to pre-checkout after Google login only with intent', async () => {
+    sessionStorage.setItem(PRECHECKOUT_INTENT_KEY, 'precheckout')
+    renderReturn('/account/google/return/login')
+
+    expect(await screen.findByText('Pré-checkout')).toBeInTheDocument()
+  })
+
+  it('never redirects the connect flow to pre-checkout', async () => {
+    sessionStorage.setItem(PRECHECKOUT_INTENT_KEY, 'precheckout')
+    renderReturn('/account/google/return/connect')
+
+    expect(await screen.findByText('Google vinculado a esta conta.')).toBeInTheDocument()
+    expect(screen.queryByText('Pré-checkout')).not.toBeInTheDocument()
   })
 
   it('does not claim login when me is still anonymous', async () => {
@@ -93,6 +115,8 @@ describe('GoogleReturn', () => {
 
     expect(await screen.findByText('Google vinculado a esta conta.')).toBeInTheDocument()
     expect(fetchGoogleLink).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('link', { name: 'Continuar para o pré-checkout' }))
+      .toHaveAttribute('href', '/pre-checkout')
   })
 
   it('does not claim a link when the status endpoint does not confirm it', async () => {

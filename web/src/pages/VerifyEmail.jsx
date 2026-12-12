@@ -1,6 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
-import { Link, Navigate, useNavigate } from 'react-router-dom'
+import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from '../auth/useAuth.js'
+import {
+  precheckoutDestination,
+  precheckoutState,
+} from '../lib/precheckoutIntent.js'
 import { loginMessage } from '../auth/messages.js'
 import AccountLayout from '../components/AccountLayout.jsx'
 import AuthAlert from '../components/AuthAlert.jsx'
@@ -9,6 +13,7 @@ import PasswordField from '../components/PasswordField.jsx'
 export default function VerifyEmail() {
   const { status, pendingEmail, login } = useAuth()
   const navigate = useNavigate()
+  const location = useLocation()
   const mounted = useRef(true)
   const request = useRef(null)
   const [password, setPassword] = useState('')
@@ -23,7 +28,9 @@ export default function VerifyEmail() {
     }
   }, [])
 
-  if (status === 'authenticated') return <Navigate to="/account" replace />
+  if (status === 'authenticated') {
+    return <Navigate to={precheckoutDestination(location)} replace />
+  }
 
   async function handleSubmit(event) {
     event.preventDefault()
@@ -41,7 +48,7 @@ export default function VerifyEmail() {
 
     if (result.kind === 'authenticated') {
       setPassword('')
-      navigate('/account', { replace: true })
+      navigate(precheckoutDestination(location), { replace: true })
       return
     }
     if (result.kind === 'pending') {
@@ -62,7 +69,16 @@ export default function VerifyEmail() {
       intro="Enviamos um link de confirmação. Ele vale por 3 dias e pode levar alguns minutos para chegar."
       footer={(
         <>
-          <p>Já confirmou? <Link className="account-link" to="/account/login">Entrar</Link></p>
+          <p>
+            Já confirmou?{' '}
+            <Link
+              className="account-link"
+              to="/account/login"
+              state={precheckoutState(location)}
+            >
+              Entrar
+            </Link>
+          </p>
           <p>Não recebeu? Verifique a caixa de spam antes de pedir outro link.</p>
         </>
       )}

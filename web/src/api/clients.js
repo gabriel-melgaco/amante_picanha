@@ -12,6 +12,7 @@ export const ENDPOINTS = {
   address: id => `/api/clients/addresses/${id}/`,
   postalCode: postalCode => `/api/clients/postal-codes/${postalCode}/`,
   readiness: '/api/clients/readiness/',
+  review: '/api/clients/pre-checkout/review/',
 }
 
 function codeOf(data) {
@@ -79,6 +80,8 @@ function failure(result) {
       identity_locked: 'identity_locked',
       document_unavailable: 'document_unavailable',
       profile_required: 'profile_required',
+      profile_incomplete: 'profile_incomplete',
+      address_incomplete: 'address_incomplete',
       profile_conflict: 'conflict',
       request_conflict: 'conflict',
     }
@@ -350,6 +353,41 @@ export async function lookupPostalCode(postalCode, { signal } = {}) {
     return { kind: 'invalid_response', status: result.status }
   }
   return lookupFailure(result)
+}
+
+function validCheckoutReview(data, addressId) {
+  return Boolean(
+    data
+    && typeof data === 'object'
+    && !Array.isArray(data)
+    && data.ready === true
+    && data.profile !== null
+    && validProfile(data.profile)
+    && validAddress(data.address)
+    && data.address.id === addressId,
+  )
+}
+
+export async function reviewCheckout(addressId, { signal } = {}) {
+  const result = await mutate(
+    ENDPOINTS.review,
+    'POST',
+    { address_id: addressId },
+    { signal },
+  )
+  if (result.ok) {
+    if (validCheckoutReview(result.data, addressId)) {
+      return {
+        kind: 'ok',
+        status: result.status,
+        ready: true,
+        profile: result.data.profile,
+        address: result.data.address,
+      }
+    }
+    return { kind: 'invalid_response', status: result.status }
+  }
+  return writeFailure(result)
 }
 
 export async function fetchReadiness({ signal } = {}) {

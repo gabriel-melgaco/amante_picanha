@@ -34,6 +34,7 @@ function renderKey(path = '/account/verify-email/key%3Aabc') {
         <Route path="/account/verify-email/:key" element={<VerifyEmailKey />} />
         <Route path="/account/verify-email" element={<p>Orientação</p>} />
         <Route path="/account/login" element={<p>Entrar</p>} />
+        <Route path="/pre-checkout" element={<p>Pré-checkout</p>} />
       </Routes>
     </MemoryRouter>,
   )
@@ -58,6 +59,8 @@ describe('VerifyEmailKey', () => {
     expect(confirmEmail).toHaveBeenCalledWith('key:abc', expect.anything())
     expect(await screen.findByRole('status')).toHaveTextContent(/E-mail confirmado/i)
     expect(screen.getByRole('link', { name: 'Entrar' })).toHaveAttribute('href', '/account/login')
+    expect(screen.getByRole('link', { name: 'Continuar para o pré-checkout' }))
+      .toHaveAttribute('href', '/pre-checkout')
   })
 
   it('decodes a percent-encoded key once', async () => {

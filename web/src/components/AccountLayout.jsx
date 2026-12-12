@@ -7,7 +7,7 @@ export default function AccountLayout({ title, intro, children, footer, wide = f
       >
         <header className="account-header">
           <p className="eyebrow">Amante Picanha</p>
-          <h1 id="account-title">{title}</h1>
+          <h1 id="account-title" tabIndex={-1}>{title}</h1>
           {intro && <p className="account-intro">{intro}</p>}
         </header>
         {children}

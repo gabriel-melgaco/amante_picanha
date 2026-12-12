@@ -2,7 +2,8 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import CustomerData from './CustomerData.jsx'
+import CustomerData, { EditProfile } from './CustomerData.jsx'
+import { CLIENTS_CHANGED_EVENT } from '../lib/clientEvents.js'
 
 let auth
 
@@ -672,5 +673,94 @@ describe('CustomerData embedded', () => {
     expect(await screen.findByRole('heading', { name: 'Dados para compra' })).toBeInTheDocument()
     expect(screen.queryByRole('main')).not.toBeInTheDocument()
     expect(screen.queryByRole('link', { name: 'Voltar a Minha conta' })).not.toBeInTheDocument()
+  })
+})
+
+describe('CustomerData global changes', () => {
+  it('publishes a confirmed profile save without personal fields', async () => {
+    const user = userEvent.setup()
+    fetchClientProfile.mockResolvedValue({ kind: 'ok', status: 200, profile: PROFILE })
+    updateClientProfile.mockResolvedValue({
+      kind: 'ok',
+      status: 200,
+      profile: { ...PROFILE, phone: '1132345678' },
+    })
+    const events = []
+    const listener = event => events.push(event.detail)
+    window.addEventListener(CLIENTS_CHANGED_EVENT, listener)
+    try {
+      renderCustomer()
+      await screen.findByRole('heading', { name: 'Dados confirmados' })
+      const phone = screen.getByLabelText('Telefone com DDD')
+      await user.clear(phone)
+      await user.type(phone, '(11) 3234-5678')
+      await user.click(screen.getByRole('button', { name: 'Salvar alterações' }))
+
+      await waitFor(() => expect(events).toContainEqual({
+        kind: 'profile',
+        id: null,
+        uncertain: false,
+      }))
+      expect(Object.keys(events[0]).sort()).toEqual(['id', 'kind', 'uncertain'])
+    } finally {
+      window.removeEventListener(CLIENTS_CHANGED_EVENT, listener)
+    }
+  })
+
+  it('does not publish a confirmed profile change after a failed readback', async () => {
+    const user = userEvent.setup()
+    fetchClientProfile.mockResolvedValue({ kind: 'ok', status: 200, profile: PROFILE })
+    updateClientProfile.mockResolvedValue({ kind: 'network', status: 0 })
+    const events = []
+    const listener = event => events.push(event.detail)
+    window.addEventListener(CLIENTS_CHANGED_EVENT, listener)
+    try {
+      renderCustomer()
+      await screen.findByRole('heading', { name: 'Dados confirmados' })
+      const phone = screen.getByLabelText('Telefone com DDD')
+      await user.clear(phone)
+      await user.type(phone, '(11) 3234-5678')
+      await user.click(screen.getByRole('button', { name: 'Salvar alterações' }))
+
+      await waitFor(() => expect(events.length).toBeGreaterThan(0))
+      expect(events.every(event => event.uncertain === true)).toBe(true)
+    } finally {
+      window.removeEventListener(CLIENTS_CHANGED_EVENT, listener)
+    }
+  })
+
+  it('publishes profile uncertainty before the recovery read', async () => {
+    const user = userEvent.setup()
+    fetchClientProfile.mockResolvedValue({ kind: 'ok', status: 200, profile: PROFILE })
+    updateClientProfile.mockResolvedValue({ kind: 'network', status: 0 })
+    const onWriteUncertain = vi.fn()
+    const onSaved = vi.fn()
+    const events = []
+    const listener = event => events.push(event.detail)
+    window.addEventListener(CLIENTS_CHANGED_EVENT, listener)
+    try {
+      render(
+        <EditProfile
+          profile={PROFILE}
+          onSaved={onSaved}
+          onReload={vi.fn()}
+          onWriteUncertain={onWriteUncertain}
+        />,
+      )
+      const phone = screen.getByLabelText('Telefone com DDD')
+      await user.clear(phone)
+      await user.type(phone, '(11) 3234-5678')
+      await user.click(screen.getByRole('button', { name: 'Salvar alterações' }))
+
+      await waitFor(() => expect(onWriteUncertain).toHaveBeenCalledTimes(1))
+      expect(events).toContainEqual({
+        kind: 'profile',
+        id: null,
+        uncertain: true,
+      })
+      expect(onSaved).toHaveBeenCalled()
+    } finally {
+      window.removeEventListener(CLIENTS_CHANGED_EVENT, listener)
+    }
   })
 })

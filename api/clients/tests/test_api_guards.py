@@ -34,6 +34,7 @@ class ClientsGateDisabledTests(TestCase):
             "/api/clients/addresses/",
             "/api/clients/addresses/1/",
             "/api/clients/postal-codes/01001000/",
+            "/api/clients/pre-checkout/review/",
             "/api/clients/readiness/",
         )
         for path in paths:
@@ -52,6 +53,7 @@ class ClientsGateDisabledTests(TestCase):
             ("patch", "/api/clients/me/"),
             ("post", "/api/clients/addresses/"),
             ("patch", "/api/clients/addresses/1/"),
+            ("post", "/api/clients/pre-checkout/review/"),
         )
         for method, path in writes:
             with self.subTest(method=method, path=path):
@@ -79,6 +81,7 @@ class ClientsAuthenticationTests(ClientsAPITestCase):
             self.address_url(1),
             self.postal_code_url,
             self.readiness_url,
+            self.review_url,
         ):
             with self.subTest(path=path):
                 response = self.client.get(path)
@@ -98,6 +101,7 @@ class ClientsAuthenticationTests(ClientsAPITestCase):
                 self.address_url(1),
                 {"city": "Rio de Janeiro"},
             ),
+            ("post", self.review_url, {"address_id": 1}),
         )
         for method, path, payload in writes:
             with self.subTest(method=method, path=path):
@@ -126,6 +130,7 @@ class ClientsAuthenticationTests(ClientsAPITestCase):
             self.address_url(1),
             self.postal_code_url,
             self.readiness_url,
+            self.review_url,
         )
         for path in gets:
             with self.subTest(method="GET", path=path):
@@ -140,6 +145,7 @@ class ClientsAuthenticationTests(ClientsAPITestCase):
             ("patch", self.me_url, {"phone": "(11) 3234-5678"}),
             ("post", self.addresses_url, address_payload()),
             ("patch", self.address_url(1), {"city": "Rio de Janeiro"}),
+            ("post", self.review_url, {"address_id": 1}),
         )
         for method, path, payload in writes:
             with self.subTest(method=method, path=path):
@@ -188,6 +194,7 @@ class ClientsCsrfTests(ClientsAPITestCase):
                 self.address_url(self.address.pk),
                 {"city": "Rio de Janeiro"},
             ),
+            ("post", self.review_url, {"address_id": self.address.pk}),
         )
         for method, path, payload in writes:
             with self.subTest(method=method, path=path, csrf="missing"):

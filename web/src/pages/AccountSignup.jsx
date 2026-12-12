@@ -1,6 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
-import { Link, Navigate, useNavigate } from 'react-router-dom'
+import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from '../auth/useAuth.js'
+import {
+  precheckoutDestination,
+  precheckoutState,
+} from '../lib/precheckoutIntent.js'
 import { signupMessage } from '../auth/messages.js'
 import AccountLayout from '../components/AccountLayout.jsx'
 import AuthAlert from '../components/AuthAlert.jsx'
@@ -11,6 +15,7 @@ import PasswordField from '../components/PasswordField.jsx'
 export default function AccountSignup() {
   const { status, googleEnabled, signup, rememberPendingEmail } = useAuth()
   const navigate = useNavigate()
+  const location = useLocation()
   const mounted = useRef(true)
   const request = useRef(null)
   const [email, setEmail] = useState('')
@@ -33,7 +38,9 @@ export default function AccountSignup() {
     document.querySelector('.account-form [aria-invalid="true"]')?.focus()
   }, [errors])
 
-  if (status === 'authenticated') return <Navigate to="/account" replace />
+  if (status === 'authenticated') {
+    return <Navigate to={precheckoutDestination(location)} replace />
+  }
 
   async function handleSubmit(event) {
     event.preventDefault()
@@ -60,13 +67,15 @@ export default function AccountSignup() {
       rememberPendingEmail(email.trim())
       setPassword('')
       setConfirmation('')
-      navigate('/account/verify-email')
+      navigate('/account/verify-email', {
+        state: precheckoutState(location),
+      })
       return
     }
     if (result.kind === 'authenticated') {
       setPassword('')
       setConfirmation('')
-      navigate('/account', { replace: true })
+      navigate(precheckoutDestination(location), { replace: true })
       return
     }
 
@@ -84,7 +93,16 @@ export default function AccountSignup() {
       title="Criar conta"
       intro="Cadastre seu e-mail para acompanhar pedidos e novidades."
       footer={(
-        <p>Já tem conta? <Link className="account-link" to="/account/login">Entrar</Link></p>
+        <p>
+          Já tem conta?{' '}
+          <Link
+            className="account-link"
+            to="/account/login"
+            state={precheckoutState(location)}
+          >
+            Entrar
+          </Link>
+        </p>
       )}
     >
       <AuthAlert tone="error" autoFocus>{alert}</AuthAlert>

@@ -3,6 +3,10 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import VerifyEmail from './VerifyEmail.jsx'
+import {
+  PRECHECKOUT_INTENT_KEY,
+  clearPrecheckoutIntent,
+} from '../lib/precheckoutIntent.js'
 
 let auth
 
@@ -17,12 +21,15 @@ function renderVerify() {
         <Route path="/account/verify-email" element={<VerifyEmail />} />
         <Route path="/account" element={<p>Conta</p>} />
         <Route path="/account/login" element={<p>Entrar</p>} />
+        <Route path="/pre-checkout" element={<p>Pré-checkout</p>} />
       </Routes>
     </MemoryRouter>,
   )
 }
 
 beforeEach(() => {
+  clearPrecheckoutIntent()
+  sessionStorage.clear()
   auth = {
     status: 'anonymous',
     pendingEmail: 'pending@example.com',
@@ -85,5 +92,17 @@ describe('VerifyEmail', () => {
     await user.click(screen.getByRole('button', { name: 'Reenviar confirmação' }))
 
     await screen.findByText('Conta')
+  })
+
+  it('returns to pre-checkout after login when the intent exists', async () => {
+    const user = userEvent.setup()
+    sessionStorage.setItem(PRECHECKOUT_INTENT_KEY, 'precheckout')
+    auth.login.mockResolvedValue({ kind: 'authenticated', status: 200 })
+    renderVerify()
+
+    await user.type(screen.getByLabelText('Senha'), 'StrongPass-123')
+    await user.click(screen.getByRole('button', { name: 'Reenviar confirmação' }))
+
+    expect(await screen.findByText('Pré-checkout')).toBeInTheDocument()
   })
 })

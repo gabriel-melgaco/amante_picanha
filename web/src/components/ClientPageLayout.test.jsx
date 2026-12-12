@@ -1,6 +1,7 @@
 import { render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
-import { describe, expect, it } from 'vitest'
+import userEvent from '@testing-library/user-event'
+import { describe, expect, it, vi } from 'vitest'
 import ClientPageLayout from './ClientPageLayout.jsx'
 
 function renderLayout(props = {}) {
@@ -37,5 +38,21 @@ describe('ClientPageLayout', () => {
 
     expect(screen.getByRole('link', { name: 'Entrar' })).toHaveAttribute('href', '/account/login')
     expect(screen.queryByRole('main')).not.toBeInTheDocument()
+  })
+
+  it('marks the internal auth intent without changing the login destination', async () => {
+    const user = userEvent.setup()
+    const onAuthIntent = vi.fn()
+    renderLayout({
+      view: 'anonymous',
+      authState: { precheckout: true },
+      onAuthIntent,
+    })
+
+    const login = screen.getByRole('link', { name: 'Entrar' })
+    expect(login).toHaveAttribute('href', '/account/login')
+    await user.click(login)
+
+    expect(onAuthIntent).toHaveBeenCalledTimes(1)
   })
 })

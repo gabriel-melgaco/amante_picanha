@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useLocation } from 'react-router-dom'
 import { resetPassword, validateResetKey } from '../api/accounts.js'
+import { precheckoutState } from '../lib/precheckoutIntent.js'
 import { commonMessage } from '../auth/messages.js'
 import { useSensitiveKey } from '../auth/useSensitiveKey.js'
 import AccountLayout from '../components/AccountLayout.jsx'
@@ -8,6 +9,7 @@ import AuthAlert from '../components/AuthAlert.jsx'
 import PasswordField from '../components/PasswordField.jsx'
 
 export default function PasswordResetKey() {
+  const location = useLocation()
   const [key, clearKey] = useSensitiveKey('/account/password/reset')
   const [phase, setPhase] = useState(key ? 'validating' : 'invalid')
   const [preview, setPreview] = useState(null)
@@ -130,7 +132,13 @@ export default function PasswordResetKey() {
           <p>
             <Link className="account-link" to="/account/password/reset">Pedir novo link</Link>
             {' · '}
-            <Link className="account-link" to="/account/login">Entrar</Link>
+            <Link
+              className="account-link"
+              to="/account/login"
+              state={precheckoutState(location)}
+            >
+              Entrar
+            </Link>
           </p>
         )}
       >
@@ -145,7 +153,21 @@ export default function PasswordResetKey() {
     return (
       <AccountLayout
         title="Senha redefinida"
-        footer={<p><Link className="account-link" to="/account/login">Entrar</Link></p>}
+        footer={(
+          <p>
+            <Link
+              className="account-link"
+              to="/account/login"
+              state={precheckoutState(location)}
+            >
+              Entrar
+            </Link>
+            {' · '}
+            <Link className="account-link" to="/pre-checkout">
+              Continuar para o pré-checkout
+            </Link>
+          </p>
+        )}
       >
         <AuthAlert tone="success" autoFocus>
           Senha redefinida. Entre com a nova senha para acessar sua conta.
@@ -162,7 +184,13 @@ export default function PasswordResetKey() {
           <p>
             <Link className="account-link" to="/account/password/reset">Pedir novo link</Link>
             {' · '}
-            <Link className="account-link" to="/account/login">Entrar</Link>
+            <Link
+              className="account-link"
+              to="/account/login"
+              state={precheckoutState(location)}
+            >
+              Entrar
+            </Link>
           </p>
         )}
       >
@@ -177,7 +205,13 @@ export default function PasswordResetKey() {
     return (
       <AccountLayout
         title="Redefinir senha"
-        footer={<p><Link className="account-link" to="/account/login">Entrar</Link></p>}
+        footer={<p><Link
+              className="account-link"
+              to="/account/login"
+              state={precheckoutState(location)}
+            >
+              Entrar
+            </Link></p>}
       >
         <AuthAlert tone="error" autoFocus>{alert}</AuthAlert>
         <div className="account-actions">
@@ -193,7 +227,13 @@ export default function PasswordResetKey() {
     <AccountLayout
       title="Redefinir senha"
       intro="Escolha uma nova senha. O link é de uso único."
-      footer={<p><Link className="account-link" to="/account/login">Entrar</Link></p>}
+      footer={<p><Link
+              className="account-link"
+              to="/account/login"
+              state={precheckoutState(location)}
+            >
+              Entrar
+            </Link></p>}
     >
       <p className="account-pending">
         Conta: <strong>{preview?.user?.email ?? preview?.user?.display}</strong>

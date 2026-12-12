@@ -19,6 +19,9 @@ export default function ClientPageLayout({
   error,
   onRetry,
   children,
+  before,
+  authState,
+  onAuthIntent,
   embedded = false,
 }) {
   const [pending, setPending] = useState(false)
@@ -50,16 +53,35 @@ export default function ClientPageLayout({
     body = (
       <p className="account-pending">
         Entre para acessar seus dados de compra.{' '}
-        <Link className="account-link" to="/account/login">Entrar</Link>
+        <Link
+          className="account-link"
+          to="/account/login"
+          state={authState}
+          onClick={onAuthIntent}
+        >
+          Entrar
+        </Link>
         {' · '}
-        <Link className="account-link" to="/account/signup">Criar conta</Link>
+        <Link
+          className="account-link"
+          to="/account/signup"
+          state={authState}
+          onClick={onAuthIntent}
+        >
+          Criar conta
+        </Link>
       </p>
     )
   } else if (view === 'verification') {
     body = (
       <p className="account-pending">
         Confirme seu e-mail para continuar.{' '}
-        <Link className="account-link" to="/account/verify-email">
+        <Link
+          className="account-link"
+          to="/account/verify-email"
+          state={authState}
+          onClick={onAuthIntent}
+        >
           Ver instruções de confirmação
         </Link>
       </p>
@@ -131,6 +153,7 @@ export default function ClientPageLayout({
           <h2 id={titleId}>{title}</h2>
           {intro && <p className="account-intro">{intro}</p>}
         </header>
+        {before}
         {body}
       </section>
     )
@@ -149,6 +172,7 @@ export default function ClientPageLayout({
         </p>
       )}
     >
+      {before}
       {body}
     </AccountLayout>
   )

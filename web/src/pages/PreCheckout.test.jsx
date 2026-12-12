@@ -1,0 +1,812 @@
+import { render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import PreCheckout from './PreCheckout.jsx'
+import {
+  PRECHECKOUT_INTENT_KEY,
+  clearPrecheckoutIntent,
+} from '../lib/precheckoutIntent.js'
+
+let auth
+let cart
+
+vi.mock('../auth/useAuth.js', () => ({
+  useAuth: () => auth,
+}))
+
+vi.mock('../lib/CartContext.jsx', () => ({
+  useCart: () => cart,
+}))
+
+vi.mock('../api/clients.js', () => ({
+  confirmClientProfile: vi.fn(),
+  createAddress: vi.fn(),
+  fetchAddress: vi.fn(),
+  fetchAddresses: vi.fn(),
+  fetchClientProfile: vi.fn(),
+  fetchReadiness: vi.fn(),
+  lookupPostalCode: vi.fn(),
+  reviewCheckout: vi.fn(),
+  updateAddress: vi.fn(),
+  updateClientProfile: vi.fn(),
+}))
+
+import {
+  createAddress,
+  fetchAddress,
+  fetchAddresses,
+  fetchClientProfile,
+  fetchReadiness,
+  lookupPostalCode,
+  reviewCheckout,
+  updateAddress,
+  updateClientProfile,
+} from '../api/clients.js'
+import { CLIENTS_CHANGED_EVENT } from '../lib/clientEvents.js'
+
+const PRODUCT = {
+  id: 1,
+  slug: 'faca-teste',
+  name: 'Faca Teste',
+  detail: '8″ · Teste',
+  price: '100.00',
+  image: '',
+  category: 'facas',
+}
+
+const PROFILE = {
+  id: 7,
+  person_type: 'PF',
+  document_masked: '***.***.***-25',
+  identity_locked: true,
+  full_name: 'Ana Exemplo',
+  phone: '11912345678',
+  created_at: '2026-12-11T12:00:00+00:00',
+  updated_at: '2026-12-11T12:00:00+00:00',
+}
+
+const HOME = {
+  id: 3,
+  label: 'Casa',
+  postal_code: '01310100',
+  street: 'Avenida Exemplo',
+  number: '1000',
+  no_number: false,
+  complement: '',
+  district: 'Centro',
+  city: 'São Paulo',
+  state: 'SP',
+  created_at: '2026-12-11T12:00:00+00:00',
+  updated_at: '2026-12-11T12:00:00+00:00',
+}
+
+const WORK = {
+  ...HOME,
+  id: 4,
+  label: 'Trabalho',
+  street: 'Rua Dois',
+  number: '',
+  no_number: true,
+  district: 'Bela Vista',
+  city: 'Campinas',
+}
+
+const NEW_ADDRESS = {
+  ...HOME,
+  id: 9,
+  label: 'Novo',
+  street: 'Rua Nova',
+}
+
+function makeCart(quantities = { [PRODUCT.slug]: 2 }) {
+  return {
+    productBySlug: new Map([[PRODUCT.slug, PRODUCT]]),
+    quantities,
+    units: Object.values(quantities).reduce((sum, count) => sum + count, 0),
+    subtotalCents: 20000,
+  }
+}
+
+function listResponse(results, page = 1, hasMore = false) {
+  return {
+    kind: 'ok',
+    status: 200,
+    results,
+    page,
+    pageSize: 20,
+    hasMore,
+  }
+}
+
+function pageTree(props, onRetryCatalog) {
+  return (
+    <MemoryRouter initialEntries={['/pre-checkout']}>
+      <Routes>
+        <Route
+          path="/pre-checkout"
+          element={(
+            <PreCheckout
+              catalogStatus="success"
+              onRetryCatalog={onRetryCatalog}
+              {...props}
+            />
+          )}
+        />
+        <Route path="/" element={<p>Catálogo</p>} />
+        <Route path="/account/login" element={<p>Tela de entrar</p>} />
+        <Route path="/account/signup" element={<p>Criar conta</p>} />
+        <Route path="/account/verify-email" element={<p>Confirmar e-mail</p>} />
+      </Routes>
+    </MemoryRouter>
+  )
+}
+
+function renderPage(props = {}) {
+  const onRetryCatalog = vi.fn()
+  const result = render(pageTree(props, onRetryCatalog))
+  return {
+    ...result,
+    onRetryCatalog,
+    rerenderPage: nextProps => result.rerender(
+      pageTree({ ...props, ...nextProps }, onRetryCatalog),
+    ),
+  }
+}
+
+async function selectAddress(user, label = 'Casa') {
+  await user.click(screen.getByRole('button', { name: `Selecionar endereço ${label}` }))
+}
+
+async function requestReview(user) {
+  await user.click(screen.getByRole('button', { name: 'Revisar dados' }))
+}
+
+async function fillManualAddress(user) {
+  await user.type(screen.getByLabelText('Logradouro'), 'Rua Nova')
+  await user.type(screen.getByLabelText('Número'), '10')
+  await user.type(screen.getByLabelText('Bairro'), 'Centro')
+  await user.type(screen.getByLabelText('Cidade'), 'São Paulo')
+  await user.selectOptions(screen.getByLabelText('UF'), 'SP')
+}
+
+beforeEach(() => {
+  vi.resetAllMocks()
+  clearPrecheckoutIntent()
+  sessionStorage.clear()
+  auth = {
+    status: 'authenticated',
+    user: {
+      id: 1,
+      email: 'ana@example.invalid',
+      display_name: 'Ana Exemplo',
+    },
+    capabilities: {},
+    verificationRequired: false,
+    refresh: vi.fn().mockResolvedValue({ status: 'authenticated' }),
+  }
+  cart = makeCart()
+  fetchClientProfile.mockResolvedValue({ kind: 'ok', status: 200, profile: PROFILE })
+  fetchAddresses.mockResolvedValue(listResponse([]))
+  fetchReadiness.mockResolvedValue({
+    kind: 'ok',
+    status: 200,
+    ready: true,
+    missing: [],
+  })
+  lookupPostalCode.mockResolvedValue({ kind: 'unavailable', status: 503 })
+  createAddress.mockResolvedValue({
+    kind: 'ok',
+    status: 201,
+    address: NEW_ADDRESS,
+  })
+  updateAddress.mockResolvedValue({ kind: 'ok', status: 200, address: HOME })
+  updateClientProfile.mockResolvedValue({
+    kind: 'ok',
+    status: 200,
+    profile: { ...PROFILE, phone: '1132345678' },
+  })
+  fetchAddress.mockResolvedValue({ kind: 'ok', status: 200, address: HOME })
+  reviewCheckout.mockResolvedValue({
+    kind: 'ok',
+    status: 200,
+    ready: true,
+    profile: PROFILE,
+    address: HOME,
+  })
+})
+
+describe('PreCheckout cart and catalog states', () => {
+  it('shows empty-cart guidance and a catalog link without login', async () => {
+    cart = makeCart({})
+    renderPage()
+
+    expect(await screen.findByText('Seu carrinho está vazio.')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Voltar ao catálogo' })).toHaveAttribute('href', '/')
+    expect(screen.queryByRole('link', { name: 'Entrar' })).not.toBeInTheDocument()
+  })
+
+  it('does not treat catalog loading or error as a valid empty cart', async () => {
+    const loading = renderPage({ catalogStatus: 'loading' })
+    expect(screen.getByText('Carregando o catálogo…')).toBeInTheDocument()
+    expect(screen.queryByText('Seu carrinho está vazio.')).not.toBeInTheDocument()
+    expect(cart.quantities).toEqual({ [PRODUCT.slug]: 2 })
+    loading.unmount()
+
+    const error = renderPage({ catalogStatus: 'error' })
+    expect(screen.getByText('Não foi possível carregar o catálogo.')).toBeInTheDocument()
+    expect(screen.queryByText('Seu carrinho está vazio.')).not.toBeInTheDocument()
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Tentar de novo' }))
+    expect(error.onRetryCatalog).toHaveBeenCalledTimes(1)
+    expect(cart.quantities).toEqual({ [PRODUCT.slug]: 2 })
+  })
+})
+
+describe('PreCheckout identification and buyer data', () => {
+  it('marks the fixed intent and shows the existing login/signup links when anonymous', async () => {
+    auth.status = 'anonymous'
+    renderPage()
+
+    expect(await screen.findByRole('link', { name: 'Entrar' })).toHaveAttribute('href', '/account/login')
+    expect(screen.getByRole('link', { name: 'Criar conta' })).toHaveAttribute('href', '/account/signup')
+    await waitFor(() => {
+      expect(sessionStorage.getItem(PRECHECKOUT_INTENT_KEY)).toBe('precheckout')
+    })
+  })
+
+  it('keeps the existing email-confirmation route when verification is required', async () => {
+    auth.status = 'anonymous'
+    auth.verificationRequired = true
+    renderPage()
+
+    expect(await screen.findByRole('link', { name: 'Ver instruções de confirmação' }))
+      .toHaveAttribute('href', '/account/verify-email')
+  })
+
+  it('renders the existing profile form when the buyer has no profile', async () => {
+    fetchClientProfile.mockResolvedValue({ kind: 'ok', status: 200, profile: null })
+    renderPage()
+
+    expect(await screen.findByRole('heading', { name: 'Confirme seu cadastro comercial' })).toBeInTheDocument()
+    expect(screen.queryByText('Dados revisados')).not.toBeInTheDocument()
+  })
+
+  it('shows masked buyer data without asking a complete buyer to fill the form again', async () => {
+    const user = userEvent.setup()
+    renderPage()
+
+    expect(await screen.findByText('Pessoa física (PF)')).toBeInTheDocument()
+    expect(screen.getByText('***.***.***-25')).toBeInTheDocument()
+    expect(screen.getByText('11912345678')).toBeInTheDocument()
+    expect(screen.queryByLabelText('Nome completo')).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Editar dados' }))
+    expect(await screen.findByRole('heading', { name: 'Dados confirmados' })).toBeInTheDocument()
+    expect(screen.getByLabelText('Nome completo')).toHaveValue('Ana Exemplo')
+    expect(screen.getByRole('button', { name: 'Revisar dados' })).toBeDisabled()
+  })
+})
+
+describe('PreCheckout address shell', () => {
+  it('does not select the first address and exposes real pagination', async () => {
+    const user = userEvent.setup()
+    fetchAddresses
+      .mockResolvedValueOnce(listResponse([HOME], 1, true))
+      .mockResolvedValueOnce(listResponse([WORK], 2, false))
+    renderPage()
+
+    expect(await screen.findByRole('heading', { name: 'Endereço' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Selecionar endereço Casa' }))
+      .toHaveAttribute('aria-pressed', 'false')
+    expect(screen.getByRole('button', { name: 'Revisar dados' })).toBeDisabled()
+
+    await user.click(screen.getByRole('button', { name: 'Próxima' }))
+    expect(await screen.findByRole('button', { name: 'Selecionar endereço Trabalho' })).toBeInTheDocument()
+    expect(screen.getByText('Página 2')).toBeInTheDocument()
+  })
+
+  it('shows a newly created address for explicit selection without auto-selecting it', async () => {
+    const user = userEvent.setup()
+    fetchAddresses
+      .mockResolvedValueOnce(listResponse([]))
+      .mockResolvedValue(listResponse([NEW_ADDRESS]))
+    renderPage()
+
+    expect(await screen.findByText('Você ainda não tem endereços.')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Adicionar endereço' }))
+    await user.type(screen.getByLabelText('CEP'), '01310-100')
+    await fillManualAddress(user)
+    await user.click(screen.getByRole('button', { name: 'Salvar endereço' }))
+
+    expect(await screen.findByText('Adicionado agora')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Selecionar endereço recém-adicionado Novo' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Revisar dados' })).toBeDisabled()
+  })
+})
+
+describe('PreCheckout navigation shell', () => {
+  it('is reachable directly and focuses the page heading with identifiable steps', async () => {
+    renderPage()
+
+    const heading = await screen.findByRole('heading', { name: 'Pré-checkout' })
+    await waitFor(() => expect(heading).toHaveFocus())
+    const steps = screen.getByRole('list', { name: 'Etapas do pré-checkout' })
+    const current = within(steps).getAllByRole('listitem').filter(
+      item => item.getAttribute('aria-current') === 'step',
+    )
+    expect(current).toHaveLength(1)
+    expect(current[0]).toHaveTextContent('Endereço')
+  })
+})
+
+describe('PreCheckout review', () => {
+  async function prepareReview(user) {
+    fetchAddresses.mockResolvedValue(listResponse([HOME, WORK]))
+    renderPage()
+    expect(await screen.findByRole('button', { name: 'Selecionar endereço Casa' })).toBeInTheDocument()
+    await selectAddress(user, 'Casa')
+    await requestReview(user)
+  }
+
+  it('only reviews after an explicit selection', async () => {
+    const user = userEvent.setup()
+    fetchAddresses.mockResolvedValue(listResponse([HOME]))
+    renderPage()
+    await screen.findByRole('button', { name: 'Selecionar endereço Casa' })
+
+    expect(screen.getByRole('button', { name: 'Revisar dados' })).toBeDisabled()
+    expect(reviewCheckout).not.toHaveBeenCalled()
+
+    await selectAddress(user)
+    expect(screen.getByRole('button', { name: 'Revisar dados' })).toBeEnabled()
+  })
+
+  it('posts the selected id and shows Dados revisados with current items', async () => {
+    const user = userEvent.setup()
+    await prepareReview(user)
+
+    expect(await screen.findByRole('heading', { name: 'Dados revisados' })).toBeInTheDocument()
+    expect(reviewCheckout).toHaveBeenCalledWith(3, expect.anything())
+    expect(screen.getByText('Pessoa física (PF)')).toBeInTheDocument()
+    expect(screen.getByText('***.***.***-25')).toBeInTheDocument()
+    expect(screen.getByText('11912345678')).toBeInTheDocument()
+    expect(screen.getByText(/Avenida Exemplo/)).toBeInTheDocument()
+    expect(screen.getByText(/Faca Teste/)).toBeInTheDocument()
+    expect(screen.getByText('Subtotal ilustrativo')).toBeInTheDocument()
+    expect(screen.getByText('A compra ainda não foi realizada.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Editar dados' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Editar endereço' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Voltar ao carrinho' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Pagar|Finalizar compra/i })).not.toBeInTheDocument()
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Dados revisados' })).toHaveFocus())
+  })
+
+  it('invalidates a ready review when the cart quantity changes', async () => {
+    const user = userEvent.setup()
+    fetchAddresses.mockResolvedValue(listResponse([HOME]))
+    const view = renderPage()
+    await screen.findByRole('button', { name: 'Selecionar endereço Casa' })
+    await selectAddress(user)
+    await requestReview(user)
+    await screen.findByRole('heading', { name: 'Dados revisados' })
+
+    cart = makeCart({ [PRODUCT.slug]: 4 })
+    view.rerenderPage()
+
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Dados revisados' })).not.toBeInTheDocument())
+    expect(screen.getByText(/itens do carrinho mudaram/i)).toBeInTheDocument()
+  })
+
+  it('invalidates after a confirmed profile save', async () => {
+    const user = userEvent.setup()
+    fetchAddresses.mockResolvedValue(listResponse([HOME]))
+    renderPage()
+    await screen.findByRole('button', { name: 'Selecionar endereço Casa' })
+    await selectAddress(user)
+    await requestReview(user)
+    await screen.findByRole('heading', { name: 'Dados revisados' })
+
+    await user.click(screen.getByRole('button', { name: 'Editar dados' }))
+    const phone = screen.getByLabelText('Telefone com DDD')
+    await user.clear(phone)
+    await user.type(phone, '(11) 3234-5678')
+    await user.click(screen.getByRole('button', { name: 'Salvar alterações' }))
+
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Dados revisados' })).not.toBeInTheDocument())
+    expect(screen.getByText('Dados atualizados.')).toBeInTheDocument()
+  })
+
+  it('invalidates after a confirmed selected-address edit', async () => {
+    const user = userEvent.setup()
+    fetchAddresses.mockResolvedValue(listResponse([HOME]))
+    updateAddress.mockResolvedValue({
+      kind: 'ok',
+      status: 200,
+      address: { ...HOME, city: 'Campinas' },
+    })
+    renderPage()
+    await screen.findByRole('button', { name: 'Selecionar endereço Casa' })
+    await selectAddress(user)
+    await requestReview(user)
+    await screen.findByRole('heading', { name: 'Dados revisados' })
+
+    await user.click(screen.getByRole('button', { name: 'Editar endereço' }))
+    const city = screen.getByLabelText('Cidade')
+    await user.clear(city)
+    await user.type(city, 'Campinas')
+    await user.click(screen.getByRole('button', { name: 'Salvar endereço' }))
+
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Dados revisados' })).not.toBeInTheDocument())
+    expect(screen.getByText('Endereço atualizado.')).toBeInTheDocument()
+  })
+
+  it('invalidates and clears selection after an uncertain selected-address edit', async () => {
+    const user = userEvent.setup()
+    fetchAddresses.mockResolvedValue(listResponse([HOME]))
+    renderPage()
+    await screen.findByRole('button', { name: 'Selecionar endereço Casa' })
+    await selectAddress(user)
+    await requestReview(user)
+    await screen.findByRole('heading', { name: 'Dados revisados' })
+    updateAddress.mockResolvedValue({ kind: 'network', status: 0 })
+
+    await user.click(screen.getByRole('button', { name: 'Editar endereço' }))
+    const city = screen.getByLabelText('Cidade')
+    await user.clear(city)
+    await user.type(city, 'Campinas')
+    await user.click(screen.getByRole('button', { name: 'Salvar endereço' }))
+
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Dados revisados' })).not.toBeInTheDocument())
+    expect(screen.queryByText(/Endereço selecionado/)).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Revisar dados' })).toBeDisabled()
+  })
+
+  it('invalidates and blocks review after an uncertain profile edit', async () => {
+    const user = userEvent.setup()
+    fetchAddresses.mockResolvedValue(listResponse([HOME]))
+    renderPage()
+    await screen.findByRole('button', { name: 'Selecionar endereço Casa' })
+    await selectAddress(user)
+    await requestReview(user)
+    await screen.findByRole('heading', { name: 'Dados revisados' })
+    updateClientProfile.mockResolvedValue({ kind: 'network', status: 0 })
+
+    await user.click(screen.getByRole('button', { name: 'Editar dados' }))
+    const phone = screen.getByLabelText('Telefone com DDD')
+    await user.clear(phone)
+    await user.type(phone, '(11) 3234-5678')
+    await user.click(screen.getByRole('button', { name: 'Salvar alterações' }))
+
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Dados revisados' })).not.toBeInTheDocument())
+    expect(screen.getByRole('button', { name: 'Revisar dados' })).toBeDisabled()
+
+    updateClientProfile.mockResolvedValue({
+      kind: 'ok',
+      status: 200,
+      profile: { ...PROFILE, phone: '1132345678' },
+    })
+    await user.click(screen.getByRole('button', { name: 'Revisar e salvar os dados novamente' }))
+    const retryPhone = await screen.findByLabelText('Telefone com DDD')
+    await user.clear(retryPhone)
+    await user.type(retryPhone, '(11) 3234-5678')
+    await user.click(screen.getByRole('button', { name: 'Salvar alterações' }))
+
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Revisar dados' })).toBeEnabled())
+  })
+
+  it('does not let a review replace an open address editor', async () => {
+    const user = userEvent.setup()
+    fetchAddresses.mockResolvedValue(listResponse([HOME]))
+    let resolveReview
+    reviewCheckout.mockReturnValue(new Promise(resolve => { resolveReview = resolve }))
+    renderPage()
+    await screen.findByRole('button', { name: 'Selecionar endereço Casa' })
+    await selectAddress(user)
+    await requestReview(user)
+    await user.click(screen.getByRole('button', { name: 'Editar endereço Casa' }))
+
+    expect(await screen.findByRole('heading', { name: 'Editar endereço' })).toBeInTheDocument()
+    resolveReview({
+      kind: 'ok',
+      status: 200,
+      ready: true,
+      profile: PROFILE,
+      address: HOME,
+    })
+
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Dados revisados' })).not.toBeInTheDocument())
+    expect(screen.getByRole('heading', { name: 'Editar endereço' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Revisar dados' })).toBeDisabled()
+  })
+
+  it('invalidates on a global profile change and reloads account data', async () => {
+    const user = userEvent.setup()
+    fetchAddresses.mockResolvedValue(listResponse([HOME]))
+    renderPage()
+    await screen.findByRole('button', { name: 'Selecionar endereço Casa' })
+    await selectAddress(user)
+    await requestReview(user)
+    await screen.findByRole('heading', { name: 'Dados revisados' })
+    const reads = fetchClientProfile.mock.calls.length
+
+    window.dispatchEvent(new CustomEvent(CLIENTS_CHANGED_EVENT, {
+      detail: { kind: 'profile', id: null, uncertain: false },
+    }))
+
+    await waitFor(() => expect(fetchClientProfile).toHaveBeenCalledTimes(reads + 1))
+    expect(screen.queryByRole('heading', { name: 'Dados revisados' })).not.toBeInTheDocument()
+  })
+
+  it('re-reads the chosen address and invalidates on a global address change', async () => {
+    const user = userEvent.setup()
+    fetchAddresses.mockResolvedValue(listResponse([HOME]))
+    fetchAddress.mockResolvedValue({
+      kind: 'ok',
+      status: 200,
+      address: { ...HOME, street: 'Rua Atualizada' },
+    })
+    renderPage()
+    await screen.findByRole('button', { name: 'Selecionar endereço Casa' })
+    await selectAddress(user)
+    await requestReview(user)
+    await screen.findByRole('heading', { name: 'Dados revisados' })
+
+    window.dispatchEvent(new CustomEvent(CLIENTS_CHANGED_EVENT, {
+      detail: { kind: 'address', id: HOME.id, uncertain: false },
+    }))
+
+    await waitFor(() => expect(fetchAddress).toHaveBeenCalledWith(HOME.id))
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Dados revisados' })).not.toBeInTheDocument())
+    expect(await screen.findByRole('button', { name: 'Selecionar endereço Casa' }))
+      .toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('clears the selection on a global uncertain selected-address event', async () => {
+    const user = userEvent.setup()
+    fetchAddresses.mockResolvedValue(listResponse([HOME]))
+    renderPage()
+    await screen.findByRole('button', { name: 'Selecionar endereço Casa' })
+    await selectAddress(user)
+    await requestReview(user)
+    await screen.findByRole('heading', { name: 'Dados revisados' })
+
+    window.dispatchEvent(new CustomEvent(CLIENTS_CHANGED_EVENT, {
+      detail: { kind: 'address', id: HOME.id, uncertain: true },
+    }))
+
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Dados revisados' })).not.toBeInTheDocument())
+    expect(screen.queryByText(/Endereço selecionado/)).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Revisar dados' })).toBeDisabled()
+  })
+
+  it('ignores a delayed review A after review B', async () => {
+    const user = userEvent.setup()
+    fetchAddresses.mockResolvedValue(listResponse([HOME, WORK]))
+    const pending = new Map()
+    reviewCheckout.mockImplementation(id => new Promise(resolve => {
+      pending.set(id, resolve)
+    }))
+    renderPage()
+    await screen.findByRole('button', { name: 'Selecionar endereço Casa' })
+
+    await selectAddress(user, 'Casa')
+    await requestReview(user)
+    await selectAddress(user, 'Trabalho')
+    await requestReview(user)
+
+    pending.get(WORK.id)({
+      kind: 'ok',
+      status: 200,
+      ready: true,
+      profile: PROFILE,
+      address: WORK,
+    })
+    await screen.findByRole('heading', { name: 'Dados revisados' })
+    pending.get(HOME.id)({
+      kind: 'ok',
+      status: 200,
+      ready: true,
+      profile: PROFILE,
+      address: HOME,
+    })
+
+    await waitFor(() => expect(screen.getByText(/Rua Dois/)).toBeInTheDocument())
+    expect(screen.queryByText(/Avenida Exemplo/)).not.toBeInTheDocument()
+  })
+
+  it('clears selection and reloads the list on review 404', async () => {
+    const user = userEvent.setup()
+    fetchAddresses.mockResolvedValue(listResponse([HOME]))
+    reviewCheckout.mockResolvedValue({ kind: 'not_found', status: 404, code: 'not_found' })
+    renderPage()
+    await screen.findByRole('button', { name: 'Selecionar endereço Casa' })
+    await selectAddress(user)
+    await requestReview(user)
+
+    expect(await screen.findByText(/endereço escolhido não foi encontrado/i)).toBeInTheDocument()
+    expect(screen.queryByText(/Endereço selecionado/)).not.toBeInTheDocument()
+    expect(fetchAddresses.mock.calls.length).toBeGreaterThan(1)
+  })
+
+  it('shows safe guidance for incomplete profile or address', async () => {
+    const user = userEvent.setup()
+    fetchAddresses.mockResolvedValue(listResponse([HOME]))
+    reviewCheckout.mockResolvedValue({
+      kind: 'address_incomplete',
+      status: 409,
+      code: 'address_incomplete',
+      fields: { number: ['Dados incompletos.'] },
+    })
+    renderPage()
+    await screen.findByRole('button', { name: 'Selecionar endereço Casa' })
+    await selectAddress(user)
+    await requestReview(user)
+
+    expect(await screen.findByText(/Complete o endereço escolhido/i)).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Dados revisados' })).not.toBeInTheDocument()
+  })
+
+  it('shows safe guidance for an incomplete profile', async () => {
+    const user = userEvent.setup()
+    fetchAddresses.mockResolvedValue(listResponse([HOME]))
+    reviewCheckout.mockResolvedValue({
+      kind: 'profile_incomplete',
+      status: 409,
+      code: 'profile_incomplete',
+      fields: { phone: ['Dados incompletos.'] },
+    })
+    renderPage()
+    await screen.findByRole('button', { name: 'Selecionar endereço Casa' })
+    await selectAddress(user)
+    await requestReview(user)
+
+    expect(await screen.findByText(/Complete os dados do comprador/i)).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Dados revisados' })).not.toBeInTheDocument()
+  })
+
+  it('keeps the selection on a review timeout', async () => {
+    const user = userEvent.setup()
+    fetchAddresses.mockResolvedValue(listResponse([HOME]))
+    reviewCheckout.mockResolvedValue({ kind: 'timeout', status: 0 })
+    renderPage()
+    await screen.findByRole('button', { name: 'Selecionar endereço Casa' })
+    await selectAddress(user)
+    await requestReview(user)
+
+    expect(await screen.findByText(/Não foi possível revisar os dados agora/i)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Selecionar endereço Casa' }))
+      .toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('reloads the session on review 401 without claiming success', async () => {
+    const user = userEvent.setup()
+    fetchAddresses.mockResolvedValue(listResponse([HOME]))
+    reviewCheckout.mockResolvedValue({ kind: 'anonymous', status: 401 })
+    renderPage()
+    const reads = fetchClientProfile.mock.calls.length
+    await screen.findByRole('button', { name: 'Selecionar endereço Casa' })
+    await selectAddress(user)
+    await requestReview(user)
+
+    await waitFor(() => expect(fetchClientProfile.mock.calls.length).toBeGreaterThan(reads))
+    expect(screen.queryByRole('heading', { name: 'Dados revisados' })).not.toBeInTheDocument()
+  })
+
+  it('shows the security-session message on review CSRF without success', async () => {
+    const user = userEvent.setup()
+    fetchAddresses.mockResolvedValue(listResponse([HOME]))
+    reviewCheckout.mockResolvedValue({ kind: 'csrf', status: 403 })
+    renderPage()
+    await screen.findByRole('button', { name: 'Selecionar endereço Casa' })
+    await selectAddress(user)
+    await requestReview(user)
+
+    expect(await screen.findByText(/sessão de segurança expirou/i)).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Dados revisados' })).not.toBeInTheDocument()
+  })
+
+  it('keeps the selection and cart on review 503 and retries only the read', async () => {
+    const user = userEvent.setup()
+    fetchAddresses.mockResolvedValue(listResponse([HOME]))
+    reviewCheckout
+      .mockResolvedValueOnce({ kind: 'disabled', status: 503 })
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        status: 200,
+        ready: true,
+        profile: PROFILE,
+        address: HOME,
+      })
+    renderPage()
+    await screen.findByRole('button', { name: 'Selecionar endereço Casa' })
+    await selectAddress(user)
+    await requestReview(user)
+
+    expect(await screen.findByText(/Não foi possível revisar os dados agora/i)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Selecionar endereço Casa' })).toHaveAttribute('aria-pressed', 'true')
+    expect(createAddress).not.toHaveBeenCalled()
+    expect(updateAddress).not.toHaveBeenCalled()
+    expect(updateClientProfile).not.toHaveBeenCalled()
+
+    await user.click(screen.getByRole('button', { name: 'Tentar revisar novamente' }))
+    expect(await screen.findByRole('heading', { name: 'Dados revisados' })).toBeInTheDocument()
+  })
+
+  it('opens the selected address for editing even when it is not on the current page', async () => {
+    const user = userEvent.setup()
+    fetchAddresses
+      .mockResolvedValueOnce(listResponse([WORK], 1, true))
+      .mockResolvedValueOnce(listResponse([HOME], 2, false))
+      .mockResolvedValue(listResponse([WORK], 1, true))
+    renderPage()
+    await screen.findByRole('button', { name: 'Selecionar endereço Trabalho' })
+    await user.click(screen.getByRole('button', { name: 'Próxima' }))
+    await screen.findByRole('button', { name: 'Selecionar endereço Casa' })
+    await selectAddress(user)
+    await requestReview(user)
+    await screen.findByRole('heading', { name: 'Dados revisados' })
+
+    await user.click(screen.getByRole('button', { name: 'Editar endereço' }))
+
+    expect(await screen.findByRole('heading', { name: 'Editar endereço' })).toBeInTheDocument()
+    expect(fetchAddress).toHaveBeenCalledWith(HOME.id, expect.anything())
+    expect(screen.getByDisplayValue('Avenida Exemplo')).toBeInTheDocument()
+  })
+
+  it('opens the existing cart dialog from the reviewed stage', async () => {
+    const user = userEvent.setup()
+    fetchAddresses.mockResolvedValue(listResponse([HOME]))
+    renderPage()
+    await screen.findByRole('button', { name: 'Selecionar endereço Casa' })
+    await selectAddress(user)
+    await requestReview(user)
+    await screen.findByRole('heading', { name: 'Dados revisados' })
+    const dialog = document.createElement('dialog')
+    dialog.id = 'cart'
+    document.body.append(dialog)
+    const show = vi.spyOn(dialog, 'showModal')
+
+    await user.click(screen.getByRole('button', { name: 'Voltar ao carrinho' }))
+
+    expect(show).toHaveBeenCalledTimes(1)
+    dialog.remove()
+  })
+
+  it('clears selection and review on logout', async () => {
+    const user = userEvent.setup()
+    fetchAddresses.mockResolvedValue(listResponse([HOME]))
+    const view = renderPage()
+    await screen.findByRole('button', { name: 'Selecionar endereço Casa' })
+    await selectAddress(user)
+    await requestReview(user)
+    await screen.findByRole('heading', { name: 'Dados revisados' })
+
+    auth.status = 'anonymous'
+    auth.user = null
+    view.rerenderPage()
+
+    expect(await screen.findByRole('link', { name: 'Entrar' })).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Dados revisados' })).not.toBeInTheDocument()
+  })
+
+  it('clears selection and review when a different account becomes active', async () => {
+    const user = userEvent.setup()
+    fetchAddresses.mockResolvedValue(listResponse([HOME]))
+    const view = renderPage()
+    await screen.findByRole('button', { name: 'Selecionar endereço Casa' })
+    await selectAddress(user)
+    await requestReview(user)
+    await screen.findByRole('heading', { name: 'Dados revisados' })
+
+    auth.user = {
+      id: 2,
+      email: 'other@example.invalid',
+      display_name: 'Outra Pessoa',
+    }
+    view.rerenderPage()
+
+    expect(await screen.findByText('Pessoa física (PF)')).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Dados revisados' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Revisar dados' })).toBeDisabled()
+  })
+})

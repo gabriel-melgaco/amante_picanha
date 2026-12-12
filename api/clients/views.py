@@ -36,17 +36,20 @@ from .postal_codes import (
     lookup_postal_code,
 )
 from .services import (
+    AddressIncomplete,
     AddressNotFound,
     ClientServiceError,
     DocumentAlreadyInUse,
     InactiveAccount,
     ProfileAlreadyConfirmed,
+    ProfileIncomplete,
     ProfileNotFound,
     checkout_readiness,
     confirm_client_profile,
     create_address,
     get_owned_address,
     list_addresses,
+    review_checkout_selection,
     update_address,
     update_client_profile,
 )
@@ -96,6 +99,13 @@ def _service_error_response(exc, *, address=False):
     if isinstance(exc, ValueError):
         return error_response(400, "validation_error", "Dados inválidos.")
     raise exc
+
+
+def _incomplete_fields(fields):
+    return {
+        field: ["Dados incompletos."]
+        for field in fields
+    }
 
 
 class ClientsAPIView(View):
@@ -366,6 +376,75 @@ class PostalCodeLookupView(ClientsAPIView):
                 "Consulta de CEP indisponível no momento.",
             )
         return private_json(data)
+
+
+class PreCheckoutReviewView(ClientsAPIView):
+    http_method_names = ["post"]
+
+    def post(self, request):
+        data, error = parse_json_object(request)
+        if error is not None:
+            return error
+
+        unknown = unknown_fields_errors(data, {"address_id"})
+        if unknown:
+            return field_error_response(unknown)
+        missing = required_fields_errors(data, ("address_id",))
+        if missing:
+            return field_error_response(missing)
+
+        address_id = data["address_id"]
+        if (
+            not isinstance(address_id, int)
+            or isinstance(address_id, bool)
+            or not 1 <= address_id <= 2**63 - 1
+        ):
+            return field_error_response(
+                {"address_id": ["ID de endereço inválido."]}
+            )
+
+        try:
+            review = review_checkout_selection(self.user, address_id)
+        except ProfileNotFound:
+            return error_response(
+                409,
+                "profile_required",
+                "É necessário confirmar o cadastro comercial.",
+            )
+        except ProfileIncomplete as exc:
+            return error_response(
+                409,
+                "profile_incomplete",
+                "Complete os dados do comprador.",
+                fields=_incomplete_fields(exc.fields),
+            )
+        except AddressIncomplete as exc:
+            return error_response(
+                409,
+                "address_incomplete",
+                "Complete o endereço escolhido.",
+                fields=_incomplete_fields(exc.fields),
+            )
+        except AddressNotFound:
+            return error_response(404, "not_found", "Endereço não encontrado.")
+        except InactiveAccount:
+            return error_response(
+                403, "account_inactive", "Conta inativa."
+            )
+        except DatabaseError:
+            return error_response(
+                409,
+                "request_conflict",
+                "Não foi possível concluir a operação.",
+            )
+
+        return private_json(
+            {
+                "ready": True,
+                "profile": serialize_profile(review.profile),
+                "address": serialize_address(review.address),
+            }
+        )
 
 
 class ReadinessView(ClientsAPIView):

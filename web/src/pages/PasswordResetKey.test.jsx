@@ -1,8 +1,12 @@
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import PasswordResetKey from './PasswordResetKey.jsx'
+import {
+  clearPrecheckoutIntent,
+  markPrecheckoutIntent,
+} from '../lib/precheckoutIntent.js'
 import { resetPassword, validateResetKey } from '../api/accounts.js'
 
 vi.mock('../api/accounts.js', () => ({
@@ -14,6 +18,8 @@ let replaceState
 
 beforeEach(() => {
   vi.clearAllMocks()
+  clearPrecheckoutIntent()
+  sessionStorage.clear()
   validateResetKey.mockResolvedValue({
     kind: 'valid',
     user: { email: 'user@example.com', display: 'user@example.com' },
@@ -26,13 +32,18 @@ afterEach(() => {
   replaceState.mockRestore()
 })
 
+function LocationProbe() {
+  const location = useLocation()
+  return <p>precheckout:{String(location.state?.precheckout === true)}</p>
+}
+
 function renderResetKey(path = '/account/password/reset/key/reset-key') {
   return render(
     <MemoryRouter initialEntries={[path]}>
       <Routes>
         <Route path="/account/password/reset/key/:key" element={<PasswordResetKey />} />
         <Route path="/account/password/reset" element={<p>Pedir novo link</p>} />
-        <Route path="/account/login" element={<p>Entrar</p>} />
+        <Route path="/account/login" element={<LocationProbe />} />
       </Routes>
     </MemoryRouter>,
   )
@@ -80,6 +91,22 @@ describe('PasswordResetKey', () => {
     expect(await screen.findByRole('status')).toHaveTextContent(/Senha redefinida/i)
     expect(screen.queryByLabelText('Nova senha')).not.toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Entrar' })).toHaveAttribute('href', '/account/login')
+    expect(screen.getByRole('link', { name: 'Continuar para o pré-checkout' }))
+      .toHaveAttribute('href', '/pre-checkout')
+  })
+
+  it('preserves the internal intent through the post-reset login link', async () => {
+    const user = userEvent.setup()
+    markPrecheckoutIntent()
+    renderResetKey()
+
+    await screen.findByRole('button', { name: 'Redefinir senha' })
+    await fillPasswords(user)
+    await user.click(screen.getByRole('button', { name: 'Redefinir senha' }))
+    await screen.findByRole('status')
+    await user.click(screen.getByRole('link', { name: 'Entrar' }))
+
+    expect(await screen.findByText('precheckout:true')).toBeInTheDocument()
   })
 
   it('shows invalid or expired key guidance', async () => {

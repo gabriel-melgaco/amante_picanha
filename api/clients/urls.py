@@ -26,5 +26,10 @@ urlpatterns = [
         views.PostalCodeLookupView.as_view(),
         name="postal-code",
     ),
+    path(
+        "pre-checkout/review/",
+        views.PreCheckoutReviewView.as_view(),
+        name="pre-checkout-review",
+    ),
     path("readiness/", views.ReadinessView.as_view(), name="readiness"),
 ]

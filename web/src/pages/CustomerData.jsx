@@ -9,6 +9,7 @@ import {
   buildProfileEditPayload,
   buildProfilePayload,
 } from '../lib/clientValidation.js'
+import { notifyClientsChanged } from '../lib/clientEvents.js'
 import AuthAlert from '../components/AuthAlert.jsx'
 import ClientPageLayout from '../components/ClientPageLayout.jsx'
 import FormField from '../components/FormField.jsx'
@@ -97,7 +98,7 @@ function AccountNotice({ notice, tone }) {
   return <AuthAlert tone={tone} autoFocus>{notice}</AuthAlert>
 }
 
-function ConfirmProfile({ user, onConfirmed, onNotice, onReload }) {
+export function ConfirmProfile({ user, onConfirmed, onNotice, onReload }) {
   const [personType, setPersonType] = useState('PF')
   const [values, setValues] = useState(emptyValues)
   const [fieldErrors, setFieldErrors] = useState({})
@@ -508,7 +509,13 @@ function ConfirmProfile({ user, onConfirmed, onNotice, onReload }) {
   )
 }
 
-function EditProfile({ profile, onSaved, onReload }) {
+export function EditProfile({
+  profile,
+  onSaved,
+  onReload,
+  onWriteUncertain,
+  notifyChanges = true,
+}) {
   const [values, setValues] = useState(() => editableProfileValues(profile))
   const [fieldErrors, setFieldErrors] = useState({})
   const [alert, setAlert] = useState('')
@@ -683,6 +690,10 @@ function EditProfile({ profile, onSaved, onReload }) {
       return
     }
     if (['network', 'timeout', 'server', 'invalid_response'].includes(result.kind)) {
+      onWriteUncertain?.()
+      if (notifyChanges) {
+        notifyClientsChanged('profile', null, { uncertain: true })
+      }
       setUncertain(payload)
       await readPersisted(payload)
       return
@@ -786,6 +797,7 @@ export default function CustomerData({ embedded = false }) {
   function handleSaved(profile, message, tone = 'success') {
     client.setProfile(profile)
     setNotice(message ? { message, tone } : null)
+    notifyClientsChanged('profile', null, { uncertain: tone === 'error' })
   }
 
   function handleNotice(message) {

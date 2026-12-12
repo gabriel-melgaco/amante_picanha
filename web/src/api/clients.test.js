@@ -8,6 +8,7 @@ import {
   fetchClientProfile,
   fetchReadiness,
   lookupPostalCode,
+  reviewCheckout,
   updateAddress,
   updateClientProfile,
 } from './clients.js'
@@ -506,6 +507,106 @@ describe('postal code lookup API', () => {
         kind: 'invalid_response',
         status: 200,
       })
+    }
+  })
+})
+
+describe('clients API pre-checkout review', () => {
+  it('posts only address_id with CSRF and validates the review envelope', async () => {
+    fetch
+      .mockResolvedValueOnce(csrfResponse())
+      .mockResolvedValueOnce(jsonResponse({
+        ready: true,
+        profile: PROFILE,
+        address: ADDRESS,
+      }))
+
+    const result = await reviewCheckout(3)
+
+    expect(result).toEqual({
+      kind: 'ok',
+      status: 200,
+      ready: true,
+      profile: PROFILE,
+      address: ADDRESS,
+    })
+    expect(fetch).toHaveBeenNthCalledWith(
+      2,
+      '/api/clients/pre-checkout/review/',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ address_id: 3 }),
+        headers: expect.objectContaining({ 'X-CSRFToken': 'csrf-token' }),
+      }),
+    )
+  })
+
+  it('rejects a review response for a different address or ready false', async () => {
+    const cases = [
+      { ready: true, profile: PROFILE, address: { ...ADDRESS, id: 99 } },
+      { ready: false, profile: PROFILE, address: ADDRESS },
+      { ready: true, profile: null, address: ADDRESS },
+      { ready: true, profile: { ...PROFILE, document_masked: null }, address: ADDRESS },
+    ]
+    for (const body of cases) {
+      resetAuthApiForTests()
+      fetch
+        .mockResolvedValueOnce(csrfResponse())
+        .mockResolvedValueOnce(jsonResponse(body))
+      expect(await reviewCheckout(3)).toEqual({
+        kind: 'invalid_response',
+        status: 200,
+      })
+    }
+  })
+
+  it('maps profile_required, profile_incomplete, address_incomplete and not_found', async () => {
+    const cases = [
+      [409, 'profile_required', 'profile_required'],
+      [409, 'profile_incomplete', 'profile_incomplete'],
+      [409, 'address_incomplete', 'address_incomplete'],
+      [404, 'not_found', 'not_found'],
+    ]
+    for (const [status, code, kind] of cases) {
+      resetAuthApiForTests()
+      fetch
+        .mockResolvedValueOnce(csrfResponse())
+        .mockResolvedValueOnce(jsonResponse({ code }, status))
+      expect(await reviewCheckout(3)).toMatchObject({ kind, status, code })
+    }
+  })
+
+  it('maps review 503, server and timeout without treating them as readiness', async () => {
+    resetAuthApiForTests()
+    fetch
+      .mockResolvedValueOnce(csrfResponse())
+      .mockResolvedValueOnce(jsonResponse({ code: 'authentication_api_disabled' }, 503))
+    expect(await reviewCheckout(3)).toMatchObject({
+      kind: 'disabled',
+      status: 503,
+    })
+
+    resetAuthApiForTests()
+    fetch
+      .mockResolvedValueOnce(csrfResponse())
+      .mockResolvedValueOnce(jsonResponse({ code: 'boom' }, 500))
+    expect(await reviewCheckout(3)).toMatchObject({ kind: 'server', status: 500 })
+
+    resetAuthApiForTests()
+    vi.useFakeTimers()
+    try {
+      fetch
+        .mockResolvedValueOnce(csrfResponse())
+        .mockImplementationOnce((_url, options) => new Promise((_resolve, reject) => {
+          options.signal.addEventListener('abort', () => {
+            reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))
+          }, { once: true })
+        }))
+      const pending = reviewCheckout(3)
+      await vi.advanceTimersByTimeAsync(10000)
+      expect(await pending).toEqual({ kind: 'timeout', status: 0 })
+    } finally {
+      vi.useRealTimers()
     }
   })
 })

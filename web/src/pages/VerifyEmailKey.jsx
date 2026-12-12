@@ -112,7 +112,15 @@ export default function VerifyEmailKey() {
     return (
       <AccountLayout
         title="E-mail confirmado"
-        footer={<p><Link className="account-link" to="/account/login">Entrar</Link></p>}
+        footer={(
+          <p>
+            <Link className="account-link" to="/account/login">Entrar</Link>
+            {' · '}
+            <Link className="account-link" to="/pre-checkout">
+              Continuar para o pré-checkout
+            </Link>
+          </p>
+        )}
       >
         <AuthAlert tone="success" autoFocus>
           E-mail confirmado. Entre com sua senha para acessar sua conta.

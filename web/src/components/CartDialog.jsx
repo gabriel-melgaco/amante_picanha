@@ -1,12 +1,15 @@
 import { useEffect, useRef } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { formatBRL, formatCents } from '../lib/cart.js'
 import { useCart } from '../lib/CartContext.jsx'
+import { markPrecheckoutIntent } from '../lib/precheckoutIntent.js'
 
 /**
  * @param {{ status: 'loading'|'success'|'error', onRetry: () => void }} props
  */
 export default function CartDialog({ status, onRetry }) {
   const { productBySlug, quantities, subtotalCents, change, remove } = useCart()
+  const navigate = useNavigate()
   const pendingFocus = useRef(null)
 
   const entries = Object.entries(quantities).filter(([slug]) => productBySlug.has(slug))
@@ -32,6 +35,12 @@ export default function CartDialog({ status, onRetry }) {
     pendingFocus.current = { index, change: action }
     if (action === 'remove') remove(slug)
     else change(slug, Number(action))
+  }
+
+  function handleContinue() {
+    markPrecheckoutIntent()
+    document.getElementById('cart')?.close()
+    navigate('/pre-checkout')
   }
 
   return (
@@ -74,6 +83,13 @@ export default function CartDialog({ status, onRetry }) {
             })}
           </ul>
           <p className="cart-total">Subtotal ilustrativo <strong id="cart-total">{formatCents(subtotalCents)}</strong></p>
+          {entries.length > 0 && (
+            <div className="cart-actions">
+              <button className="account-submit" type="button" onClick={handleContinue}>
+                Continuar compra
+              </button>
+            </div>
+          )}
         </>
       )}
     </dialog>

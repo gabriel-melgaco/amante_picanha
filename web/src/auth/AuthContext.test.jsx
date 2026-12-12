@@ -3,6 +3,11 @@ import { StrictMode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AuthProvider } from './AuthContext.jsx'
 import { useAuth } from './useAuth.js'
+import {
+  PRECHECKOUT_INTENT_KEY,
+  clearPrecheckoutIntent,
+  markPrecheckoutIntent,
+} from '../lib/precheckoutIntent.js'
 
 vi.mock('../api/accounts.js', () => ({
   clearCsrfToken: vi.fn(),
@@ -47,6 +52,8 @@ function renderProvider({ strict = false } = {}) {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  clearPrecheckoutIntent()
+  sessionStorage.clear()
   auth = undefined
   ensureCsrfToken.mockResolvedValue({ ok: true, token: 'csrf' })
   fetchConfig.mockResolvedValue({ kind: 'ok', googleEnabled: false })
@@ -161,7 +168,8 @@ describe('login and signup', () => {
 })
 
 describe('logout and revalidation', () => {
-  it('logout 401 meta false becomes anonymous and refreshes CSRF', async () => {
+  it('logout 401 meta false becomes anonymous, clears intent and refreshes CSRF', async () => {
+    markPrecheckoutIntent()
     fetchMe.mockResolvedValue({ kind: 'authenticated', user, capabilities })
     logout.mockResolvedValue({ kind: 'logged_out', status: 401 })
     renderProvider()
@@ -174,6 +182,7 @@ describe('logout and revalidation', () => {
 
     expect(result.kind).toBe('logged_out')
     expect(auth.status).toBe('anonymous')
+    expect(sessionStorage.getItem(PRECHECKOUT_INTENT_KEY)).toBeNull()
     expect(clearCsrfToken).toHaveBeenCalled()
     expect(ensureCsrfToken).toHaveBeenCalledWith({ force: true })
   })

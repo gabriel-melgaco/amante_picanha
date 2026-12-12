@@ -3,6 +3,10 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import AccountSignup from './AccountSignup.jsx'
+import {
+  PRECHECKOUT_INTENT_KEY,
+  clearPrecheckoutIntent,
+} from '../lib/precheckoutIntent.js'
 
 let auth
 
@@ -18,6 +22,7 @@ function renderSignup() {
         <Route path="/account" element={<p>Conta</p>} />
         <Route path="/account/login" element={<p>Entrar</p>} />
         <Route path="/account/verify-email" element={<p>Confirme seu e-mail</p>} />
+        <Route path="/pre-checkout" element={<p>Pré-checkout</p>} />
       </Routes>
     </MemoryRouter>,
   )
@@ -34,6 +39,8 @@ async function fillSignup(user, {
 }
 
 beforeEach(() => {
+  clearPrecheckoutIntent()
+  sessionStorage.clear()
   auth = {
     status: 'anonymous',
     googleEnabled: false,
@@ -81,6 +88,30 @@ describe('AccountSignup', () => {
 
     await screen.findByText('Confirme seu e-mail')
     expect(auth.rememberPendingEmail).toHaveBeenCalledWith('new@example.com')
+  })
+
+  it('keeps the intent through verification and returns to pre-checkout after signup', async () => {
+    const user = userEvent.setup()
+    sessionStorage.setItem(PRECHECKOUT_INTENT_KEY, 'precheckout')
+    auth.signup.mockResolvedValueOnce({ kind: 'pending', status: 401 })
+    renderSignup()
+
+    await fillSignup(user)
+    await user.click(screen.getByRole('button', { name: 'Criar conta' }))
+    await screen.findByText('Confirme seu e-mail')
+    expect(sessionStorage.getItem(PRECHECKOUT_INTENT_KEY)).toBe('precheckout')
+  })
+
+  it('returns to pre-checkout after an authenticated signup with intent', async () => {
+    const user = userEvent.setup()
+    sessionStorage.setItem(PRECHECKOUT_INTENT_KEY, 'precheckout')
+    auth.signup.mockResolvedValueOnce({ kind: 'authenticated', status: 200 })
+    renderSignup()
+
+    await fillSignup(user)
+    await user.click(screen.getByRole('button', { name: 'Criar conta' }))
+
+    expect(await screen.findByText('Pré-checkout')).toBeInTheDocument()
   })
 
   it('maps password validation errors to the password field', async () => {

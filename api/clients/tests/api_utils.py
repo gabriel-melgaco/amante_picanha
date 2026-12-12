@@ -40,6 +40,7 @@ class ClientsAPITestCase(APITestCase):
     addresses_url = "/api/clients/addresses/"
     postal_code_url = "/api/clients/postal-codes/01001000/"
     readiness_url = "/api/clients/readiness/"
+    review_url = "/api/clients/pre-checkout/review/"
 
     def address_url(self, address_id):
         return f"{self.addresses_url}{address_id}/"

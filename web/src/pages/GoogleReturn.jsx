@@ -1,5 +1,10 @@
 import { useEffect, useState } from 'react'
-import { Link, useNavigate, useSearchParams } from 'react-router-dom'
+import {
+  Link,
+  useLocation,
+  useNavigate,
+  useSearchParams,
+} from 'react-router-dom'
 import {
   clearCsrfToken,
   ensureCsrfToken,
@@ -7,12 +12,17 @@ import {
 } from '../api/accounts.js'
 import { googleReturnMessage } from '../auth/googleMessages.js'
 import { useAuth } from '../auth/useAuth.js'
+import {
+  precheckoutDestination,
+  precheckoutState,
+} from '../lib/precheckoutIntent.js'
 import AccountLayout from '../components/AccountLayout.jsx'
 import AuthAlert from '../components/AuthAlert.jsx'
 
 export default function GoogleReturn({ flow = 'login' }) {
   const { refresh } = useAuth()
   const navigate = useNavigate()
+  const location = useLocation()
   const [searchParams] = useSearchParams()
   const [state, setState] = useState({ status: 'loading', message: '' })
 
@@ -64,12 +74,12 @@ export default function GoogleReturn({ flow = 'login' }) {
         return
       }
 
-      navigate('/account', { replace: true })
+      navigate(precheckoutDestination(location), { replace: true })
     }
 
     confirm()
     return () => { active = false }
-  }, [error, effectiveFlow, navigate, refresh])
+  }, [error, effectiveFlow, location, navigate, refresh])
 
   if (state.status === 'loading') {
     return (
@@ -86,12 +96,28 @@ export default function GoogleReturn({ flow = 'login' }) {
       title={state.status === 'success' ? 'Tudo certo' : 'Entrada com Google'}
       footer={state.status === 'error' ? (
         <p>
-          <Link className="account-link" to="/account/login">Entrar com senha</Link>
+          <Link
+            className="account-link"
+            to="/account/login"
+            state={precheckoutState(location)}
+          >
+            Entrar com senha
+          </Link>
           {' · '}
           <Link className="account-link" to="/account">Minha conta</Link>
+          {' · '}
+          <Link className="account-link" to="/pre-checkout">
+            Continuar para o pré-checkout
+          </Link>
         </p>
       ) : (
-        <p><Link className="account-link" to="/account">Minha conta</Link></p>
+        <p>
+          <Link className="account-link" to="/account">Minha conta</Link>
+          {' · '}
+          <Link className="account-link" to="/pre-checkout">
+            Continuar para o pré-checkout
+          </Link>
+        </p>
       )}
     >
       <AuthAlert tone={state.status === 'error' ? 'error' : 'success'} autoFocus>

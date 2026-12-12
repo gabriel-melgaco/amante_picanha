@@ -82,6 +82,18 @@ class ProfileNotFound(ClientServiceError):
     pass
 
 
+class ProfileIncomplete(ClientServiceError):
+    def __init__(self, fields):
+        self.fields = tuple(dict.fromkeys(fields))
+        super().__init__("The commercial profile is incomplete.")
+
+
+class AddressIncomplete(ClientServiceError):
+    def __init__(self, fields):
+        self.fields = tuple(dict.fromkeys(fields))
+        super().__init__("The selected address is incomplete.")
+
+
 class AdminAuthorizationRequired(ClientServiceError):
     pass
 
@@ -102,6 +114,12 @@ class DocumentUnchanged(ClientServiceError):
 class CheckoutReadiness:
     ready: bool
     missing: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class CheckoutReview:
+    profile: ClientProfile
+    address: Address
 
 
 def _candidate_profile(
@@ -602,6 +620,50 @@ def update_address(user, address_id, **changes):
             setattr(address, field, value)
         address.save()
     return address
+
+
+def _validation_field_names(exc, allowed):
+    if not hasattr(exc, "message_dict"):
+        return ("non_field_errors",)
+    fields = []
+    for field in exc.message_dict:
+        if field in allowed:
+            fields.append(field)
+        else:
+            fields.append("non_field_errors")
+    return tuple(dict.fromkeys(fields))
+
+
+def review_checkout_selection(user, address_id):
+    """Validate one explicitly selected address without writing anything.
+
+    The profile is checked before the address so a profile-less account cannot
+    use this read to discover whether another account owns an address.
+    """
+    profile = _active_profile(user)
+    profile_errors = []
+    try:
+        profile.full_clean(
+            validate_unique=False, validate_constraints=False
+        )
+    except ValidationError as exc:
+        profile_errors.extend(_validation_field_names(exc, PROFILE_FIELDS))
+    if not profile.phone:
+        profile_errors.append("phone")
+    if profile_errors:
+        raise ProfileIncomplete(profile_errors)
+
+    address = _owned_address(profile, address_id)
+    try:
+        address.full_clean(
+            validate_unique=False, validate_constraints=False
+        )
+    except ValidationError as exc:
+        raise AddressIncomplete(
+            _validation_field_names(exc, set(ADDRESS_FIELDS) | {"no_number"})
+        ) from None
+
+    return CheckoutReview(profile=profile, address=address)
 
 
 def checkout_readiness(user):

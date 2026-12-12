@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useLocation } from 'react-router-dom'
 import { requestPasswordReset } from '../api/accounts.js'
+import { precheckoutState } from '../lib/precheckoutIntent.js'
 import { passwordResetRequestMessage } from '../auth/messages.js'
 import AccountLayout from '../components/AccountLayout.jsx'
 import AuthAlert from '../components/AuthAlert.jsx'
 import FormField from '../components/FormField.jsx'
 
 export default function PasswordReset() {
+  const location = useLocation()
   const mounted = useRef(true)
   const request = useRef(null)
   const [email, setEmail] = useState('')
@@ -51,7 +53,16 @@ export default function PasswordReset() {
       title="Recuperar senha"
       intro="Informe seu e-mail para receber um link de redefinição. O link vale por 1 hora."
       footer={(
-        <p>Lembrou a senha? <Link className="account-link" to="/account/login">Entrar</Link></p>
+        <p>
+          Lembrou a senha?{' '}
+          <Link
+            className="account-link"
+            to="/account/login"
+            state={precheckoutState(location)}
+          >
+            Entrar
+          </Link>
+        </p>
       )}
     >
       <AuthAlert tone={feedback?.tone ?? 'info'} autoFocus={Boolean(feedback?.tone)}>

@@ -44,6 +44,8 @@ KNOWN_ERROR_FIELDS = frozenset(
     | set(PROFILE_FORBIDDEN_FIELDS)
     | set(ADDRESS_FORBIDDEN_FIELDS)
     | {
+        "address_id",
+        "no_number",
         "page",
         "page_size",
         "id",
@@ -70,6 +72,7 @@ FIELD_MESSAGES = {
     "district": "Bairro inválido.",
     "city": "Cidade inválida.",
     "state": "Estado inválido.",
+    "address_id": "ID de endereço inválido.",
 }
 REQUIRED_MESSAGE = "Este campo é obrigatório."
 UNKNOWN_MESSAGE = "Campo desconhecido."

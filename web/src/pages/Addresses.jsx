@@ -12,6 +12,7 @@ import {
   UF_CODES,
   buildAddressPayload,
 } from '../lib/clientValidation.js'
+import { notifyClientsChanged } from '../lib/clientEvents.js'
 import AuthAlert from '../components/AuthAlert.jsx'
 import ClientPageLayout from '../components/ClientPageLayout.jsx'
 import FormField from '../components/FormField.jsx'
@@ -140,7 +141,7 @@ function lookupMessage(result) {
   }
 }
 
-function AddressLines({ address }) {
+export function AddressLines({ address }) {
   return (
     <>
       <p>
@@ -675,9 +676,24 @@ function AddressForm({ address, onSaved, onRefresh, onUncertain, onCancel, onRel
   )
 }
 
-function AddressBook({ profile, onNotice, onReload }) {
+export function AddressBook({
+  profile,
+  onNotice,
+  onReload,
+  selectable = false,
+  selectedId = null,
+  onSelect,
+  onAddressSaved,
+  onWriteUncertain,
+  onEditingChange,
+  editRequest = null,
+  revision = 0,
+  notifyChanges = true,
+  showReadiness = true,
+  title = 'Seus endereços',
+}) {
   const [page, setPage] = useState(1)
-  const [revision, setRevision] = useState(0)
+  const [listRevision, setListRevision] = useState(0)
   const [mode, setMode] = useState(null)
   const [recovery, setRecovery] = useState(null)
   const [endedWarning, setEndedWarning] = useState('')
@@ -685,6 +701,8 @@ function AddressBook({ profile, onNotice, onReload }) {
   const recoveryToken = useRef(0)
   const recoveryReading = useRef(false)
   const recoveryRequest = useRef(null)
+  const editRequestNonce = useRef(null)
+  const editRequestController = useRef(null)
   const [list, setList] = useState({
     phase: 'loading',
     results: [],
@@ -694,6 +712,8 @@ function AddressBook({ profile, onNotice, onReload }) {
   })
   const epoch = useRef(0)
   const request = useRef(null)
+  const listResultsRef = useRef(list.results)
+  const noticeRef = useRef(onNotice)
 
   useEffect(() => {
     const version = ++epoch.current
@@ -728,7 +748,7 @@ function AddressBook({ profile, onNotice, onReload }) {
     })
 
     return () => controller.abort()
-  }, [page, revision, onReload, profile.id])
+  }, [page, revision, listRevision, onReload, profile.id])
 
   useEffect(() => {
     if (mode) {
@@ -750,37 +770,94 @@ function AddressBook({ profile, onNotice, onReload }) {
   function closeForm() {
     returnFocus.current = true
     setMode(null)
+    onEditingChange?.(false)
   }
 
   function reloadList() {
-    setRevision(current => current + 1)
+    setListRevision(current => current + 1)
   }
 
   useEffect(() => () => {
     recoveryToken.current += 1
     recoveryRequest.current?.abort()
+    editRequestController.current?.abort()
   }, [])
+
+  useEffect(() => {
+    listResultsRef.current = list.results
+  }, [list.results])
+
+  useEffect(() => {
+    noticeRef.current = onNotice
+  }, [onNotice])
+
+  useEffect(() => {
+    if (!editRequest?.id) return undefined
+    const nonce = editRequest.nonce ?? editRequest.id
+    if (editRequestNonce.current === nonce) return undefined
+    editRequestNonce.current = nonce
+
+    const local = listResultsRef.current.find(
+      address => address.id === editRequest.id,
+    )
+    if (local) {
+      onEditingChange?.(true)
+      setMode({ edit: local })
+      return undefined
+    }
+
+    editRequestController.current?.abort()
+    const controller = new AbortController()
+    editRequestController.current = controller
+    fetchAddress(editRequest.id, { signal: controller.signal }).then(result => {
+      if (controller.signal.aborted) return
+      if (result.kind === 'ok') {
+        onEditingChange?.(true)
+        setMode({ edit: result.address })
+        return
+      }
+      if (result.kind === 'aborted') return
+      if (result.kind === 'not_found') {
+        noticeRef.current('Endereço não encontrado. A lista foi atualizada.')
+        reloadList()
+        return
+      }
+      if (['anonymous', 'verification_required', 'inactive', 'disabled'].includes(result.kind)) {
+        onReload()
+        return
+      }
+      noticeRef.current('Não foi possível abrir o endereço agora. Tente novamente.')
+    })
+    return () => controller.abort()
+  }, [editRequest?.id, editRequest?.nonce])
 
   function openCreate() {
     onNotice('')
     setEndedWarning('')
+    onEditingChange?.(true)
     setMode('create')
   }
 
   function openEdit(address) {
     onNotice('')
     setEndedWarning('')
+    onEditingChange?.(true)
     setMode({ edit: address })
   }
 
   function handleSaved(address, message) {
+    const editedId = mode?.edit?.id ?? null
     setMode(null)
+    onEditingChange?.(false)
     onNotice(message)
+    onAddressSaved?.(address, editedId)
+    if (notifyChanges) notifyClientsChanged('address', address.id)
     reloadList()
   }
 
   function handleRefresh(message) {
     setMode(null)
+    onEditingChange?.(false)
     onNotice(message)
     reloadList()
   }
@@ -879,6 +956,13 @@ function AddressBook({ profile, onNotice, onReload }) {
   }
 
   function beginRecovery(operation) {
+    onEditingChange?.(true)
+    onWriteUncertain?.(operation)
+    if (notifyChanges) {
+      notifyClientsChanged('address', operation.addressID ?? null, {
+        uncertain: true,
+      })
+    }
     recoveryRequest.current?.abort()
     recoveryReading.current = false
     const token = ++recoveryToken.current
@@ -936,6 +1020,7 @@ function AddressBook({ profile, onNotice, onReload }) {
     recoveryToken.current += 1
     recoveryReading.current = false
     setRecovery(null)
+    onEditingChange?.(false)
     setEndedWarning(
       'Verificação encerrada sem confirmação. O envio anterior pode ter gravado ou alterado um endereço; revise a lista antes de editar ou cadastrar novamente.',
     )
@@ -949,6 +1034,7 @@ function AddressBook({ profile, onNotice, onReload }) {
     recoveryReading.current = false
     setRecovery(null)
     reloadList()
+    onEditingChange?.(true)
     setMode({ edit: recovery.recovered })
   }
 
@@ -957,7 +1043,7 @@ function AddressBook({ profile, onNotice, onReload }) {
   return (
     <section className="account-section" aria-labelledby="address-list-title">
       <div className="account-toolbar">
-        <h2 id="address-list-title" tabIndex={-1}>Seus endereços</h2>
+        <h2 id="address-list-title" tabIndex={-1}>{title}</h2>
         {!mode && !recovery && (
           <button className="account-submit" type="button" onClick={openCreate}>
             Adicionar endereço
@@ -1113,15 +1199,29 @@ function AddressBook({ profile, onNotice, onReload }) {
               <li className="address-card" key={address.id}>
                 <div className="address-card-header">
                   <h3>{address.label || 'Endereço'}</h3>
-                  <button
-                    className="account-secondary"
-                    type="button"
-                    aria-label={`Editar endereço ${address.label || address.street}`}
-                    onClick={() => openEdit(address)}
-                    disabled={Boolean(recovery)}
-                  >
-                    Editar
-                  </button>
+                  <div className="address-card-actions">
+                    {selectable && (
+                      <button
+                        className="account-secondary"
+                        type="button"
+                        aria-label={`Selecionar endereço ${address.label || address.street}`}
+                        aria-pressed={selectedId === address.id}
+                        onClick={() => onSelect?.(address)}
+                        disabled={Boolean(recovery)}
+                      >
+                        {selectedId === address.id ? 'Selecionado' : 'Selecionar'}
+                      </button>
+                    )}
+                    <button
+                      className="account-secondary"
+                      type="button"
+                      aria-label={`Editar endereço ${address.label || address.street}`}
+                      onClick={() => openEdit(address)}
+                      disabled={Boolean(recovery)}
+                    >
+                      Editar
+                    </button>
+                  </div>
                 </div>
                 <AddressLines address={address} />
               </li>
@@ -1151,7 +1251,9 @@ function AddressBook({ profile, onNotice, onReload }) {
         )}
       </div>
 
-      <ReadinessNote revision={`${profile.id}-${revision}`} />
+      {showReadiness && (
+        <ReadinessNote revision={`${profile.id}-${listRevision}`} />
+      )}
     </section>
   )
 }

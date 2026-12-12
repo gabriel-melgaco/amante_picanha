@@ -3,6 +3,10 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import AccountLogin from './AccountLogin.jsx'
+import {
+  PRECHECKOUT_INTENT_KEY,
+  clearPrecheckoutIntent,
+} from '../lib/precheckoutIntent.js'
 
 let auth
 
@@ -10,15 +14,16 @@ vi.mock('../auth/useAuth.js', () => ({
   useAuth: () => auth,
 }))
 
-function renderLogin() {
+function renderLogin(path = '/account/login') {
   return render(
-    <MemoryRouter initialEntries={['/account/login']}>
+    <MemoryRouter initialEntries={[path]}>
       <Routes>
         <Route path="/account/login" element={<AccountLogin />} />
         <Route path="/account" element={<p>Conta</p>} />
         <Route path="/account/verify-email" element={<p>Confirme seu e-mail</p>} />
         <Route path="/account/signup" element={<p>Cadastro</p>} />
         <Route path="/account/password/reset" element={<p>Recuperação</p>} />
+        <Route path="/pre-checkout" element={<p>Pré-checkout</p>} />
       </Routes>
     </MemoryRouter>,
   )
@@ -30,6 +35,8 @@ async function fillLogin(user, email = 'user@example.com', password = 'StrongPas
 }
 
 beforeEach(() => {
+  clearPrecheckoutIntent()
+  sessionStorage.clear()
   auth = {
     status: 'anonymous',
     googleEnabled: false,
@@ -126,6 +133,30 @@ describe('AccountLogin', () => {
     renderLogin()
 
     await waitFor(() => expect(screen.getByText('Conta')).toBeInTheDocument())
+  })
+
+  it('returns to the pre-checkout after login only with the internal intent', async () => {
+    const user = userEvent.setup()
+    sessionStorage.setItem(PRECHECKOUT_INTENT_KEY, 'precheckout')
+    auth.login.mockResolvedValue({ kind: 'authenticated', status: 200 })
+    renderLogin()
+
+    await fillLogin(user)
+    await user.click(screen.getByRole('button', { name: 'Entrar' }))
+
+    expect(await screen.findByText('Pré-checkout')).toBeInTheDocument()
+  })
+
+  it('ignores hostile query destinations and keeps the normal account destination', async () => {
+    const user = userEvent.setup()
+    auth.login.mockResolvedValue({ kind: 'authenticated', status: 200 })
+    renderLogin('/account/login?next=https%3A%2F%2Fevil.example')
+
+    await fillLogin(user)
+    await user.click(screen.getByRole('button', { name: 'Entrar' }))
+
+    expect(await screen.findByText('Conta')).toBeInTheDocument()
+    expect(screen.queryByText('Pré-checkout')).not.toBeInTheDocument()
   })
 
   it('adds the Google option only when the backend advertises it', async () => {

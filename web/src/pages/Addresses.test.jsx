@@ -1,9 +1,11 @@
 import { StrictMode } from 'react'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { useState } from 'react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import Addresses from './Addresses.jsx'
+import Addresses, { AddressBook } from './Addresses.jsx'
+import { CLIENTS_CHANGED_EVENT } from '../lib/clientEvents.js'
 
 let auth
 
@@ -91,6 +93,39 @@ function renderAddresses(props = {}) {
         <Route path="/" element={<p>Catálogo</p>} />
       </Routes>
     </MemoryRouter>,
+  )
+}
+
+function renderBook(props = {}) {
+  const onNotice = vi.fn()
+  const onReload = vi.fn()
+  const result = render(
+    <AddressBook
+      profile={PROFILE}
+      onNotice={onNotice}
+      onReload={onReload}
+      {...props}
+    />,
+  )
+  return { ...result, onNotice, onReload }
+}
+
+const noop = () => {}
+
+function SelectableBook({ onSelect }) {
+  const [selectedId, setSelectedId] = useState(null)
+  return (
+    <AddressBook
+      profile={PROFILE}
+      onNotice={noop}
+      onReload={noop}
+      selectable
+      selectedId={selectedId}
+      onSelect={address => {
+        setSelectedId(address.id)
+        onSelect(address)
+      }}
+    />
   )
 }
 
@@ -1242,5 +1277,194 @@ describe('Addresses embedded', () => {
 
     expect(onOpenCustomer).toHaveBeenCalledTimes(1)
     expect(screen.queryByRole('link', { name: 'Dados para compra' })).not.toBeInTheDocument()
+  })
+})
+
+describe('AddressBook reusable contract', () => {
+  it('does not render selection controls by default', async () => {
+    fetchAddresses.mockResolvedValue(listResponse([HOME]))
+    renderBook()
+
+    await screen.findByText(/Avenida Exemplo/)
+    expect(screen.queryByRole('button', { name: /Selecionar endereço/ })).not.toBeInTheDocument()
+  })
+
+  it('selects only after an explicit click and keeps the selection across pages', async () => {
+    const user = userEvent.setup()
+    const onSelect = vi.fn()
+    fetchAddresses
+      .mockResolvedValueOnce(listResponse([HOME], 1, true))
+      .mockResolvedValueOnce(listResponse([WORK], 2, false))
+    render(<SelectableBook onSelect={onSelect} />)
+
+    await screen.findByText(/Avenida Exemplo/)
+    expect(onSelect).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: 'Anterior' })).toBeDisabled()
+
+    await user.click(screen.getByRole('button', { name: 'Próxima' }))
+    await screen.findByRole('button', { name: 'Selecionar endereço Trabalho' })
+    expect(onSelect).not.toHaveBeenCalled()
+
+    await user.click(screen.getByRole('button', { name: 'Selecionar endereço Trabalho' }))
+    expect(onSelect).toHaveBeenCalledWith(WORK)
+    expect(
+      screen.getByRole('button', { name: 'Selecionar endereço Trabalho' }),
+    ).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('opens an edit request for an address outside the current page', async () => {
+    fetchAddresses.mockResolvedValue(listResponse([HOME]))
+    fetchAddress.mockResolvedValue({ kind: 'ok', status: 200, address: WORK })
+    renderBook({ editRequest: { id: WORK.id, nonce: 1 } })
+
+    expect(await screen.findByRole('heading', { name: 'Editar endereço' })).toBeInTheDocument()
+    expect(fetchAddress).toHaveBeenCalledWith(WORK.id, expect.anything())
+    expect(screen.getByDisplayValue('Rua Dois')).toBeInTheDocument()
+    expect(screen.getByDisplayValue('Bela Vista')).toBeInTheDocument()
+  })
+
+  it('does not abort an edit request when the list finishes loading first', async () => {
+    let resolveList
+    let resolveAddress
+    fetchAddresses.mockReturnValue(new Promise(resolve => { resolveList = resolve }))
+    fetchAddress.mockReturnValue(new Promise(resolve => { resolveAddress = resolve }))
+    renderBook({ editRequest: { id: WORK.id, nonce: 1 } })
+
+    await waitFor(() => expect(fetchAddress).toHaveBeenCalled())
+    await act(async () => {
+      resolveList(listResponse([HOME]))
+    })
+    await act(async () => {
+      resolveAddress({ kind: 'ok', status: 200, address: WORK })
+    })
+
+    expect(await screen.findByRole('heading', { name: 'Editar endereço' })).toBeInTheDocument()
+    expect(screen.getByDisplayValue('Rua Dois')).toBeInTheDocument()
+  })
+
+  it('reports confirmed saves and uncertain edits with the global event', async () => {
+    const user = userEvent.setup()
+    fetchAddresses.mockResolvedValue(listResponse([HOME]))
+    updateAddress.mockResolvedValue({
+      kind: 'ok',
+      status: 200,
+      address: { ...HOME, city: 'Campinas' },
+    })
+    const onAddressSaved = vi.fn()
+    const events = []
+    const listener = event => events.push(event.detail)
+    window.addEventListener(CLIENTS_CHANGED_EVENT, listener)
+    try {
+      renderBook({ onAddressSaved })
+      await screen.findByText(/Avenida Exemplo/)
+      await user.click(screen.getByRole('button', { name: 'Editar endereço Casa' }))
+      const city = screen.getByLabelText('Cidade')
+      await user.clear(city)
+      await user.type(city, 'Campinas')
+      await user.click(screen.getByRole('button', { name: 'Salvar endereço' }))
+
+      await waitFor(() => expect(onAddressSaved).toHaveBeenCalledTimes(1))
+      expect(onAddressSaved).toHaveBeenCalledWith(
+        expect.objectContaining({ id: HOME.id, city: 'Campinas' }),
+        HOME.id,
+      )
+      expect(events).toContainEqual({
+        kind: 'address',
+        id: HOME.id,
+        uncertain: false,
+      })
+    } finally {
+      window.removeEventListener(CLIENTS_CHANGED_EVENT, listener)
+    }
+  })
+
+  it('can suppress the global event for an embedded checkout surface', async () => {
+    const user = userEvent.setup()
+    fetchAddresses.mockResolvedValue(listResponse([HOME]))
+    updateAddress.mockResolvedValue({
+      kind: 'ok',
+      status: 200,
+      address: { ...HOME, city: 'Campinas' },
+    })
+    const events = []
+    const listener = event => events.push(event.detail)
+    window.addEventListener(CLIENTS_CHANGED_EVENT, listener)
+    try {
+      renderBook({ notifyChanges: false })
+      await screen.findByText(/Avenida Exemplo/)
+      await user.click(screen.getByRole('button', { name: 'Editar endereço Casa' }))
+      const city = screen.getByLabelText('Cidade')
+      await user.clear(city)
+      await user.type(city, 'Campinas')
+      await user.click(screen.getByRole('button', { name: 'Salvar endereço' }))
+
+      await waitFor(() => {
+        expect(screen.queryByRole('heading', { name: 'Editar endereço' })).not.toBeInTheDocument()
+      })
+      expect(events).toEqual([])
+    } finally {
+      window.removeEventListener(CLIENTS_CHANGED_EVENT, listener)
+    }
+  })
+
+  it('reports when an editor or recovery is open', async () => {
+    const user = userEvent.setup()
+    fetchAddresses.mockResolvedValue(listResponse([HOME]))
+    const onEditingChange = vi.fn()
+    renderBook({ onEditingChange })
+    await screen.findByText(/Avenida Exemplo/)
+
+    await user.click(screen.getByRole('button', { name: 'Adicionar endereço' }))
+    expect(onEditingChange).toHaveBeenLastCalledWith(true)
+    await user.click(screen.getByRole('button', { name: 'Cancelar' }))
+    expect(onEditingChange).toHaveBeenLastCalledWith(false)
+
+    await user.click(screen.getByRole('button', { name: 'Editar endereço Casa' }))
+    expect(onEditingChange).toHaveBeenLastCalledWith(true)
+    await user.click(screen.getByRole('button', { name: 'Cancelar' }))
+    expect(onEditingChange).toHaveBeenLastCalledWith(false)
+  })
+
+  it('reports an uncertain edit before recovery and does not claim a save', async () => {
+    const user = userEvent.setup()
+    fetchAddresses.mockResolvedValue(listResponse([HOME]))
+    fetchAddress.mockResolvedValue({ kind: 'ok', status: 200, address: HOME })
+    updateAddress.mockResolvedValue({ kind: 'network', status: 0 })
+    const onAddressSaved = vi.fn()
+    const onWriteUncertain = vi.fn()
+    const events = []
+    const listener = event => events.push(event.detail)
+    window.addEventListener(CLIENTS_CHANGED_EVENT, listener)
+    try {
+      renderBook({ onAddressSaved, onWriteUncertain })
+      await screen.findByText(/Avenida Exemplo/)
+      await user.click(screen.getByRole('button', { name: 'Editar endereço Casa' }))
+      const city = screen.getByLabelText('Cidade')
+      await user.clear(city)
+      await user.type(city, 'Campinas')
+      await user.click(screen.getByRole('button', { name: 'Salvar endereço' }))
+
+      await waitFor(() => expect(onWriteUncertain).toHaveBeenCalledTimes(1))
+      expect(onWriteUncertain).toHaveBeenCalledWith(
+        expect.objectContaining({ kind: 'edit', addressID: HOME.id }),
+      )
+      expect(events).toContainEqual({
+        kind: 'address',
+        id: HOME.id,
+        uncertain: true,
+      })
+      expect(onAddressSaved).not.toHaveBeenCalled()
+      expect(screen.getByRole('heading', { name: 'Verificação pendente' })).toBeInTheDocument()
+    } finally {
+      window.removeEventListener(CLIENTS_CHANGED_EVENT, listener)
+    }
+  })
+
+  it('hides readiness and accepts a custom title when embedded', async () => {
+    fetchAddresses.mockResolvedValue(listResponse([HOME]))
+    renderBook({ showReadiness: false, title: 'Escolha o endereço' })
+
+    expect(await screen.findByRole('heading', { name: 'Escolha o endereço' })).toBeInTheDocument()
+    expect(fetchReadiness).not.toHaveBeenCalled()
   })
 })
