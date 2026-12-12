@@ -36,7 +36,17 @@ export default function CartDialog({ status, onRetry }) {
 
   return (
     <dialog id="cart" aria-labelledby="cart-title">
-      <header><h2 id="cart-title">Seu carrinho</h2><form method="dialog"><button autoFocus>Fechar</button></form></header>
+      <header>
+        <div className="dialog-title">
+          <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M2 4h3l2.4 11h11.3L21 7H6" />
+            <circle cx="9" cy="19" r="1.2" />
+            <circle cx="18" cy="19" r="1.2" />
+          </svg>
+          <h2 id="cart-title">Seu carrinho</h2>
+        </div>
+        <form method="dialog"><button autoFocus>Fechar</button></form>
+      </header>
       {status === 'loading' && (
         <p className="cart-status">Carregando detalhes do carrinho…</p>
       )}

@@ -67,9 +67,15 @@ export default function IdentityDialog({ open, snapshot, pending, onClose, onCon
         if (pending) event.preventDefault()
       }}
     >
-      <h2 id="identity-dialog-title" data-dialog-focus tabIndex={-1}>
-        Confira seu cadastro
-      </h2>
+      <div className="dialog-title">
+        <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M12 3l7 3v5c0 4.2-2.8 7.6-7 9-4.2-1.4-7-4.8-7-9V6l7-3Z" />
+          <path d="m9 12 2 2 4-4" />
+        </svg>
+        <h2 id="identity-dialog-title" data-dialog-focus tabIndex={-1}>
+          Confira seu cadastro
+        </h2>
+      </div>
       <p id="identity-dialog-warning" className="identity-warning">
         Confira os dados. Após confirmar, você não poderá alterar o tipo de
         pessoa nem o CPF/CNPJ. Correções deverão ser solicitadas à

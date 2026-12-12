@@ -147,7 +147,13 @@ export default function AccountPanel({ open, onClose }) {
       {open && (
         <>
           <header className="account-panel-header">
-            <h2 id="account-panel-title">Minha conta</h2>
+            <div className="dialog-title">
+              <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+                <circle cx="12" cy="8" r="3.2" />
+                <path d="M5.5 20c.8-3.4 3.2-5.2 6.5-5.2s5.7 1.8 6.5 5.2" />
+              </svg>
+              <h2 id="account-panel-title">Minha conta</h2>
+            </div>
             <div className="account-panel-buttons">
               {view !== 'menu' && (
                 <button type="button" onClick={() => setView('menu')} disabled={pending}>
@@ -179,7 +185,13 @@ export default function AccountPanel({ open, onClose }) {
                     onClick={() => selectView('personal')}
                     disabled={pending}
                   >
-                    Informações pessoais
+                    <span className="account-panel-option-label">
+                      <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+                        <circle cx="12" cy="8" r="3.2" />
+                        <path d="M5.5 20c.8-3.4 3.2-5.2 6.5-5.2s5.7 1.8 6.5 5.2" />
+                      </svg>
+                      Informações pessoais
+                    </span>
                   </button>
                   <button
                     type="button"
@@ -187,15 +199,35 @@ export default function AccountPanel({ open, onClose }) {
                     onClick={() => selectView('addresses')}
                     disabled={pending}
                   >
-                    Meus endereços
+                    <span className="account-panel-option-label">
+                      <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M12 21s7-5.4 7-11a7 7 0 1 0-14 0c0 5.6 7 11 7 11Z" />
+                        <circle cx="12" cy="10" r="2.5" />
+                      </svg>
+                      Meus endereços
+                    </span>
                   </button>
                   <button type="button" className="account-panel-option" disabled>
-                    Meus pedidos <span>Em breve</span>
+                    <span className="account-panel-option-label">
+                      <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M6 3h12v18l-3-2-3 2-3-2-3 2V3Z" />
+                        <path d="M9 8h6M9 12h6" />
+                      </svg>
+                      Meus pedidos
+                    </span>
+                    <span className="account-panel-badge">Em breve</span>
                   </button>
                 </div>
                 <div className="account-actions">
                   <button className="account-submit" type="button" onClick={handleLogout} disabled={pending}>
-                    {pending ? 'Saindo…' : 'Sair'}
+                    <span className="account-panel-option-label">
+                      <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M10 4H5v16h5" />
+                        <path d="M14 8l4 4-4 4" />
+                        <path d="M18 12H9" />
+                      </svg>
+                      {pending ? 'Saindo…' : 'Sair'}
+                    </span>
                   </button>
                 </div>
               </>
