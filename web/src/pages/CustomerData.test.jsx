@@ -35,11 +35,11 @@ const PROFILE = {
   updated_at: '2026-12-11T12:00:00+00:00',
 }
 
-function renderCustomer() {
+function renderCustomer(props = {}) {
   return render(
     <MemoryRouter initialEntries={['/account/customer']}>
       <Routes>
-        <Route path="/account/customer" element={<CustomerData />} />
+        <Route path="/account/customer" element={<CustomerData {...props} />} />
         <Route path="/account" element={<p>Minha conta</p>} />
         <Route path="/account/login" element={<p>Tela de entrar</p>} />
         <Route path="/account/verify-email" element={<p>Tela de confirmação</p>} />
@@ -661,5 +661,16 @@ describe('CustomerData session safety', () => {
       expect(screen.queryByText('***.***.***-25')).not.toBeInTheDocument()
       expect(screen.queryByText('Ana Exemplo')).not.toBeInTheDocument()
     })
+  })
+})
+
+describe('CustomerData embedded', () => {
+  it('drops page chrome when embedded', async () => {
+    fetchClientProfile.mockResolvedValue({ kind: 'ok', status: 200, profile: PROFILE })
+    renderCustomer({ embedded: true })
+
+    expect(await screen.findByRole('heading', { name: 'Dados para compra' })).toBeInTheDocument()
+    expect(screen.queryByRole('main')).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'Voltar a Minha conta' })).not.toBeInTheDocument()
   })
 })

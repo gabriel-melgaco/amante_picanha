@@ -77,11 +77,11 @@ function listResponse(results, page = 1, hasMore = false) {
   }
 }
 
-function renderAddresses() {
+function renderAddresses(props = {}) {
   return render(
     <MemoryRouter initialEntries={['/account/addresses']}>
       <Routes>
-        <Route path="/account/addresses" element={<Addresses />} />
+        <Route path="/account/addresses" element={<Addresses {...props} />} />
         <Route path="/account/customer" element={<p>Tela de dados</p>} />
         <Route path="/account" element={<p>Minha conta</p>} />
         <Route path="/account/login" element={<p>Tela de entrar</p>} />
@@ -850,5 +850,19 @@ describe('Addresses failures and session safety', () => {
     expect(recovery.querySelectorAll('li[data-address-id]')).toHaveLength(1)
     expect(recovery.querySelector('li[data-address-id]').getAttribute('data-address-id')).toBe('24')
     expect(createAddress).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('Addresses embedded', () => {
+  it('asks the panel to open customer data instead of navigating', async () => {
+    fetchClientProfile.mockResolvedValue({ kind: 'ok', status: 200, profile: null })
+    const onOpenCustomer = vi.fn()
+    renderAddresses({ embedded: true, onOpenCustomer })
+
+    const button = await screen.findByRole('button', { name: 'Dados para compra' })
+    await userEvent.setup().click(button)
+
+    expect(onOpenCustomer).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('link', { name: 'Dados para compra' })).not.toBeInTheDocument()
   })
 })

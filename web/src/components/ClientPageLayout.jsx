@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import AccountLayout from './AccountLayout.jsx'
 import AuthAlert from './AuthAlert.jsx'
@@ -19,9 +19,11 @@ export default function ClientPageLayout({
   error,
   onRetry,
   children,
+  embedded = false,
 }) {
   const [pending, setPending] = useState(false)
   const mounted = useRef(true)
+  const titleId = useId()
 
   useEffect(() => {
     mounted.current = true
@@ -35,27 +37,10 @@ export default function ClientPageLayout({
     if (mounted.current) setPending(false)
   }
 
-  if (view === 'ready') {
-    return (
-      <AccountLayout
-        title={title}
-        intro={intro}
-        wide
-        footer={(
-          <p>
-            <Link className="account-link" to="/account">Voltar a Minha conta</Link>
-            {' · '}
-            <Link className="account-link" to="/">Catálogo</Link>
-          </p>
-        )}
-      >
-        {children}
-      </AccountLayout>
-    )
-  }
-
   let body
-  if (view === 'auth-loading' || view === 'loading') {
+  if (view === 'ready') {
+    body = children
+  } else if (view === 'auth-loading' || view === 'loading') {
     body = (
       <p className="account-pending" role="status">
         {view === 'auth-loading' ? 'Carregando sua conta…' : 'Carregando seus dados comerciais…'}
@@ -136,6 +121,18 @@ export default function ClientPageLayout({
           </button>
         </div>
       </>
+    )
+  }
+
+  if (embedded) {
+    return (
+      <section className="account-panel-view" aria-labelledby={titleId}>
+        <header className="account-header">
+          <h2 id={titleId}>{title}</h2>
+          {intro && <p className="account-intro">{intro}</p>}
+        </header>
+        {body}
+      </section>
     )
   }
 

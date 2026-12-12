@@ -19,10 +19,12 @@ import CustomerData from './pages/CustomerData.jsx'
 import Addresses from './pages/Addresses.jsx'
 import Management from './pages/Management.jsx'
 import GoogleReturn from './pages/GoogleReturn.jsx'
+import AccountPanel from './components/AccountPanel.jsx'
 
 export default function App() {
   const { products, status, retry } = useProducts()
   const [search, setSearch] = useState(null)
+  const [accountOpen, setAccountOpen] = useState(false)
   const navigate = useNavigate()
 
   function handleSearch(query) {
@@ -35,7 +37,7 @@ export default function App() {
     <CartProvider products={products} productsLoaded={status === 'success'}>
       <AuthProvider>
         <SvgDefs />
-        <Nav onSearch={handleSearch} search={search} />
+        <Nav onSearch={handleSearch} search={search} onOpenAccount={() => setAccountOpen(true)} />
         <Routes>
           <Route
             path="/"
@@ -56,6 +58,7 @@ export default function App() {
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
         <CartDialog status={status} onRetry={retry} />
+        <AccountPanel open={accountOpen} onClose={() => setAccountOpen(false)} />
       </AuthProvider>
     </CartProvider>
   )

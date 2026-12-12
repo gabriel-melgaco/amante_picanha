@@ -884,7 +884,7 @@ function AddressBook({ profile, onNotice, onReload }) {
   )
 }
 
-export default function Addresses() {
+export default function Addresses({ embedded = false, onOpenCustomer }) {
   const client = useClientPage()
   const [notice, setNotice] = useState('')
 
@@ -899,6 +899,7 @@ export default function Addresses() {
       view={client.view}
       error={client.error}
       onRetry={client.retry}
+      embedded={embedded}
     >
       {client.profile === null ? (
         <section className="account-section" aria-labelledby="address-dependency-title">
@@ -908,9 +909,15 @@ export default function Addresses() {
             editar endereços, confirme seus dados em Dados para compra.
           </p>
           <div className="account-actions">
-            <Link className="account-submit account-submit--link" to="/account/customer">
-              Dados para compra
-            </Link>
+            {embedded && onOpenCustomer ? (
+              <button className="account-submit" type="button" onClick={onOpenCustomer}>
+                Dados para compra
+              </button>
+            ) : (
+              <Link className="account-submit account-submit--link" to="/account/customer">
+                Dados para compra
+              </Link>
+            )}
           </div>
         </section>
       ) : (

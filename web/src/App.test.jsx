@@ -137,4 +137,26 @@ describe('App routes', () => {
       screen.getByRole('heading', { name: 'Administração' }),
     ).toBeInTheDocument()
   })
+
+  it('opens Minha conta from the header without leaving the catalog', async () => {
+    const user = userEvent.setup()
+    fetch.mockImplementation(async (url) => {
+      if (url === '/api/accounts/me/') {
+        return jsonResponse({
+          user: { id: 1, email: 'ana@example.com', display_name: 'Ana' },
+          capabilities: {},
+        })
+      }
+      return jsonResponse({
+        detail: 'Autenticação necessária.', code: 'authentication_required',
+      }, 401)
+    })
+    renderApp('/')
+
+    expect(await screen.findByText('Faca desossadeira')).toBeInTheDocument()
+    await user.click(await screen.findByRole('button', { name: 'Minha conta' }))
+
+    expect(screen.getByRole('dialog', { name: 'Minha conta' })).toBeInTheDocument()
+    expect(screen.getByText('Faca desossadeira')).toBeInTheDocument()
+  })
 })

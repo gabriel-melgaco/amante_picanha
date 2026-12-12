@@ -775,7 +775,7 @@ function EditProfile({ profile, onSaved, onReload }) {
   )
 }
 
-export default function CustomerData() {
+export default function CustomerData({ embedded = false }) {
   const client = useClientPage()
   const [notice, setNotice] = useState(null)
 
@@ -799,6 +799,7 @@ export default function CustomerData() {
       view={client.view}
       error={client.error}
       onRetry={client.retry}
+      embedded={embedded}
     >
       {client.profile && (
         <>
