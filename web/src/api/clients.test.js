@@ -7,6 +7,7 @@ import {
   fetchAddresses,
   fetchClientProfile,
   fetchReadiness,
+  lookupPostalCode,
   updateAddress,
   updateClientProfile,
 } from './clients.js'
@@ -346,5 +347,165 @@ describe('clients API writes', () => {
       .mockResolvedValueOnce(jsonResponse({ code: 'profile_required' }, 409))
 
     expect(await createAddress({})).toMatchObject({ kind: 'profile_required' })
+  })
+})
+
+describe('postal code lookup API', () => {
+  const LOOKUP = {
+    postal_code: '01001000',
+    street: 'Praça da Sé',
+    district: 'Sé',
+    city: 'São Paulo',
+    state: 'SP',
+  }
+
+  it('requests the same-origin endpoint with the normalized CEP', async () => {
+    fetch.mockResolvedValueOnce(jsonResponse(LOOKUP))
+
+    expect(await lookupPostalCode('01001-000')).toEqual({
+      kind: 'ok',
+      status: 200,
+      postalCode: '01001000',
+      street: 'Praça da Sé',
+      district: 'Sé',
+      city: 'São Paulo',
+      state: 'SP',
+    })
+    expect(fetch).toHaveBeenCalledTimes(1)
+    expect(fetch).toHaveBeenCalledWith(
+      '/api/clients/postal-codes/01001000/',
+      expect.objectContaining({ method: 'GET', credentials: 'same-origin' }),
+    )
+  })
+
+  it('never calls the network for an invalid format', async () => {
+    for (const value of [
+      '',
+      '0100100',
+      '010010000',
+      '0100100a',
+      '01001-00',
+      '01001000 ',
+      '٠١٠٠١٠٠٠',
+      '０１００１０００',
+      null,
+      101001000,
+    ]) {
+      await expect(lookupPostalCode(value)).resolves.toMatchObject({
+        kind: 'validation',
+        status: 0,
+        fields: { postal_code: ['CEP deve ter 8 dígitos.'] },
+      })
+    }
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('maps not found, rate limit and unavailable separately', async () => {
+    fetch.mockResolvedValueOnce(
+      jsonResponse({ code: 'postal_code_not_found' }, 404),
+    )
+    expect(await lookupPostalCode('01001000')).toMatchObject({
+      kind: 'not_found',
+      code: 'postal_code_not_found',
+    })
+
+    fetch.mockResolvedValueOnce(
+      jsonResponse({ code: 'postal_lookup_rate_limited' }, 429),
+    )
+    expect(await lookupPostalCode('01001000')).toMatchObject({
+      kind: 'rate_limited',
+      code: 'postal_lookup_rate_limited',
+    })
+
+    fetch.mockResolvedValueOnce(
+      jsonResponse({ code: 'postal_lookup_unavailable' }, 503),
+    )
+    expect(await lookupPostalCode('01001000')).toMatchObject({
+      kind: 'unavailable',
+      code: 'postal_lookup_unavailable',
+    })
+  })
+
+  it('does not confuse a lookup 503 with the authentication API gate', async () => {
+    fetch.mockResolvedValueOnce(
+      jsonResponse({ code: 'authentication_api_disabled' }, 503),
+    )
+
+    expect(await lookupPostalCode('01001000')).toMatchObject({
+      kind: 'unavailable',
+      code: 'authentication_api_disabled',
+    })
+    expect(await lookupPostalCode('01001000')).not.toMatchObject({
+      kind: 'disabled',
+    })
+  })
+
+  it('maps timeout, network and server failures', async () => {
+    vi.useFakeTimers()
+    try {
+      fetch.mockImplementationOnce((_path, options) => new Promise((_resolve, reject) => {
+        options.signal.addEventListener('abort', () => {
+          reject(new DOMException('aborted', 'AbortError'))
+        })
+      }))
+      const pending = lookupPostalCode('01001000')
+      await vi.advanceTimersByTimeAsync(10000)
+      expect(await pending).toEqual({ kind: 'timeout', status: 0 })
+    } finally {
+      vi.useRealTimers()
+    }
+
+    fetch.mockRejectedValueOnce(new TypeError('offline'))
+    expect(await lookupPostalCode('01001000')).toEqual({
+      kind: 'network',
+      status: 0,
+    })
+
+    fetch.mockResolvedValueOnce(jsonResponse({ code: 'boom' }, 500))
+    expect(await lookupPostalCode('01001000')).toMatchObject({
+      kind: 'server',
+      status: 500,
+    })
+  })
+
+  it('maps authentication failures without treating them as lookup errors', async () => {
+    fetch.mockResolvedValueOnce(
+      jsonResponse({ code: 'authentication_required' }, 401),
+    )
+    expect(await lookupPostalCode('01001000')).toMatchObject({
+      kind: 'anonymous',
+    })
+
+    fetch.mockResolvedValueOnce(
+      jsonResponse({ code: 'email_verification_required' }, 403),
+    )
+    expect(await lookupPostalCode('01001000')).toMatchObject({
+      kind: 'verification_required',
+    })
+
+    fetch.mockResolvedValueOnce(
+      jsonResponse({ code: 'account_inactive' }, 403),
+    )
+    expect(await lookupPostalCode('01001000')).toMatchObject({
+      kind: 'inactive',
+    })
+  })
+
+  it('rejects an inconsistent success payload', async () => {
+    const cases = [
+      { ...LOOKUP, postal_code: '02002000' },
+      { ...LOOKUP, state: 'XX' },
+      { ...LOOKUP, street: null },
+      { ...LOOKUP, district: 1 },
+      { ...LOOKUP, city: undefined },
+      { ...LOOKUP, state: undefined },
+    ]
+    for (const body of cases) {
+      fetch.mockResolvedValueOnce(jsonResponse(body))
+      expect(await lookupPostalCode('01001000')).toEqual({
+        kind: 'invalid_response',
+        status: 200,
+      })
+    }
   })
 })

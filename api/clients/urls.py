@@ -21,5 +21,10 @@ urlpatterns = [
         views.AddressDetailView.as_view(),
         name="address-detail",
     ),
+    path(
+        "postal-codes/<str:postal_code>/",
+        views.PostalCodeLookupView.as_view(),
+        name="postal-code",
+    ),
     path("readiness/", views.ReadinessView.as_view(), name="readiness"),
 ]

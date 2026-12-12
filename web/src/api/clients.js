@@ -3,12 +3,14 @@ import {
   ensureCsrfToken,
   requestJson,
 } from './accounts.js'
+import { UF_CODES } from '../lib/clientValidation.js'
 
 export const ENDPOINTS = {
   me: '/api/clients/me/',
   confirm: '/api/clients/me/confirm/',
   addresses: '/api/clients/addresses/',
   address: id => `/api/clients/addresses/${id}/`,
+  postalCode: postalCode => `/api/clients/postal-codes/${postalCode}/`,
   readiness: '/api/clients/readiness/',
 }
 
@@ -116,6 +118,69 @@ async function mutate(path, method, body, { signal } = {}) {
 
 function writeFailure(result) {
   return result.kind ? result : failure(result)
+}
+
+function canonicalPostalCode(value) {
+  if (typeof value !== 'string') return ''
+  const digits = value.replace(/-/g, '')
+  return /^[0-9]{8}$/.test(digits) ? digits : ''
+}
+
+function validPostalCode(data, postalCode) {
+  return Boolean(
+    data
+    && typeof data === 'object'
+    && !Array.isArray(data)
+    && data.postal_code === postalCode
+    && typeof data.street === 'string'
+    && typeof data.district === 'string'
+    && typeof data.city === 'string'
+    && typeof data.state === 'string'
+    && UF_CODES.includes(data.state),
+  )
+}
+
+function lookupFailure(result) {
+  if (result.error === 'aborted') return { kind: 'aborted', status: 0 }
+  if (result.error === 'timeout') return { kind: 'timeout', status: 0 }
+  if (result.error === 'network') return { kind: 'network', status: 0 }
+
+  const code = codeOf(result.data)
+  const detail = detailOf(result.data)
+  const fields = fieldsOf(result.data)
+
+  if (result.status === 401) {
+    return { kind: 'anonymous', status: 401, code, detail }
+  }
+  if (result.status === 403) {
+    if (code === 'email_verification_required') {
+      return { kind: 'verification_required', status: 403, code, detail }
+    }
+    if (code === 'account_inactive') {
+      return { kind: 'inactive', status: 403, code, detail }
+    }
+    if (code === 'csrf_failed') {
+      clearCsrfToken()
+      return { kind: 'csrf', status: 403, code, detail }
+    }
+    return { kind: 'forbidden', status: 403, code, detail }
+  }
+  if (result.status === 400) {
+    return { kind: 'validation', status: 400, code, detail, fields }
+  }
+  if (result.status === 404) {
+    return { kind: 'not_found', status: 404, code, detail }
+  }
+  if (result.status === 429) {
+    return { kind: 'rate_limited', status: 429, code, detail }
+  }
+  if (result.status === 503) {
+    return { kind: 'unavailable', status: 503, code, detail }
+  }
+  if (result.status >= 500) {
+    return { kind: 'server', status: result.status, code, detail }
+  }
+  return { kind: 'http', status: result.status, code, detail }
 }
 
 function validProfile(profile) {
@@ -257,6 +322,34 @@ export async function updateAddress(id, payload, { signal } = {}) {
     return { kind: 'invalid_response', status: result.status }
   }
   return writeFailure(result)
+}
+
+export async function lookupPostalCode(postalCode, { signal } = {}) {
+  const digits = canonicalPostalCode(postalCode)
+  if (!digits) {
+    return {
+      kind: 'validation',
+      status: 0,
+      fields: { postal_code: ['CEP deve ter 8 dígitos.'] },
+    }
+  }
+
+  const result = await requestJson(ENDPOINTS.postalCode(digits), { signal })
+  if (result.ok) {
+    if (validPostalCode(result.data, digits)) {
+      return {
+        kind: 'ok',
+        status: result.status,
+        postalCode: digits,
+        street: result.data.street,
+        district: result.data.district,
+        city: result.data.city,
+        state: result.data.state,
+      }
+    }
+    return { kind: 'invalid_response', status: result.status }
+  }
+  return lookupFailure(result)
 }
 
 export async function fetchReadiness({ signal } = {}) {

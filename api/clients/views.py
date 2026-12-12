@@ -28,6 +28,13 @@ from .http import (
     validation_error_response,
 )
 from .models import ClientProfile, IdentityChangeNotAllowed
+from .postal_codes import (
+    InvalidPostalCode,
+    PostalCodeNotFound,
+    PostalCodeRateLimited,
+    PostalCodeUnavailable,
+    lookup_postal_code,
+)
 from .services import (
     AddressNotFound,
     ClientServiceError,
@@ -328,6 +335,37 @@ class AddressDetailView(ClientsAPIView):
         except (ValidationError, ClientServiceError, DatabaseError) as exc:
             return _service_error_response(exc, address=True)
         return private_json({"address": serialize_address(address)})
+
+
+class PostalCodeLookupView(ClientsAPIView):
+    def get(self, request, postal_code):
+        try:
+            data = lookup_postal_code(postal_code, self.user.pk)
+        except InvalidPostalCode:
+            return field_error_response(
+                {"postal_code": ["CEP deve ter 8 dígitos."]}
+            )
+        except PostalCodeNotFound:
+            return error_response(
+                404,
+                "postal_code_not_found",
+                "CEP não encontrado.",
+            )
+        except PostalCodeRateLimited as exc:
+            response = error_response(
+                429,
+                "postal_lookup_rate_limited",
+                "Muitas consultas de CEP. Aguarde um instante e tente novamente.",
+            )
+            response["Retry-After"] = str(exc.retry_after or 60)
+            return response
+        except PostalCodeUnavailable:
+            return error_response(
+                503,
+                "postal_lookup_unavailable",
+                "Consulta de CEP indisponível no momento.",
+            )
+        return private_json(data)
 
 
 class ReadinessView(ClientsAPIView):

@@ -82,6 +82,20 @@ ACCOUNTS_API_ENABLED = os.environ.get('ACCOUNTS_API_ENABLED', 'false').lower() =
 CLIENTS_API_MAX_BODY_BYTES = int(
     os.environ.get('CLIENTS_API_MAX_BODY_BYTES', '16384')
 )
+# ViaCEP lookup. The provider URL is fixed in clients.postal_codes; these
+# values only control the outbound timeout and the local safeguards.
+CLIENTS_POSTAL_CODE_TIMEOUT_SECONDS = float(
+    os.environ.get('CLIENTS_POSTAL_CODE_TIMEOUT_SECONDS', '3')
+)
+CLIENTS_POSTAL_CODE_CACHE_SECONDS = int(
+    os.environ.get('CLIENTS_POSTAL_CODE_CACHE_SECONDS', '86400')
+)
+CLIENTS_POSTAL_CODE_RATE_LIMIT = int(
+    os.environ.get('CLIENTS_POSTAL_CODE_RATE_LIMIT', '20')
+)
+CLIENTS_POSTAL_CODE_RATE_WINDOW_SECONDS = int(
+    os.environ.get('CLIENTS_POSTAL_CODE_RATE_WINDOW_SECONDS', '60')
+)
 ACCOUNTS_FRONTEND_BASE_URL = validate_frontend_base_url(
     os.environ.get('ACCOUNTS_FRONTEND_BASE_URL', 'http://localhost:5173')
 )

@@ -38,6 +38,7 @@ class ClientsAPITestCase(APITestCase):
     me_url = "/api/clients/me/"
     confirm_url = "/api/clients/me/confirm/"
     addresses_url = "/api/clients/addresses/"
+    postal_code_url = "/api/clients/postal-codes/01001000/"
     readiness_url = "/api/clients/readiness/"
 
     def address_url(self, address_id):

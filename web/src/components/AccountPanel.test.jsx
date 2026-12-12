@@ -15,11 +15,18 @@ vi.mock('../api/clients.js', () => ({
   fetchAddresses: vi.fn(),
   fetchClientProfile: vi.fn(),
   fetchReadiness: vi.fn(),
+  lookupPostalCode: vi.fn(),
   updateAddress: vi.fn(),
   updateClientProfile: vi.fn(),
 }))
 
-import { fetchAddresses, fetchClientProfile, fetchReadiness } from '../api/clients.js'
+import {
+  createAddress,
+  fetchAddresses,
+  fetchClientProfile,
+  fetchReadiness,
+  lookupPostalCode,
+} from '../api/clients.js'
 
 const PROFILE = {
   id: 7,
@@ -69,6 +76,7 @@ beforeEach(() => {
     kind: 'ok', status: 200, results: [], page: 1, pageSize: 20, hasMore: false,
   })
   fetchReadiness.mockResolvedValue({ kind: 'ok', status: 200, ready: false, missing: [] })
+  lookupPostalCode.mockResolvedValue({ kind: 'unavailable', status: 503 })
 })
 
 describe('AccountPanel', () => {
@@ -176,6 +184,51 @@ describe('AccountPanel', () => {
     const dialog = screen.getByRole('dialog', { name: 'Minha conta' })
     expect(await within(dialog).findByRole('heading', { name: 'Seus endereços' })).toBeInTheDocument()
     expect(within(dialog).getByText('Você ainda não tem endereços.')).toBeInTheDocument()
+  })
+
+  it('suggests a CEP inside the panel and saves the completed address', async () => {
+    fetchClientProfile.mockResolvedValue({ kind: 'ok', status: 200, profile: PROFILE })
+    lookupPostalCode.mockResolvedValue({
+      kind: 'ok',
+      status: 200,
+      postalCode: '01310100',
+      street: 'Avenida Paulista',
+      district: 'Bela Vista',
+      city: 'São Paulo',
+      state: 'SP',
+    })
+    createAddress.mockResolvedValue({ kind: 'ok', status: 201, address: { id: 1 } })
+    render(<Harness />)
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'abrir conta' }))
+    await user.click(screen.getByRole('button', { name: 'Meus endereços' }))
+
+    const dialog = screen.getByRole('dialog', { name: 'Minha conta' })
+    await within(dialog).findByText('Você ainda não tem endereços.')
+    await user.click(within(dialog).getByRole('button', { name: 'Adicionar endereço' }))
+    await user.type(within(dialog).getByLabelText('CEP'), '01310-100')
+
+    expect(await within(dialog).findByText(/CEP encontrado/i)).toBeInTheDocument()
+    expect(within(dialog).getByLabelText('Logradouro')).toHaveValue('Avenida Paulista')
+    expect(within(dialog).getByLabelText('Bairro')).toHaveValue('Bela Vista')
+    expect(within(dialog).getByLabelText('Cidade')).toHaveValue('São Paulo')
+    expect(within(dialog).getByLabelText('UF')).toHaveValue('SP')
+
+    await user.type(within(dialog).getByLabelText('Número'), '100')
+    await user.click(within(dialog).getByRole('button', { name: 'Salvar endereço' }))
+
+    await waitFor(() => expect(createAddress).toHaveBeenCalledTimes(1))
+    expect(createAddress).toHaveBeenCalledWith(
+      expect.objectContaining({
+        postal_code: '01310100',
+        street: 'Avenida Paulista',
+        number: '100',
+        district: 'Bela Vista',
+        city: 'São Paulo',
+        state: 'SP',
+      }),
+      expect.any(Object),
+    )
   })
 
   it('switches to personal data when addresses require a profile', async () => {

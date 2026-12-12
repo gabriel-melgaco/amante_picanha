@@ -1,3 +1,4 @@
+import { StrictMode } from 'react'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
@@ -16,6 +17,7 @@ vi.mock('../api/clients.js', () => ({
   fetchAddresses: vi.fn(),
   fetchClientProfile: vi.fn(),
   fetchReadiness: vi.fn(),
+  lookupPostalCode: vi.fn(),
   updateAddress: vi.fn(),
 }))
 
@@ -25,6 +27,7 @@ import {
   fetchAddresses,
   fetchClientProfile,
   fetchReadiness,
+  lookupPostalCode,
   updateAddress,
 } from '../api/clients.js'
 
@@ -98,7 +101,8 @@ async function openCreate(user) {
 
 async function fillAddress(user, overrides = {}) {
   if (overrides.label !== undefined) await user.type(screen.getByLabelText('Rótulo (opcional)'), overrides.label)
-  await user.type(screen.getByLabelText('CEP'), overrides.postalCode ?? '01310-100')
+  const postalCode = overrides.postalCode ?? '01310-100'
+  if (postalCode) await user.type(screen.getByLabelText('CEP'), postalCode)
   await user.type(screen.getByLabelText('Logradouro'), overrides.street ?? 'Avenida Exemplo')
   if (overrides.noNumber) {
     await user.click(screen.getByLabelText('Sem número'))
@@ -137,6 +141,7 @@ beforeEach(() => {
   createAddress.mockResolvedValue({ kind: 'ok', status: 201, address: WORK })
   updateAddress.mockResolvedValue({ kind: 'ok', status: 200, address: HOME })
   fetchAddress.mockResolvedValue({ kind: 'ok', status: 200, address: HOME })
+  lookupPostalCode.mockResolvedValue({ kind: 'unavailable', status: 503 })
 })
 
 describe('Addresses access and dependency', () => {
@@ -201,7 +206,7 @@ describe('Addresses list', () => {
 })
 
 describe('Addresses creation and editing', () => {
-  it('creates an address manually with no number and no external CEP lookup', async () => {
+  it('creates an address manually with no number while the CEP lookup is unavailable', async () => {
     const user = userEvent.setup()
     fetchAddresses
       .mockResolvedValueOnce(listResponse([]))
@@ -218,6 +223,8 @@ describe('Addresses creation and editing', () => {
       district: 'Bela Vista',
       city: 'Campinas',
     })
+    expect(await screen.findByText(/Não foi possível consultar o CEP agora/i))
+      .toBeInTheDocument()
     expect(screen.getByLabelText('Número')).toBeDisabled()
     await user.click(screen.getByRole('button', { name: 'Salvar endereço' }))
 
@@ -850,6 +857,377 @@ describe('Addresses failures and session safety', () => {
     expect(recovery.querySelectorAll('li[data-address-id]')).toHaveLength(1)
     expect(recovery.querySelector('li[data-address-id]').getAttribute('data-address-id')).toBe('24')
     expect(createAddress).toHaveBeenCalledTimes(1)
+  })
+})
+
+const SUGGESTION = {
+  kind: 'ok',
+  status: 200,
+  postalCode: '01310100',
+  street: 'Avenida Paulista',
+  district: 'Bela Vista',
+  city: 'São Paulo',
+  state: 'SP',
+}
+
+describe('Addresses postal code lookup', () => {
+  it('debounces, does not repeat on focus or blur, and shows progress', async () => {
+    const user = userEvent.setup()
+    let resolveLookup
+    lookupPostalCode.mockReturnValue(new Promise(done => { resolveLookup = done }))
+    renderAddresses()
+    await screen.findByText('Você ainda não tem endereços.')
+    await openCreate(user)
+
+    await user.type(screen.getByLabelText('CEP'), '01310-100')
+
+    expect(await screen.findByText('Consultando CEP…')).toBeInTheDocument()
+    expect(screen.getByText('Consultando CEP…').closest('[aria-live]'))
+      .toHaveAttribute('aria-live', 'polite')
+    expect(lookupPostalCode).toHaveBeenCalledTimes(1)
+    expect(lookupPostalCode).toHaveBeenCalledWith(
+      '01310100',
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    )
+
+    fireEvent.focus(screen.getByLabelText('CEP'))
+    fireEvent.blur(screen.getByLabelText('CEP'))
+    fireEvent.change(screen.getByLabelText('CEP'), { target: { value: '01310-100' } })
+    await new Promise(resolve => setTimeout(resolve, 500))
+
+    expect(lookupPostalCode).toHaveBeenCalledTimes(1)
+    resolveLookup(SUGGESTION)
+  })
+
+  it('performs a single lookup under StrictMode', async () => {
+    const user = userEvent.setup()
+    lookupPostalCode.mockResolvedValue(SUGGESTION)
+    render(
+      <StrictMode>
+        <MemoryRouter initialEntries={['/account/addresses']}>
+          <Routes>
+            <Route path="/account/addresses" element={<Addresses />} />
+          </Routes>
+        </MemoryRouter>
+      </StrictMode>,
+    )
+    await screen.findByText('Você ainda não tem endereços.')
+    await openCreate(user)
+    await user.type(screen.getByLabelText('CEP'), '01310-100')
+
+    expect(await screen.findByText(/CEP encontrado/i)).toBeInTheDocument()
+    expect(lookupPostalCode).toHaveBeenCalledTimes(1)
+  })
+
+  it('autofills empty suggestion fields and preserves number and complement', async () => {
+    const user = userEvent.setup()
+    lookupPostalCode.mockResolvedValue(SUGGESTION)
+    renderAddresses()
+    await screen.findByText('Você ainda não tem endereços.')
+    await openCreate(user)
+
+    await user.type(screen.getByLabelText('Número'), '99')
+    await user.type(screen.getByLabelText('Complemento (opcional)'), 'Apto 1')
+    await user.type(screen.getByLabelText('CEP'), '01310-100')
+
+    expect(await screen.findByText(/CEP encontrado/i)).toBeInTheDocument()
+    expect(screen.getByLabelText('Logradouro')).toHaveValue('Avenida Paulista')
+    expect(screen.getByLabelText('Bairro')).toHaveValue('Bela Vista')
+    expect(screen.getByLabelText('Cidade')).toHaveValue('São Paulo')
+    expect(screen.getByLabelText('UF')).toHaveValue('SP')
+    expect(screen.getByLabelText('Número')).toHaveValue('99')
+    expect(screen.getByLabelText('Complemento (opcional)')).toHaveValue('Apto 1')
+    expect(createAddress).not.toHaveBeenCalled()
+
+    await user.click(screen.getByRole('button', { name: 'Salvar endereço' }))
+
+    await waitFor(() => expect(createAddress).toHaveBeenCalledTimes(1))
+    expect(createAddress).toHaveBeenCalledWith(
+      expect.objectContaining({
+        postal_code: '01310100',
+        street: 'Avenida Paulista',
+        number: '99',
+        complement: 'Apto 1',
+        district: 'Bela Vista',
+        city: 'São Paulo',
+        state: 'SP',
+      }),
+      expect.any(Object),
+    )
+  })
+
+  it('allows manual completion when the provider returns only part of the address', async () => {
+    const user = userEvent.setup()
+    lookupPostalCode.mockResolvedValue({
+      ...SUGGESTION,
+      street: '',
+      district: '',
+    })
+    renderAddresses()
+    await screen.findByText('Você ainda não tem endereços.')
+    await openCreate(user)
+    await user.type(screen.getByLabelText('CEP'), '01310-100')
+
+    expect(await screen.findByText(/sem logradouro ou bairro/i)).toBeInTheDocument()
+    expect(screen.getByLabelText('Logradouro')).toHaveValue('')
+    expect(screen.getByLabelText('Bairro')).toHaveValue('')
+    expect(screen.getByLabelText('Cidade')).toHaveValue('São Paulo')
+    expect(screen.getByLabelText('UF')).toHaveValue('SP')
+
+    await user.type(screen.getByLabelText('Logradouro'), 'Rua Manual')
+    await user.type(screen.getByLabelText('Número'), '10')
+    await user.type(screen.getByLabelText('Bairro'), 'Centro')
+    await user.click(screen.getByRole('button', { name: 'Salvar endereço' }))
+
+    await waitFor(() => expect(createAddress).toHaveBeenCalledTimes(1))
+    expect(createAddress).toHaveBeenCalledWith(
+      expect.objectContaining({
+        street: 'Rua Manual',
+        district: 'Centro',
+        city: 'São Paulo',
+        state: 'SP',
+      }),
+      expect.any(Object),
+    )
+  })
+
+  it.each([
+    [
+      { kind: 'not_found', status: 404 },
+      /CEP não encontrado/i,
+    ],
+    [
+      { kind: 'rate_limited', status: 429 },
+      /Muitas consultas de CEP/i,
+    ],
+    [
+      { kind: 'timeout', status: 0 },
+      /demorou demais/i,
+    ],
+    [
+      { kind: 'unavailable', status: 503, code: 'postal_lookup_unavailable' },
+      /Não foi possível consultar o CEP agora/i,
+    ],
+  ])('keeps the form usable after %o', async (failure, message) => {
+    const user = userEvent.setup()
+    lookupPostalCode.mockResolvedValue(failure)
+    renderAddresses()
+    await screen.findByText('Você ainda não tem endereços.')
+    await openCreate(user)
+    await user.type(screen.getByLabelText('CEP'), '01310-100')
+
+    expect(await screen.findByText(message)).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Novo endereço' })).toBeInTheDocument()
+    expect(fetchClientProfile).toHaveBeenCalledTimes(1)
+    expect(screen.queryByText('Verificação pendente')).not.toBeInTheDocument()
+
+    await fillAddress(user, {
+      postalCode: '',
+      street: 'Rua Manual',
+      number: '10',
+      district: 'Centro',
+      city: 'São Paulo',
+    })
+    await user.click(screen.getByRole('button', { name: 'Salvar endereço' }))
+
+    await waitFor(() => expect(createAddress).toHaveBeenCalledTimes(1))
+    expect(fetchClientProfile).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not call the provider while the CEP is incomplete or invalid', async () => {
+    const user = userEvent.setup()
+    renderAddresses()
+    await screen.findByText('Você ainda não tem endereços.')
+    await openCreate(user)
+
+    await user.type(screen.getByLabelText('CEP'), '0131010')
+    await new Promise(resolve => setTimeout(resolve, 500))
+    expect(lookupPostalCode).not.toHaveBeenCalled()
+
+    await user.type(screen.getByLabelText('CEP'), 'a')
+    await new Promise(resolve => setTimeout(resolve, 500))
+    expect(lookupPostalCode).not.toHaveBeenCalled()
+  })
+
+  it('never lets a slow response for CEP A change the form for CEP B', async () => {
+    const user = userEvent.setup()
+    let resolveA
+    let resolveB
+    lookupPostalCode.mockImplementation(postalCode => {
+      if (postalCode === '01001000') {
+        return new Promise(done => { resolveA = done })
+      }
+      return new Promise(done => { resolveB = done })
+    })
+    renderAddresses()
+    await screen.findByText('Você ainda não tem endereços.')
+    await openCreate(user)
+
+    await user.type(screen.getByLabelText('CEP'), '01001-000')
+    await waitFor(() => expect(lookupPostalCode).toHaveBeenCalledWith(
+      '01001000',
+      expect.any(Object),
+    ))
+    await user.clear(screen.getByLabelText('CEP'))
+    await user.type(screen.getByLabelText('CEP'), '02002-000')
+    await waitFor(() => expect(lookupPostalCode).toHaveBeenCalledWith(
+      '02002000',
+      expect.any(Object),
+    ))
+
+    resolveA({
+      ...SUGGESTION,
+      postalCode: '01001000',
+      street: 'Rua A',
+      district: 'Bairro A',
+      city: 'Cidade A',
+    })
+    await waitFor(() => {
+      expect(screen.getByLabelText('Logradouro')).toHaveValue('')
+    })
+
+    resolveB({
+      ...SUGGESTION,
+      postalCode: '02002000',
+      street: 'Rua B',
+      district: 'Bairro B',
+      city: 'Cidade B',
+    })
+    expect(await screen.findByText(/CEP encontrado/i)).toBeInTheDocument()
+    expect(screen.getByLabelText('Logradouro')).toHaveValue('Rua B')
+    expect(screen.getByLabelText('Bairro')).toHaveValue('Bairro B')
+    expect(screen.getByLabelText('Cidade')).toHaveValue('Cidade B')
+  })
+
+  it('preserves a field typed during the lookup and applies the current suggestion only on demand', async () => {
+    const user = userEvent.setup()
+    let resolveLookup
+    lookupPostalCode.mockReturnValue(new Promise(done => { resolveLookup = done }))
+    renderAddresses()
+    await screen.findByText('Você ainda não tem endereços.')
+    await openCreate(user)
+    await user.type(screen.getByLabelText('CEP'), '01310-100')
+    await screen.findByText('Consultando CEP…')
+
+    await user.type(screen.getByLabelText('Logradouro'), 'Minha Rua')
+    expect(screen.getByLabelText('Logradouro')).toHaveValue('Minha Rua')
+    resolveLookup(SUGGESTION)
+
+    expect(await screen.findByText(/Alguns campos já preenchidos foram preservados/i))
+      .toBeInTheDocument()
+    expect(screen.getByLabelText('Logradouro')).toHaveValue('Minha Rua')
+    expect(screen.getByLabelText('Bairro')).toHaveValue('Bela Vista')
+    expect(screen.getByLabelText('Cidade')).toHaveValue('São Paulo')
+    expect(screen.getByRole('button', { name: 'Aplicar sugestão' })).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Aplicar sugestão' }))
+
+    expect(await screen.findByText(/Sugestão aplicada/i)).toBeInTheDocument()
+    expect(screen.getByLabelText('Logradouro')).toHaveValue('Avenida Paulista')
+    expect(screen.queryByRole('button', { name: 'Aplicar sugestão' })).not.toBeInTheDocument()
+  })
+
+  it('does not overwrite an edited address and requires an explicit apply', async () => {
+    const user = userEvent.setup()
+    lookupPostalCode.mockResolvedValue({
+      ...SUGGESTION,
+      postalCode: '02002000',
+      street: 'Rua Nova',
+      district: 'Centro Novo',
+      city: 'Campinas',
+    })
+    fetchAddresses.mockResolvedValue(listResponse([HOME]))
+    renderAddresses()
+    await screen.findByText(/Avenida Exemplo/)
+    await user.click(screen.getByRole('button', { name: 'Editar endereço Casa' }))
+
+    const cep = screen.getByLabelText('CEP')
+    await user.clear(cep)
+    await user.type(cep, '02002-000')
+
+    expect(await screen.findByText(/Alguns campos já preenchidos foram preservados/i))
+      .toBeInTheDocument()
+    expect(screen.getByLabelText('Logradouro')).toHaveValue('Avenida Exemplo')
+    expect(screen.getByLabelText('Cidade')).toHaveValue('São Paulo')
+    expect(screen.getByLabelText('Número')).toHaveValue('1000')
+
+    await user.click(screen.getByRole('button', { name: 'Aplicar sugestão' }))
+
+    expect(screen.getByLabelText('Logradouro')).toHaveValue('Rua Nova')
+    expect(screen.getByLabelText('Cidade')).toHaveValue('Campinas')
+    expect(screen.getByLabelText('Número')).toHaveValue('1000')
+  })
+
+  it('drops an obsolete suggestion when the CEP changes', async () => {
+    const user = userEvent.setup()
+    lookupPostalCode
+      .mockResolvedValueOnce(SUGGESTION)
+      .mockResolvedValueOnce({ kind: 'not_found', status: 404 })
+    renderAddresses()
+    await screen.findByText('Você ainda não tem endereços.')
+    await openCreate(user)
+    await user.type(screen.getByLabelText('Logradouro'), 'Minha Rua')
+    await user.type(screen.getByLabelText('CEP'), '01310-100')
+
+    expect(await screen.findByRole('button', { name: 'Aplicar sugestão' })).toBeInTheDocument()
+
+    const cep = screen.getByLabelText('CEP')
+    await user.clear(cep)
+    await user.type(cep, '02002-000')
+
+    expect(screen.queryByRole('button', { name: 'Aplicar sugestão' })).not.toBeInTheDocument()
+    expect(await screen.findByText(/CEP não encontrado/i)).toBeInTheDocument()
+    expect(screen.getByLabelText('Logradouro')).toHaveValue('Minha Rua')
+  })
+
+  it('cancels a pending lookup when saving and ignores the late response', async () => {
+    const user = userEvent.setup()
+    let resolveLookup
+    lookupPostalCode.mockReturnValue(new Promise(done => { resolveLookup = done }))
+    fetchAddresses
+      .mockResolvedValueOnce(listResponse([]))
+      .mockResolvedValueOnce(listResponse([WORK]))
+    renderAddresses()
+    await screen.findByText('Você ainda não tem endereços.')
+    await openCreate(user)
+    await user.type(screen.getByLabelText('CEP'), '01310-100')
+    await screen.findByText('Consultando CEP…')
+
+    await fillAddress(user, {
+      postalCode: '',
+      street: 'Rua Manual',
+      number: '10',
+      district: 'Centro',
+      city: 'São Paulo',
+    })
+    await user.click(screen.getByRole('button', { name: 'Salvar endereço' }))
+
+    await waitFor(() => expect(createAddress).toHaveBeenCalledTimes(1))
+    expect(createAddress).toHaveBeenCalledWith(
+      expect.objectContaining({ street: 'Rua Manual', number: '10' }),
+      expect.any(Object),
+    )
+    resolveLookup(SUGGESTION)
+    await screen.findByText('Endereço adicionado.')
+    expect(screen.queryByText('Avenida Paulista')).not.toBeInTheDocument()
+  })
+
+  it('cancels a pending lookup when the form is cancelled', async () => {
+    const user = userEvent.setup()
+    let resolveLookup
+    lookupPostalCode.mockReturnValue(new Promise(done => { resolveLookup = done }))
+    renderAddresses()
+    await screen.findByText('Você ainda não tem endereços.')
+    await openCreate(user)
+    await user.type(screen.getByLabelText('CEP'), '01310-100')
+    await screen.findByText('Consultando CEP…')
+
+    await user.click(screen.getByRole('button', { name: 'Cancelar' }))
+    resolveLookup(SUGGESTION)
+
+    expect(screen.queryByRole('heading', { name: 'Novo endereço' })).not.toBeInTheDocument()
+    expect(createAddress).not.toHaveBeenCalled()
+    expect(screen.getByRole('heading', { name: 'Seus endereços' })).toHaveFocus()
   })
 })
 

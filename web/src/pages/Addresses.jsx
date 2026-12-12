@@ -4,6 +4,7 @@ import {
   createAddress,
   fetchAddress,
   fetchAddresses,
+  lookupPostalCode,
   updateAddress,
 } from '../api/clients.js'
 import useClientPage from '../hooks/useClientPage.js'
@@ -103,6 +104,42 @@ function matchesSnapshot(address, snapshot) {
   )
 }
 
+const SUGGESTION_FIELDS = ['street', 'district', 'city', 'state']
+const POSTAL_LOOKUP_DEBOUNCE_MS = 400
+
+function canonicalPostalCode(value) {
+  if (typeof value !== 'string') return ''
+  const digits = value.replace(/-/g, '')
+  return /^[0-9]{8}$/.test(digits) ? digits : ''
+}
+
+function emptyLookup() {
+  return {
+    phase: 'idle',
+    postalCode: '',
+    suggestion: null,
+    needsApply: false,
+    message: '',
+  }
+}
+
+function lookupMessage(result) {
+  switch (result.kind) {
+    case 'not_found':
+      return 'CEP não encontrado. Confira o número e preencha o endereço manualmente.'
+    case 'rate_limited':
+      return 'Muitas consultas de CEP. Aguarde um instante e tente novamente.'
+    case 'validation':
+      return result.fields?.postal_code?.[0] ?? 'CEP inválido.'
+    case 'csrf':
+      return 'Sua sessão de segurança expirou. Tente novamente.'
+    case 'timeout':
+      return 'A consulta de CEP demorou demais. Preencha manualmente ou tente novamente.'
+    default:
+      return 'Não foi possível consultar o CEP agora. Preencha manualmente ou tente novamente.'
+  }
+}
+
 function AddressLines({ address }) {
   return (
     <>
@@ -124,15 +161,26 @@ function AddressForm({ address, onSaved, onRefresh, onUncertain, onCancel, onRel
   const [statusMessage, setStatusMessage] = useState('')
   const [pending, setPending] = useState(false)
   const [focusRequest, setFocusRequest] = useState(null)
+  const [lookup, setLookup] = useState(emptyLookup)
   const submitting = useRef(false)
   const request = useRef(null)
   const mounted = useRef(true)
+  const lookupRequest = useRef(null)
+  const lookupTimer = useRef(null)
+  const lookupGeneration = useRef(0)
+  const lastLookupPostalCode = useRef('')
+  const postalCodeChanged = useRef(false)
+  const suggestionFields = useRef({})
+  const valuesRef = useRef(values)
 
   useEffect(() => {
     mounted.current = true
     return () => {
       mounted.current = false
       request.current?.abort()
+      clearTimeout(lookupTimer.current)
+      lookupRequest.current?.abort()
+      lookupGeneration.current += 1
     }
   }, [])
 
@@ -140,8 +188,50 @@ function AddressForm({ address, onSaved, onRefresh, onUncertain, onCancel, onRel
     if (focusRequest) document.getElementById(focusRequest.id)?.focus()
   }, [focusRequest])
 
+  function cancelLookup() {
+    clearTimeout(lookupTimer.current)
+    lookupTimer.current = null
+    lookupRequest.current?.abort()
+    lookupRequest.current = null
+    lookupGeneration.current += 1
+  }
+
   function update(field, value) {
-    setValues(current => ({ ...current, [field]: value }))
+    if (field === 'postal_code') {
+      postalCodeChanged.current = true
+      const previous = canonicalPostalCode(valuesRef.current.postal_code)
+      const next = canonicalPostalCode(value)
+      if (next !== previous) {
+        cancelLookup()
+        lastLookupPostalCode.current = ''
+        const auto = suggestionFields.current
+        suggestionFields.current = {}
+        const current = valuesRef.current
+        const updated = { ...current, postal_code: value }
+        for (const name of SUGGESTION_FIELDS) {
+          if (auto[name] !== undefined && current[name] === auto[name]) {
+            updated[name] = ''
+          }
+        }
+        valuesRef.current = updated
+        setValues(updated)
+        setLookup(emptyLookup())
+        setStatusMessage('')
+        setFieldErrors(current => {
+          if (!current.postal_code) return current
+          const nextErrors = { ...current }
+          delete nextErrors.postal_code
+          return nextErrors
+        })
+        return
+      }
+    } else if (SUGGESTION_FIELDS.includes(field)) {
+      delete suggestionFields.current[field]
+    }
+
+    const updated = { ...valuesRef.current, [field]: value }
+    valuesRef.current = updated
+    setValues(updated)
     setStatusMessage('')
     if (fieldErrors[field]) {
       setFieldErrors(current => {
@@ -152,12 +242,156 @@ function AddressForm({ address, onSaved, onRefresh, onUncertain, onCancel, onRel
     }
   }
 
+  function applySuggestion(postalCode, suggestion, explicit = false) {
+    if (canonicalPostalCode(valuesRef.current.postal_code) !== postalCode) {
+      return false
+    }
+
+    const current = valuesRef.current
+    const auto = suggestionFields.current
+    const next = { ...current }
+    const changed = []
+    const conflicts = []
+
+    for (const field of SUGGESTION_FIELDS) {
+      const suggested = suggestion[field] ?? ''
+      const currentValue = current[field] ?? ''
+      const isAuto = auto[field] !== undefined && currentValue === auto[field]
+      const canReplace = explicit || currentValue === '' || isAuto
+      if (canReplace) {
+        if (next[field] !== suggested) changed.push(field)
+        next[field] = suggested
+        auto[field] = suggested
+      } else if (currentValue !== suggested) {
+        conflicts.push(field)
+      }
+    }
+
+    if (changed.length > 0) {
+      valuesRef.current = next
+      setValues(next)
+      setFieldErrors(currentErrors => {
+        const nextErrors = { ...currentErrors }
+        for (const field of changed) delete nextErrors[field]
+        return nextErrors
+      })
+    }
+    setStatusMessage('')
+
+    const missingStreetOrDistrict = !suggestion.street || !suggestion.district
+    const needsApply = !explicit && conflicts.length > 0
+    setLookup({
+      phase: 'success',
+      postalCode,
+      suggestion,
+      needsApply,
+      message: explicit
+        ? 'Sugestão aplicada. Confira o endereço e complete o número.'
+        : needsApply
+          ? 'O CEP foi encontrado. Alguns campos já preenchidos foram preservados; revise a sugestão e aplique se quiser.'
+          : missingStreetOrDistrict
+            ? 'CEP encontrado, mas sem logradouro ou bairro. Complete os campos manualmente.'
+            : 'CEP encontrado. Confira os dados e complete o número.',
+    })
+    return true
+  }
+
+  async function runLookup(postalCode) {
+    if (canonicalPostalCode(valuesRef.current.postal_code) !== postalCode) return
+    lastLookupPostalCode.current = postalCode
+    cancelLookup()
+    const generation = ++lookupGeneration.current
+    const controller = new AbortController()
+    lookupRequest.current = controller
+    setLookup({
+      ...emptyLookup(),
+      phase: 'loading',
+      postalCode,
+      message: 'Consultando CEP…',
+    })
+
+    let result
+    try {
+      result = await lookupPostalCode(postalCode, { signal: controller.signal })
+    } catch {
+      result = { kind: 'invalid_response', status: 0 }
+    }
+    if (!mounted.current || generation !== lookupGeneration.current) return
+    if (canonicalPostalCode(valuesRef.current.postal_code) !== postalCode) return
+    lookupRequest.current = null
+    if (result.kind === 'aborted') return
+    if (result.kind === 'ok') {
+      applySuggestion(postalCode, result)
+      return
+    }
+    if (['anonymous', 'verification_required', 'inactive', 'forbidden'].includes(result.kind)) {
+      setLookup({ ...emptyLookup(), phase: 'auth' })
+      await onReload()
+      return
+    }
+    setLookup({
+      ...emptyLookup(),
+      phase: result.kind,
+      postalCode,
+      message: lookupMessage(result),
+    })
+  }
+
+  function applyLookupSuggestion() {
+    if (!lookup.suggestion) return
+    if (canonicalPostalCode(valuesRef.current.postal_code) !== lookup.postalCode) {
+      setLookup(emptyLookup())
+      return
+    }
+    applySuggestion(lookup.postalCode, lookup.suggestion, true)
+  }
+
+  function retryLookup() {
+    const postalCode = canonicalPostalCode(valuesRef.current.postal_code)
+    if (!postalCode) return
+    runLookup(postalCode)
+  }
+
+  function handleCancel() {
+    cancelLookup()
+    setLookup(emptyLookup())
+    onCancel()
+  }
+
+  const runLookupRef = useRef(null)
+
+  useEffect(() => {
+    runLookupRef.current = runLookup
+  })
+
+  useEffect(() => {
+    if (!postalCodeChanged.current) return undefined
+    const postalCode = canonicalPostalCode(values.postal_code)
+    if (!postalCode) {
+      lastLookupPostalCode.current = ''
+      return undefined
+    }
+    if (postalCode === lastLookupPostalCode.current) return undefined
+    clearTimeout(lookupTimer.current)
+    lookupTimer.current = setTimeout(() => {
+      lookupTimer.current = null
+      runLookupRef.current?.(postalCode)
+    }, POSTAL_LOOKUP_DEBOUNCE_MS)
+    return () => {
+      clearTimeout(lookupTimer.current)
+      lookupTimer.current = null
+    }
+  }, [values.postal_code])
+
   function toggleNoNumber(checked) {
-    setValues(current => ({
+    const current = valuesRef.current
+    const updated = {
       ...current,
       no_number: checked,
       number: checked ? '' : current.number,
-    }))
+    }
+    valuesRef.current = updated
+    setValues(updated)
     setStatusMessage('')
     setFieldErrors(current => {
       const next = { ...current }
@@ -184,6 +418,9 @@ function AddressForm({ address, onSaved, onRefresh, onUncertain, onCancel, onRel
       focusFirst(errors)
       return
     }
+
+    cancelLookup()
+    setLookup(emptyLookup())
 
     let body = payload
     if (isEdit) {
@@ -294,8 +531,43 @@ function AddressForm({ address, onSaved, onRefresh, onUncertain, onCancel, onRel
           value={values.postal_code}
           onChange={event => update('postal_code', event.target.value)}
           error={fieldErrors.postal_code}
-          hint="8 dígitos. O preenchimento é manual; não consultamos serviços externos."
+          hint="8 dígitos. Consultamos o CEP para sugerir logradouro, bairro, cidade e UF."
         />
+        <div className="postal-lookup" aria-live="polite">
+          {lookup.phase === 'loading' && (
+            <p className="field-hint" role="status">Consultando CEP…</p>
+          )}
+          {lookup.phase !== 'idle' && lookup.phase !== 'loading' && lookup.message && (
+            <p className="field-hint" role="status">{lookup.message}</p>
+          )}
+          {lookup.phase === 'success' && lookup.needsApply && (
+            <div className="postal-suggestion">
+              <p className="field-hint">
+                Sugestão para {formatPostalCode(lookup.postalCode)}: {lookup.suggestion.street || 'sem logradouro'}
+                {lookup.suggestion.district ? `, ${lookup.suggestion.district}` : ''}
+                {' · '}{lookup.suggestion.city} - {lookup.suggestion.state}
+              </p>
+              <button
+                className="account-secondary"
+                type="button"
+                onClick={applyLookupSuggestion}
+                disabled={pending}
+              >
+                Aplicar sugestão
+              </button>
+            </div>
+          )}
+          {lookup.phase !== 'idle' && lookup.phase !== 'loading' && (
+            <button
+              className="account-secondary"
+              type="button"
+              onClick={retryLookup}
+              disabled={pending}
+            >
+              {lookup.phase === 'success' ? 'Consultar novamente' : 'Tentar consultar novamente'}
+            </button>
+          )}
+        </div>
         <FormField
           id="address-street"
           label="Logradouro"
@@ -392,7 +664,7 @@ function AddressForm({ address, onSaved, onRefresh, onUncertain, onCancel, onRel
           <button
             className="account-secondary"
             type="button"
-            onClick={onCancel}
+            onClick={handleCancel}
             disabled={pending}
           >
             Cancelar
@@ -895,7 +1167,7 @@ export default function Addresses({ embedded = false, onOpenCustomer }) {
   return (
     <ClientPageLayout
       title="Meus endereços"
-      intro="Cadastre os endereços que poderão ser usados em uma futura compra. O preenchimento é manual e não há consulta externa de CEP."
+      intro="Cadastre os endereços que poderão ser usados em uma futura compra. A consulta de CEP sugere logradouro, bairro, cidade e UF; você pode revisar e completar os dados manualmente."
       view={client.view}
       error={client.error}
       onRetry={client.retry}

@@ -33,6 +33,7 @@ class ClientsGateDisabledTests(TestCase):
             "/api/clients/me/confirm/",
             "/api/clients/addresses/",
             "/api/clients/addresses/1/",
+            "/api/clients/postal-codes/01001000/",
             "/api/clients/readiness/",
         )
         for path in paths:
@@ -76,6 +77,7 @@ class ClientsAuthenticationTests(ClientsAPITestCase):
             self.me_url,
             self.addresses_url,
             self.address_url(1),
+            self.postal_code_url,
             self.readiness_url,
         ):
             with self.subTest(path=path):
@@ -122,6 +124,7 @@ class ClientsAuthenticationTests(ClientsAPITestCase):
             self.me_url,
             self.addresses_url,
             self.address_url(1),
+            self.postal_code_url,
             self.readiness_url,
         )
         for path in gets:
@@ -156,11 +159,13 @@ class ClientsAuthenticationTests(ClientsAPITestCase):
         user.save(update_fields=["is_active"])
 
         response = self.client.get(self.me_url)
+        lookup = self.client.get(self.postal_code_url)
         write = self.patch_json(
             self.me_url, {"phone": "(11) 3234-5678"}
         )
 
         self.assertEqual(response.status_code, 401)
+        self.assertEqual(lookup.status_code, 401)
         self.assertEqual(write.status_code, 401)
         self.assertEqual(ClientProfile.objects.count(), 0)
 
