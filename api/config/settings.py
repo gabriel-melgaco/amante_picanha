@@ -18,6 +18,7 @@ DEBUG = os.environ.get('DJANGO_DEBUG', 'true').lower() != 'false'
 ALLOWED_HOSTS = [h.strip() for h in os.environ.get('DJANGO_ALLOWED_HOSTS', 'localhost,127.0.0.1').split(',') if h.strip()]
 
 INSTALLED_APPS = [
+    'categories',
     'accounts',
     'clients',
     'django.contrib.admin',
@@ -81,6 +82,10 @@ ACCOUNTS_API_ENABLED = os.environ.get('ACCOUNTS_API_ENABLED', 'false').lower() =
 # payloads are refused with 413 before the JSON is parsed.
 CLIENTS_API_MAX_BODY_BYTES = int(
     os.environ.get('CLIENTS_API_MAX_BODY_BYTES', '16384')
+)
+# Administrative category writes accept the same small JSON body budget.
+CATEGORIES_API_MAX_BODY_BYTES = int(
+    os.environ.get('CATEGORIES_API_MAX_BODY_BYTES', '16384')
 )
 # ViaCEP lookup. The provider URL is fixed in clients.postal_codes; these
 # values only control the outbound timeout and the local safeguards.

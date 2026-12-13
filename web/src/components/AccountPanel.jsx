@@ -7,7 +7,7 @@ import CustomerData from '../pages/CustomerData.jsx'
 import Addresses from '../pages/Addresses.jsx'
 
 export default function AccountPanel({ open, onClose }) {
-  const { status, user, logout } = useAuth()
+  const { status, user, capabilities, logout } = useAuth()
   const navigate = useNavigate()
   const { pathname } = useLocation()
   const dialogRef = useRef(null)
@@ -21,6 +21,10 @@ export default function AccountPanel({ open, onClose }) {
   const [alert, setAlert] = useState('')
 
   const ownerId = status === 'authenticated' ? user?.id ?? null : null
+  const canAccessAdmin = (
+    status === 'authenticated'
+    && capabilities?.can_access_admin === true
+  )
   const previousOwner = useRef(ownerId)
   const lastPath = useRef(pathname)
   const currentPath = pathname.replace(/\/+$/, '').toLowerCase()
@@ -117,6 +121,13 @@ export default function AccountPanel({ open, onClose }) {
     setView(next)
   }
 
+  function handleAdminArea() {
+    if (pending) return
+    setAlert('')
+    dialogRef.current?.close()
+    navigate('/management')
+  }
+
   function handleDialogClick(event) {
     if (pending) return
     const dialog = dialogRef.current
@@ -207,6 +218,23 @@ export default function AccountPanel({ open, onClose }) {
                       Meus endereços
                     </span>
                   </button>
+                  {canAccessAdmin && (
+                    <button
+                      type="button"
+                      className="account-panel-option"
+                      onClick={handleAdminArea}
+                      disabled={pending}
+                    >
+                      <span className="account-panel-option-label">
+                        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+                          <path d="M4 20h16" />
+                          <path d="M6 20V9l6-4 6 4v11" />
+                          <path d="M10 20v-5h4v5" />
+                        </svg>
+                        Área administrativa
+                      </span>
+                    </button>
+                  )}
                   <button type="button" className="account-panel-option" disabled>
                     <span className="account-panel-option-label">
                       <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">

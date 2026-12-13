@@ -9,4 +9,9 @@ urlpatterns = [
     path('api/auth/google/callback/', google_callback, name='google_callback'),
     path('api/accounts/', include('accounts.urls')),
     path('api/clients/', include('clients.urls')),
+    path('api/categories/', include('categories.urls')),
+    path(
+        'api/management/categories/',
+        include('categories.management_urls'),
+    ),
 ]

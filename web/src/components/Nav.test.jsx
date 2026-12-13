@@ -14,10 +14,23 @@ vi.mock('../lib/CartContext.jsx', () => ({
   useCart: () => ({ units: 2 }),
 }))
 
+const categories = [
+  { id: 1, slug: 'facas', name: 'Facas', path: 'Facas', parent_id: null },
+  { id: 2, slug: 'tabuas', name: 'Tábuas', path: 'Tábuas', parent_id: null },
+  { id: 3, slug: 'diversos', name: 'Diversos', path: 'Diversos', parent_id: null },
+  { id: 4, slug: 'caca', name: 'Caça', path: 'Facas / Caça', parent_id: 1 },
+]
+
 function renderNav(overrides = {}) {
   return render(
     <MemoryRouter>
-      <Nav onSearch={() => {}} search={null} {...overrides} />
+      <Nav
+        onSearch={() => {}}
+        search={null}
+        categories={categories}
+        categoriesStatus="success"
+        {...overrides}
+      />
     </MemoryRouter>,
   )
 }
@@ -47,7 +60,7 @@ describe('Nav', () => {
     expect(onOpenAccount).toHaveBeenCalledTimes(1)
   })
 
-  it('keeps the cart count, search and category links', () => {
+  it('keeps the cart count and search, and renders root categories from the API', () => {
     renderNav()
 
     expect(screen.getByRole('searchbox', { name: 'Buscar produtos' })).toBeInTheDocument()
@@ -56,5 +69,15 @@ describe('Nav', () => {
     expect(screen.getByRole('link', { name: 'Facas' })).toHaveAttribute('href', '/#facas')
     expect(screen.getByRole('link', { name: 'Tábuas' })).toHaveAttribute('href', '/#tabuas')
     expect(screen.getByRole('link', { name: 'Diversos' })).toHaveAttribute('href', '/#diversos')
+    expect(screen.queryByRole('link', { name: 'Caça' })).not.toBeInTheDocument()
+  })
+
+  it('does not resurrect hardcoded categories when the API is unavailable', () => {
+    renderNav({ categories: [], categoriesStatus: 'error' })
+
+    expect(screen.getByRole('link', { name: 'Home' })).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'Facas' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'Tábuas' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'Diversos' })).not.toBeInTheDocument()
   })
 })

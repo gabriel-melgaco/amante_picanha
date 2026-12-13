@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -14,13 +14,21 @@ vi.mock('../api/accounts.js', () => ({
   fetchAdminAccess: vi.fn(),
 }))
 
-import { fetchAdminAccess } from '../api/accounts.js'
+vi.mock('../api/categories.js', () => ({
+  createCategory: vi.fn(),
+  fetchManagedCategories: vi.fn(),
+  updateCategory: vi.fn(),
+}))
 
-function renderPage() {
+import { fetchAdminAccess } from '../api/accounts.js'
+import { fetchManagedCategories } from '../api/categories.js'
+
+function renderPage(path = '/management') {
   return render(
-    <MemoryRouter initialEntries={['/management']}>
+    <MemoryRouter initialEntries={[path]}>
       <Routes>
         <Route path="/management" element={<Management />} />
+        <Route path="/management/categories" element={<Management />} />
         <Route path="/account/login" element={<p>Login</p>} />
         <Route path="/account" element={<p>Conta</p>} />
         <Route path="/account/verify-email" element={<p>Verificação</p>} />
@@ -41,6 +49,11 @@ beforeEach(() => {
     logout: vi.fn(),
   }
   fetchAdminAccess.mockResolvedValue({ kind: 'allowed', status: 200 })
+  fetchManagedCategories.mockResolvedValue({
+    kind: 'ok',
+    status: 200,
+    categories: [],
+  })
 })
 
 describe('Management', () => {
@@ -88,7 +101,35 @@ describe('Management', () => {
       'href',
       '/',
     )
+    expect(screen.getByRole('link', { name: 'Categorias' })).toHaveAttribute(
+      'href',
+      '/management/categories',
+    )
     expect(fetchAdminAccess).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the access gate on the categories route and renders its section', async () => {
+    renderPage('/management/categories')
+
+    expect(
+      await screen.findByRole('heading', { name: 'Administração' }),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Categorias' })).toHaveAttribute(
+      'aria-current',
+      'page',
+    )
+    expect(screen.getByRole('heading', { name: 'Categorias' })).toBeInTheDocument()
+    expect(fetchAdminAccess).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(fetchManagedCategories).toHaveBeenCalledTimes(1))
+  })
+
+  it('does not render categories content for an anonymous direct visit', async () => {
+    auth.status = 'anonymous'
+    renderPage('/management/categories')
+
+    expect(await screen.findByText('Login')).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Categorias' })).not.toBeInTheDocument()
+    expect(fetchAdminAccess).not.toHaveBeenCalled()
   })
 
   it('shows access denied without the protected content', async () => {

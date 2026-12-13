@@ -8,7 +8,15 @@ import KnifeScene from '../components/KnifeScene.jsx'
 import Loader from '../components/Loader.jsx'
 import Socials from '../components/Socials.jsx'
 
-export default function HomePage({ products, status, retry, search }) {
+export default function HomePage({
+  products,
+  status,
+  retry,
+  search,
+  categories,
+  categoriesStatus,
+  retryCategories,
+}) {
   const [sceneReady, setSceneReady] = useState(false)
   const [loaderGone, setLoaderGone] = useState(false)
 
@@ -25,9 +33,19 @@ export default function HomePage({ products, status, retry, search }) {
       <KnifeScene onReady={() => setSceneReady(true)} />
       <Socials />
       <Chapters />
-      <HashScroller ready={status === 'success'} />
+      <HashScroller
+        ready={status === 'success' && categoriesStatus === 'success'}
+      />
       <main id="story" />
-      <Catalog products={products} status={status} retry={retry} searchHit={search?.result} />
+      <Catalog
+        products={products}
+        status={status}
+        retry={retry}
+        searchHit={search?.result}
+        categories={categories}
+        categoriesStatus={categoriesStatus}
+        retryCategories={retryCategories}
+      />
       <BackToTop />
     </>
   )

@@ -21,10 +21,19 @@ function HomeIcon() {
   )
 }
 
-export default function Nav({ onSearch, search, onOpenAccount }) {
+export default function Nav({
+  onSearch,
+  search,
+  onOpenAccount,
+  categories = [],
+  categoriesStatus = 'success',
+}) {
   const { units } = useCart()
   const { status } = useAuth()
   const authenticated = status === 'authenticated'
+  const categoryLinks = categoriesStatus === 'success'
+    ? categories.filter(category => category.parent_id === null)
+    : []
 
   function handleSubmit(event) {
     event.preventDefault()
@@ -32,7 +41,7 @@ export default function Nav({ onSearch, search, onOpenAccount }) {
   }
 
   return (
-    <nav><Link className="logo" to="/"><img src={logo} alt="Amante da Picanha — início" width="744" height="272" /></Link><span className="links"><Link className="nav-home" to="/" aria-label="Home" onClick={() => window.scrollTo({ top: 0 })}><HomeIcon /></Link><Link to="/#facas">Facas</Link><Link to="/#tabuas">Tábuas</Link><Link to="/#diversos">Diversos</Link>
+    <nav><Link className="logo" to="/"><img src={logo} alt="Amante da Picanha — início" width="744" height="272" /></Link><span className="links"><Link className="nav-home" to="/" aria-label="Home" onClick={() => window.scrollTo({ top: 0 })}><HomeIcon /></Link>{categoryLinks.map(category => <Link key={category.id} to={`/#${category.slug}`}>{category.name}</Link>)}
       <form className="nav-search" role="search" onSubmit={handleSubmit}>
         <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
           <circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" />

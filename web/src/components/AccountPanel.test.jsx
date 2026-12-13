@@ -310,4 +310,54 @@ describe('AccountPanel', () => {
     expect(screen.getByRole('button', { name: 'Informações pessoais' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Meus endereços' })).toBeDisabled()
   })
+
+  it('shows the admin area only with a true confirmed capability', async () => {
+    auth.capabilities = { can_access_admin: false }
+    const { rerender } = render(<Harness />)
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'abrir conta' }))
+    expect(screen.queryByRole('button', { name: 'Área administrativa' })).not.toBeInTheDocument()
+
+    auth = { ...auth, capabilities: { can_access_admin: 'true' } }
+    rerender(<Harness />)
+    expect(screen.queryByRole('button', { name: 'Área administrativa' })).not.toBeInTheDocument()
+
+    auth = { ...auth, capabilities: { can_access_admin: true } }
+    rerender(<Harness />)
+    expect(screen.getByRole('button', { name: 'Área administrativa' })).toBeInTheDocument()
+  })
+
+  it('closes the panel and navigates to management from the admin item', async () => {
+    auth.capabilities = { can_access_admin: true }
+    render(<Harness />)
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'abrir conta' }))
+    await user.click(screen.getByRole('button', { name: 'Área administrativa' }))
+
+    await waitFor(() => {
+      expect(screen.getByTestId('path')).toHaveTextContent('/management')
+    })
+    expect(document.getElementById('account-panel').open).toBe(false)
+  })
+
+  it('removes the admin item after logout or account change', async () => {
+    auth.capabilities = { can_access_admin: true }
+    const { rerender } = render(<Harness />)
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'abrir conta' }))
+    expect(screen.getByRole('button', { name: 'Área administrativa' })).toBeInTheDocument()
+
+    auth = { ...auth, capabilities: { can_access_admin: false } }
+    rerender(<Harness />)
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: 'Área administrativa' })).not.toBeInTheDocument()
+    })
+    expect(screen.getByRole('button', { name: 'Informações pessoais' })).toBeInTheDocument()
+
+    auth = { ...auth, status: 'anonymous', user: null, capabilities: null }
+    rerender(<Harness />)
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: 'Área administrativa' })).not.toBeInTheDocument()
+    })
+  })
 })

@@ -6,6 +6,7 @@ import CartDialog from './components/CartDialog.jsx'
 import { CartProvider } from './lib/CartContext.jsx'
 import { searchProducts } from './lib/search.js'
 import { useProducts } from './hooks/useProducts.js'
+import { useCategories } from './hooks/useCategories.js'
 import { AuthProvider } from './auth/AuthContext.jsx'
 import HomePage from './pages/HomePage.jsx'
 import AccountLogin from './pages/AccountLogin.jsx'
@@ -24,6 +25,7 @@ import AccountPanel from './components/AccountPanel.jsx'
 
 export default function App() {
   const { products, status, retry } = useProducts()
+  const { categories, status: categoriesStatus, retry: retryCategories } = useCategories()
   const [search, setSearch] = useState(null)
   const [accountOpen, setAccountOpen] = useState(false)
   const navigate = useNavigate()
@@ -31,18 +33,37 @@ export default function App() {
   function handleSearch(query) {
     if (!query.trim()) return
     navigate('/')
-    setSearch({ query, result: searchProducts(products, query) })
+    setSearch({
+      query,
+      result: searchProducts(products, categories, query),
+    })
   }
 
   return (
     <CartProvider products={products} productsLoaded={status === 'success'}>
       <AuthProvider>
         <SvgDefs />
-        <Nav onSearch={handleSearch} search={search} onOpenAccount={() => setAccountOpen(true)} />
+        <Nav
+          onSearch={handleSearch}
+          search={search}
+          onOpenAccount={() => setAccountOpen(true)}
+          categories={categories}
+          categoriesStatus={categoriesStatus}
+        />
         <Routes>
           <Route
             path="/"
-            element={<HomePage products={products} status={status} retry={retry} search={search} />}
+            element={(
+              <HomePage
+                products={products}
+                status={status}
+                retry={retry}
+                search={search}
+                categories={categories}
+                categoriesStatus={categoriesStatus}
+                retryCategories={retryCategories}
+              />
+            )}
           />
           <Route path="/account/login" element={<AccountLogin />} />
           <Route path="/account/signup" element={<AccountSignup />} />
@@ -60,6 +81,7 @@ export default function App() {
             element={<PreCheckout catalogStatus={status} onRetryCatalog={retry} />}
           />
           <Route path="/management" element={<Management />} />
+          <Route path="/management/categories" element={<Management />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
         <CartDialog status={status} onRetry={retry} />

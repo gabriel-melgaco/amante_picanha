@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Link, Navigate } from 'react-router-dom'
+import { Link, Navigate, useLocation } from 'react-router-dom'
 import { useAuth } from '../auth/useAuth.js'
 import { fetchAdminAccess } from '../api/accounts.js'
 import AccountLayout from '../components/AccountLayout.jsx'
 import AuthAlert from '../components/AuthAlert.jsx'
+import ManagementCategories from './ManagementCategories.jsx'
 
 function VerificationMessage() {
   return (
@@ -17,6 +18,8 @@ function VerificationMessage() {
 
 export default function Management() {
   const { status, user, verificationRequired, refresh } = useAuth()
+  const { pathname } = useLocation()
+  const showCategories = pathname.replace(/\/+$/, '') === '/management/categories'
   const [access, setAccess] = useState({ state: 'loading' })
   const [pending, setPending] = useState(false)
   const request = useRef(null)
@@ -206,6 +209,7 @@ export default function Management() {
     <AccountLayout
       title="Administração"
       intro="Área administrativa da Amante Picanha."
+      wide
       footer={(
         <p>
           <Link className="account-link" to="/account">Minha conta</Link>
@@ -218,6 +222,23 @@ export default function Management() {
         <p><strong>{user?.display_name}</strong></p>
         {user?.display_name !== user?.email && <p>{user?.email}</p>}
       </div>
+      <nav className="management-nav" aria-label="Seções administrativas">
+        <Link
+          className="account-link"
+          to="/management"
+          aria-current={showCategories ? undefined : 'page'}
+        >
+          Visão geral
+        </Link>
+        <Link
+          className="account-link"
+          to="/management/categories"
+          aria-current={showCategories ? 'page' : undefined}
+        >
+          Categorias
+        </Link>
+      </nav>
+      {showCategories && <ManagementCategories />}
     </AccountLayout>
   )
 }

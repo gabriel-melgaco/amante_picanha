@@ -33,11 +33,23 @@ function renderApp(path = '/') {
 
 let scrollIntoView
 
+const categoriesResponse = {
+  count: 3,
+  results: [
+    { id: 1, name: 'Facas', slug: 'facas', parent_id: null, path: 'Facas', depth: 0 },
+    { id: 2, name: 'Tábuas', slug: 'tabuas', parent_id: null, path: 'Tábuas', depth: 0 },
+    { id: 3, name: 'Diversos', slug: 'diversos', parent_id: null, path: 'Diversos', depth: 0 },
+  ],
+}
+
 beforeEach(() => {
-  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({
-    detail: 'Autenticação necessária.',
-    code: 'authentication_required',
-  }, 401)))
+  vi.stubGlobal('fetch', vi.fn(async (url) => {
+    if (url === '/api/categories/') return jsonResponse(categoriesResponse)
+    return jsonResponse({
+      detail: 'Autenticação necessária.',
+      code: 'authentication_required',
+    }, 401)
+  }))
   scrollIntoView = vi.fn()
   Element.prototype.scrollIntoView = scrollIntoView
 })
@@ -70,7 +82,7 @@ describe('App routes', () => {
     const user = userEvent.setup()
     renderApp('/account/login')
 
-    await user.click(screen.getByRole('link', { name: 'Facas' }))
+    await user.click(await screen.findByRole('link', { name: 'Facas' }))
 
     expect(await screen.findByText('Faca desossadeira')).toBeInTheDocument()
     await waitFor(() => {
@@ -115,6 +127,7 @@ describe('App routes', () => {
 
   it('renders /management only after the access endpoint allows it', async () => {
     fetch.mockImplementation(async (url) => {
+      if (url === '/api/categories/') return jsonResponse(categoriesResponse)
       if (url === '/api/accounts/me/') {
         return jsonResponse({
           user: { id: 1, email: 'admin@example.com', display_name: 'Admin' },
@@ -141,6 +154,7 @@ describe('App routes', () => {
   it('opens Minha conta from the header without leaving the catalog', async () => {
     const user = userEvent.setup()
     fetch.mockImplementation(async (url) => {
+      if (url === '/api/categories/') return jsonResponse(categoriesResponse)
       if (url === '/api/accounts/me/') {
         return jsonResponse({
           user: { id: 1, email: 'ana@example.com', display_name: 'Ana' },
@@ -158,5 +172,70 @@ describe('App routes', () => {
 
     expect(screen.getByRole('dialog', { name: 'Minha conta' })).toBeInTheDocument()
     expect(screen.getByText('Faca desossadeira')).toBeInTheDocument()
+  })
+
+  it('shows category unavailability with retry instead of hardcoded links', async () => {
+    let categoryAttempt = 0
+    fetch.mockImplementation(async (url) => {
+      if (url === '/api/categories/') {
+        categoryAttempt += 1
+        if (categoryAttempt === 1) throw new Error('offline')
+        return jsonResponse(categoriesResponse)
+      }
+      return jsonResponse({ code: 'authentication_required' }, 401)
+    })
+    renderApp('/')
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/categorias/i)
+    expect(screen.queryByRole('link', { name: 'Facas' })).not.toBeInTheDocument()
+
+    await userEvent.setup().click(
+      screen.getByRole('button', { name: 'Tentar de novo' }),
+    )
+
+    expect(await screen.findByText('Faca desossadeira')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Facas' })).toHaveAttribute('href', '/#facas')
+  })
+
+  it('drops products of categories absent from the public projection', async () => {
+    fetch.mockImplementation(async (url) => {
+      if (url === '/api/categories/') {
+        return jsonResponse({
+          count: 2,
+          results: [
+            { id: 1, name: 'Facas', slug: 'facas', parent_id: null, path: 'Facas', depth: 0 },
+            { id: 3, name: 'Diversos', slug: 'diversos', parent_id: null, path: 'Diversos', depth: 0 },
+          ],
+        })
+      }
+      return jsonResponse({ code: 'authentication_required' }, 401)
+    })
+    renderApp('/')
+
+    expect(await screen.findByText('Faca desossadeira')).toBeInTheDocument()
+    expect(screen.queryByText('Tábua Boi')).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'Tábuas' })).not.toBeInTheDocument()
+  })
+
+  it('renders a new public root category even when it has no products', async () => {
+    fetch.mockImplementation(async (url) => {
+      if (url === '/api/categories/') {
+        return jsonResponse({
+          count: 4,
+          results: [
+            ...categoriesResponse.results,
+            { id: 4, name: 'Novidades', slug: 'novidades', parent_id: null, path: 'Novidades', depth: 0 },
+          ],
+        })
+      }
+      return jsonResponse({ code: 'authentication_required' }, 401)
+    })
+    renderApp('/')
+
+    expect(await screen.findByRole('link', { name: 'Novidades' })).toHaveAttribute(
+      'href',
+      '/#novidades',
+    )
+    expect(await screen.findByRole('heading', { name: 'Novidades' })).toBeInTheDocument()
   })
 })

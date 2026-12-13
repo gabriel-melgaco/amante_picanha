@@ -36,6 +36,16 @@ beforeEach(() => {
   localStorage.clear()
   authenticated = false
   fetchMock = vi.fn(async (url, options = {}) => {
+    if (url === '/api/categories/') {
+      return jsonResponse({
+        count: 3,
+        results: [
+          { id: 1, name: 'Facas', slug: 'facas', parent_id: null, path: 'Facas', depth: 0 },
+          { id: 2, name: 'Tábuas', slug: 'tabuas', parent_id: null, path: 'Tábuas', depth: 0 },
+          { id: 3, name: 'Diversos', slug: 'diversos', parent_id: null, path: 'Diversos', depth: 0 },
+        ],
+      })
+    }
     if (url === '/api/accounts/me/') {
       return authenticated
         ? jsonResponse(userResponse)
@@ -82,6 +92,27 @@ function footerLink(name) {
 }
 
 describe('cart regression', () => {
+  it('keeps the cart when the public category API is unavailable', async () => {
+    const key = 'faca-9-heineken-c-abridor-c-estojo-pix-ou-6-x-sem-jur'
+    localStorage.setItem(CART_STORAGE_KEY, JSON.stringify({ [key]: 2 }))
+    fetchMock.mockImplementation(async (url) => {
+      if (url === '/api/categories/') {
+        return jsonResponse({ code: 'unavailable' }, 503)
+      }
+      if (url === '/api/accounts/me/') {
+        return jsonResponse({ code: 'authentication_required' }, 401)
+      }
+      return jsonResponse({}, 404)
+    })
+
+    renderApp('/')
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/categorias/i)
+    expect(await screen.findByRole('button', { name: 'Abrir carrinho, 2 itens' })).toBeInTheDocument()
+    expect(JSON.parse(localStorage.getItem(CART_STORAGE_KEY))).toEqual({ [key]: 2 })
+    expect(screen.queryByRole('link', { name: 'Facas' })).not.toBeInTheDocument()
+  })
+
   it('keeps the cart when landing back from a Google redirect', async () => {
     const key = 'faca-9-heineken-c-abridor-c-estojo-pix-ou-6-x-sem-jur'
     localStorage.setItem(CART_STORAGE_KEY, JSON.stringify({ [key]: 2 }))
