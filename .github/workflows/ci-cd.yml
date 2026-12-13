@@ -6,13 +6,15 @@ on:
   pull_request:
     branches: [develop, main]
 
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+permissions:
+  contents: read
 
 jobs:
   ci:
     runs-on: ubuntu-latest
+    concurrency:
+      group: ci-web-${{ github.ref }}
+      cancel-in-progress: true
     defaults:
       run:
         working-directory: web
@@ -30,6 +32,9 @@ jobs:
 
   api:
     runs-on: ubuntu-latest
+    concurrency:
+      group: ci-api-${{ github.ref }}
+      cancel-in-progress: true
     defaults:
       run:
         working-directory: api
@@ -49,6 +54,10 @@ jobs:
           --health-retries 12
     env:
       DJANGO_SECRET_KEY: ci-only
+      DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1,testserver
+      # Tests override this flag where they exercise the open API. Keeping it
+      # closed also keeps Django's test-runner locmem email backend valid.
+      ACCOUNTS_API_ENABLED: "false"
       POSTGRES_DB: amante_picanha
       POSTGRES_USER: amante
       POSTGRES_PASSWORD: amante
@@ -62,29 +71,51 @@ jobs:
           cache-dependency-path: api/requirements.txt
       - run: pip install -r requirements.txt
       - run: python manage.py check
+      - run: python manage.py makemigrations --check --dry-run
       - run: python manage.py migrate --noinput
+      - run: python manage.py test --noinput
 
-  # Runner self-hosted no melgaserver: só roda em PUSH (autores com acesso de
-  # escrita) — PRs de forks nunca tocam o servidor (repo público).
-  # Só o `web` sobe: o stack da API (db/minio/api) ainda não vai pra produção.
+  deploy-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m py_compile deploy/release.py
+      - run: python -m unittest discover -s deploy/tests -v
+      - run: python -m pip install --disable-pip-version-check pyyaml
+      - run: python -c "import yaml; yaml.safe_load(open('.github/workflows/ci-cd.yml'))"
+
+  # Runner self-hosted no melgaserver: só roda em PUSH na develop, depois de
+  # ci, api e deploy-check. PRs (inclusive de forks) nunca tocam o servidor.
   deploy:
-    needs: [ci, api]
+    needs: [ci, api, deploy-check]
     if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
     runs-on: [self-hosted, melgaserver]
+    timeout-minutes: 30
+    # Deploys do mesmo ambiente são serializados. Uma execução em andamento
+    # (backup, migrations, publicação) nunca é cancelada por um push novo; o
+    # GitHub mantém no máximo uma pendente, que é substituída pela mais nova.
     concurrency:
-      group: deploy
+      group: deploy-amante-picanha
       cancel-in-progress: false
     steps:
-      - name: Pull e rebuild no servidor
+      - uses: actions/checkout@v4
+        with:
+          # A guarda de revisão compara ancestrais com o SHA já publicado.
+          fetch-depth: 0
+      - name: Confirm exact checkout
         run: |
-          cd ~/amante_picanha
-          # The self-hosted checkout may hold manual work. Preserve it in a
-          # recoverable stash instead of letting git pull abort or discarding it.
-          if [ -n "$(git status --porcelain)" ]; then
-            git -c user.name="CI deploy" -c user.email="ci@localhost" \
-              stash push --include-untracked \
-              -m "deploy-autostash $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-            git stash show --stat 'stash@{0}'
-          fi
-          git pull
-          docker compose up -d --build web
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain)"
+      - name: Build, back up, migrate and publish one revision
+        env:
+          DEPLOY_SHA: ${{ github.sha }}
+          DEPLOY_ENV: production
+          COMPOSE_PROJECT: amante_picanha
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          # Defaults: ~/amante_picanha, ~/backups/amante_picanha and
+          # ~/.local/state/amante_picanha-deploy. The operational checkout is
+          # never used to build or mutate; its .env is read in place.
+        run: python3 deploy/release.py

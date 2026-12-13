@@ -1,17 +1,24 @@
 # Deploy com Docker e Cloudflare Tunnel
 
-Este diretório descreve como rodar a página React em Docker no `melgaserver` e
-publicá-la por um Cloudflare Tunnel. O padrão usa dados mockados e não abre
-porta pública no host.
+Este diretório descreve como rodar o site React, a API Django, o PostgreSQL e o
+MinIO no `melgaserver` e publicar o site por um Cloudflare Tunnel. O caminho de
+produção é `/home/melgaserver/amante_picanha`; o 127.0.0.1 não abre porta
+pública no host.
 
 ## O que roda
 
 - `web`: imagem estática (build Vite + Nginx), escutando na porta 80 do
-  container e publicada em `127.0.0.1:8080` no host.
-- `cloudflared`: opcional, no profile `tunnel`, conecta o hostname público do
-  Cloudflare ao serviço `web:80` dentro da rede do Compose.
-- O catálogo é demonstrativo (`VITE_USE_MOCKS=true`). Não há autenticação,
-  checkout ou API DRF nesta versão.
+  container; publica `127.0.0.1:8081` no host e encaminha `/api/`, `/admin/` e
+  `/static/` para `api:8000`.
+- `api`: Django com `accounts` e `clients`; o entrypoint executa `migrate`
+  antes de iniciar o servidor.
+- `db`: PostgreSQL 17 com o volume `pgdata`.
+- `minio` e `minio-init`: storage S3 das imagens/objetos.
+- `cloudflared`: opcional, no profile `tunnel`, conecta o hostname público ao
+  serviço `web:80`.
+- O catálogo usa dados demonstrativos por padrão (`VITE_USE_MOCKS=true`); a
+  autenticação e o cadastro de clientes usam a API real quando a flag
+  `ACCOUNTS_API_ENABLED=true`.
 
 ## Pré-requisitos
 
@@ -27,57 +34,32 @@ docker compose version
 
 ## Caminho no servidor
 
-O caminho pedido é `/home/amante_picanha`. Ele ainda não existe e o `sudo` pede
-senha:
+O stack de produção usa o projeto Compose `amante_picanha` e o checkout
+operacional em `/home/melgaserver/amante_picanha`:
 
 ```bash
-sudo mkdir -p /home/amante_picanha
-sudo chown "$USER:$USER" /home/amante_picanha
-cd /home/amante_picanha
+ssh melgaserver
+cd ~/amante_picanha
+docker compose ps
 ```
 
-Se não quiser usar `sudo`, use `~/amante_picanha` no lugar do caminho acima.
+O workflow de deploy usa esse diretório apenas para ler o `.env` e identificar
+o projeto/volumes. Ele constrói as imagens a partir do checkout exato do
+runner, sem `git pull`, autostash, reset ou clean no checkout operacional.
+`OPS_DIR` e `ENV_FILE` podem sobrescrever esses caminhos em um ensaio isolado.
 
 ## Obter o código
 
-Os arquivos Docker vivem na branch `docker-cloudflare` até este trabalho ser
-mergeado. Use a branch que contém `Dockerfile` e `compose.yaml`: depois do
-merge, `develop`; antes dele, `docker-cloudflare`.
-
-**Via Git** — envie a branch que contém os arquivos e clone no servidor:
+A branch de produção é `develop`:
 
 ```bash
-# no seu computador, na raiz do repositório
-# depois do merge:
-git push origin develop
-# ou, antes do merge:
-git push origin docker-cloudflare
-
-# no servidor (use a mesma branch enviada)
-git clone --branch develop https://github.com/gabriel-melgaco/amante_picanha.git /home/amante_picanha
-# ou: git clone --branch docker-cloudflare ...
+git clone --branch develop https://github.com/gabriel-melgaco/amante_picanha.git \
+  ~/amante_picanha
 ```
 
-**Via rsync** — rode a partir do diretório que contém `Dockerfile` e
-`compose.yaml` (a raiz da `develop` depois do merge, ou o worktree
-`docker-cloudflare` antes dele):
-
-```bash
-rsync -az \
-  --exclude .git \
-  --exclude .worktrees \
-  --exclude .superpowers \
-  --exclude node_modules \
-  --exclude web/dist \
-  --exclude .env \
-  --exclude 'web/.env*' \
-  ./ melgaserver:/home/amante_picanha/
-```
-
-Rodar o `rsync` na raiz da `develop` antes do merge não leva os arquivos
-Docker, porque eles estão no worktree e `.worktrees` é excluído. O `rsync` não
-usa `--delete`; arquivos antigos podem ficar no servidor. O diretório remoto
-precisa existir e ser gravável pelo usuário.
+Em uma instalação existente, o checkout operacional não deve ser atualizado à
+mão como parte do deploy. O CD constrói a revisão aprovada no workspace do
+runner e mantém o `.env` existente.
 
 ## Configurar o ambiente
 
@@ -89,31 +71,40 @@ chmod 600 .env
 ${EDITOR:-nano} .env
 ```
 
-Valores:
+Valores principais:
 
 - `VITE_USE_MOCKS=true`: mantém o catálogo demonstrativo.
 - `VITE_API_URL=/api/produtos/`: só é usado quando os mocks são desligados.
-- `WEB_BIND=127.0.0.1:8080`: porta do host; mantenha em localhost.
+- `WEB_BIND=127.0.0.1:8081` e `API_BIND=127.0.0.1:8001`: portas do host;
+  mantenha em localhost.
+- `DJANGO_DEBUG=false`, `DJANGO_SECRET_KEY` forte e
+  `DJANGO_ALLOWED_HOSTS` com o domínio público e `localhost`.
+- `ACCOUNTS_API_ENABLED=true`: libera auth e clientes. Com `false`, as rotas
+  privadas respondem 503 JSON (esperado); não ative a flag só para fazer um
+  teste passar.
 - `TUNNEL_TOKEN=`: preencha apenas para o tunnel nomeado.
 
-As variáveis `VITE_*` são gravadas no build. Depois de alterá-las, rode
-`docker compose up -d --build web`.
+As variáveis `VITE_*` são gravadas no build. O deploy automático reconstrói
+`web` e `api` a partir do `.env` atual, sem copiar o arquivo para o contexto
+Docker (ele já está no `.dockerignore`).
 
-## Subir a aplicação
+## Subir a aplicação (primeira instalação ou ensaio)
 
 ```bash
-docker compose up -d --build --wait web
+docker compose up -d --build --wait
 docker compose ps
-curl -I http://127.0.0.1:8080
+curl -I http://127.0.0.1:8081
 ```
 
-O `--wait` só retorna quando o healthcheck do `web` fica `healthy` (o intervalo
-é de 30 s). O `cloudflared` não sobe sem o profile `tunnel`.
+O `--wait` espera os healthchecks; o `web` só fica `healthy` quando o Nginx
+responde. O `cloudflared` não sobe sem o profile `tunnel`. Em produção, depois
+da primeira instalação, use o CD: ele faz backup, migrate e publica a API antes
+do frontend, com os gates descritos abaixo.
 
 Para ver logs:
 
 ```bash
-docker compose logs -f web
+docker compose logs -f web api
 ```
 
 ## Tunnel nomeado (URL estável)
@@ -141,7 +132,7 @@ docker compose logs -f web
    `https://seu-subdominio.seudominio.com`.
 
 Se `cloudflared` reiniciar em loop, confira o token e o hostname público. O
-serviço local do tunnel é `web:80`; a porta `127.0.0.1:8080` do host não é
+serviço local do tunnel é `web:80`; a porta `127.0.0.1:8081` do host não é
 usada por esse container.
 
 ## Quick tunnel (demo temporária)
@@ -152,7 +143,7 @@ no host:
 ```bash
 docker compose up -d --build web
 docker run --rm --network host cloudflare/cloudflared:latest \
-  tunnel --url http://127.0.0.1:8080
+  tunnel --url http://127.0.0.1:8081
 ```
 
 A URL `https://algo-aleatorio.trycloudflare.com` aparece no log. Ela muda a
@@ -161,20 +152,25 @@ ficar rodando; use `tmux`/`screen` ou um serviço se quiser mantê-lo.
 
 ## Atualizar o deploy
 
-Com Git:
+O caminho normal é o CD: push em `develop` → CI → deploy daquele SHA exato no
+runner self-hosted. Não atualize o checkout operacional com `git pull` nem
+rode `docker compose up --build` à mão para publicar uma revisão; isso pode
+entregar uma revisão diferente da aprovada.
+
+Para uma execução manual de emergência, use um checkout limpo e exato (não o
+checkout operacional) e o mesmo projeto/env:
 
 ```bash
-git pull --ff-only
-docker compose up -d --build --wait
+cd /caminho/do/checkout/limpo
+test "$(git rev-parse HEAD)" = "$DEPLOY_SHA"
+test -z "$(git status --porcelain)"
+DEPLOY_SHA="$DEPLOY_SHA" COMPOSE_PROJECT=amante_picanha \
+  python3 deploy/release.py
 ```
 
-Com rsync, repita a cópia e depois:
-
-```bash
-docker compose up -d --build --wait
-```
-
-O `web` é recriado; o volume não guarda dados, então não há migração.
+O script recusa checkout sujo, SHA divergente, revisão mais antiga que a última
+publicada com sucesso, `.env` legível por grupo/outros e backup dentro do
+checkout. Ele nunca faz pull, stash, reset ou clean no checkout operacional.
 
 ## Django admin
 
@@ -193,44 +189,143 @@ painel React nesta fase.
 
 ```bash
 docker compose ps
-docker compose logs -f web
+docker compose logs -f web api
 docker compose logs -f cloudflared
 docker inspect --format '{{.State.Health.Status}}' "$(docker compose ps -q web)"
 ```
+
+O healthcheck da API (`manage.py check`) prova apenas que o processo importa a
+configuração; ele **não** prova HTTP, migrations aplicadas ou schema atualizado.
+O CD usa gates reais: label da imagem em execução, `migrate --check`, tabelas e
+constraints de `clients`, e HTTP pelo Nginx.
 
 Problemas comuns:
 
 - **Build não acha `assets/`**: rode o build na raiz do repositório, não em
   `web/`; o Dockerfile usa a raiz como contexto.
-- **Porta em uso**: troque `WEB_BIND` no `.env`.
+- **Porta em uso**: troque `WEB_BIND`/`API_BIND` no `.env`.
 - **Tunnel 502**: o hostname público precisa apontar para `http://web:80` e o
   `web` precisa estar `healthy`.
-- **Catálogo com erro**: se `VITE_USE_MOCKS=false`, não há API neste deploy;
-  volte para `true` ou configure uma URL acessível.
+- **Catálogo com erro**: se `VITE_USE_MOCKS=false`, a URL de produtos precisa
+  existir e responder; o catálogo ainda não usa a API de clientes.
 - **Token inválido**: gere um novo token no tunnel e recrie o container.
+- **API 502 pelo Nginx**: confira `docker compose logs api`; recriar o `web`
+  renova a resolução de `api:8000`.
 
 ## CI/CD (GitHub Actions)
 
-Todo push para `develop` ou `main`, e todo PR, roda o CI no GitHub:
-`npm ci`, testes (vitest), lint (oxlint) e build (Vite). No **push para
-`develop`**, após o CI passar, o deploy roda sozinho no servidor.
+Todo push para `develop` ou `main`, e todo PR, roda o CI em runners do GitHub:
 
-O job de deploy executa em um **runner self-hosted** no `melgaserver`
-(label `melgaserver`), instalado em `~/actions-runner` como serviço
-systemd de usuário (`actions-runner.service`, sem sudo — requer
-`Linger` habilitado). Ele faz exatamente o passo manual:
+- `ci`: `npm ci`, testes (vitest), lint (oxlint) e build (Vite).
+- `api`: `manage.py check`, `makemigrations --check --dry-run`, `migrate` e a
+  suíte Django (`manage.py test`) com PostgreSQL de serviço.
+- `deploy-check`: compila `deploy/release.py`, roda os testes de orquestração
+  com Docker falso e valida a sintaxe do workflow. Não usa o Docker do host.
 
-```bash
-cd ~/amante_picanha && git pull && docker compose up -d --build
-```
+O job `deploy` só existe para **push na `develop`**, depende de `ci`, `api` e
+`deploy-check`, e roda no runner self-hosted
+`[self-hosted, melgaserver]`. PRs, forks e pushes na `main` não passam por ele
+e não recebem segredos.
 
-Segurança (repo público + self-hosted):
+### Serialização e revisão exata
 
-- PRs — inclusive de forks — só rodam em runners do GitHub, nunca no
-  servidor. O job `deploy` exige `github.event_name == 'push'`, então
-  só quem tem acesso de escrita dispara código no servidor.
+A concorrência global do workflow foi removida. Cada job de CI tem seu próprio
+grupo `ci-*-${github.ref}` com cancelamento; o deploy usa o grupo
+`deploy-amante-picanha` com `cancel-in-progress: false`. Assim, um push novo
+não cancela backup/migrations/publicação em andamento: o GitHub mantém no
+máximo uma execução pendente e a substitui pela mais nova. O script também
+toma um `flock` no diretório de estado; uma execução manual concorrente falha
+antes de tocar em serviços.
 
-Administração do runner:
+O deploy faz checkout com `fetch-depth: 0`, confere `git rev-parse HEAD` contra
+`DEPLOY_SHA` e exige árvore limpa. Ele constrói a partir desse checkout do
+runner, nunca do checkout operacional. Não há `git pull`, autostash, reset ou
+clean em `~/amante_picanha`. As duas imagens recebem o label
+`org.opencontainers.image.revision=<SHA>` e a tag `:<SHA>`; o estado registra
+os IDs. Antes de publicar, o script recusa um SHA que seja ancestral da última
+revisão publicada com sucesso, evitando que uma execução antiga sobrescreva uma
+mais nova.
+
+### Sequência do release
+
+O comando é `python3 deploy/release.py` (workflow) e ele executa:
+
+1. **Preflight**: valida `.env` (fora do checkout, modo sem grupo/outros),
+   projeto/volume `amante_picanha_pgdata`, rede, `db` pronta e ordem do SHA.
+2. **Build**: `api` e `web` completos antes de qualquer troca de serviço. Falha
+   de build para o deploy sem tocar em containers.
+3. **Inspeção com a imagem nova**, sempre com
+   `compose run --entrypoint ...`: `manage.py check`,
+   `makemigrations --check --dry-run`, `migrate --plan`, confirmação de que a
+   API aponta para o banco do serviço e de que `/api/clients/me/` resolve.
+   Nenhum desses comandos executa migrations.
+4. **Referências anteriores**: guarda container, imagem e tag
+   `amante-picanha-{api,web}:rollback-<UTC>-<run>`; também grava um JSON no
+   diretório de estado.
+5. **Backup**: `pg_dump --format=custom` dentro do container `db`, antes de
+   qualquer DDL, com `pg_restore --list` e SHA-256. Arquivo e metadados ficam
+   em `~/backups/amante_picanha/` (modo 600; fora do checkout). Não há limpeza
+   automática de backups.
+6. **Migrations explícitas**: `compose run --rm --no-deps --entrypoint python
+   api manage.py migrate --noinput` com a imagem nova. O entrypoint normal da
+   API também roda `migrate`, mas só depois, ao iniciar o container; é uma
+   segunda execução sequencial sem pendências, não um migrador concorrente.
+   Todos os comandos de inspeção sobrescrevem o entrypoint justamente para não
+   migrar por acidente.
+7. **API antes do frontend**: recria só `api`, espera HTTP real em
+   `127.0.0.1:8000` (401 JSON com a flag ligada, ou 503 JSON esperado com ela
+   desligada), `migrate --check` e a rota de clientes. Só então recria `web`,
+   para o Nginx resolver o novo IP de `api`, e espera a SPA.
+8. **Gates pós-publicação**: label/imagem dos containers em execução, migrations
+   `clients` 0001–0003, tabelas/constraints/triggers/funções, e HTTP pelo Nginx
+   (`/api/clients/me/`, `/api/accounts/csrf/`, `/api/auth/browser/v1/config` e
+   `/`). O estado só é gravado após todos passarem.
+
+O projeto Compose é fixado com `--project-name amante_picanha`, o env-file é o
+`~/amante_picanha/.env` existente e o compose vem do checkout exato. Volumes,
+rede, portas e `db`/`minio`/`cloudflared` são preservados; nenhum projeto ou
+volume novo é criado como efeito colateral.
+
+**Janela de indisponibilidade**: recriar a API muda o IP do container, e o
+`web` antigo mantém o upstream resolvido no start. Entre a recriação da API e a
+do `web`, o site estático continua, mas `/api/` pode responder 502 por alguns
+segundos. Não há promessa de zero downtime.
+
+### Artefatos e estado
+
+- Backups: `~/backups/amante_picanha/<ambiente>-<sha12>-<UTC>-<run>.dump` e
+  `.json` com bytes/SHA-256. Nunca vão para artifacts ou logs do GitHub.
+- Estado: `~/.local/state/amante_picanha-deploy/state.json` (última revisão
+  publicada) e `previous-images-*.json`.
+- Tags de recuperação: `amante-picanha-api:rollback-*` e
+  `amante-picanha-web:rollback-*`, além das tags imutáveis `:git-<SHA>`.
+- Nenhum segredo, dump ou dado pessoal é impresso. O script só lê
+  `DJANGO_ALLOWED_HOSTS` do `.env` para escolher o `Host` do teste HTTP.
+
+### Recuperação por etapa
+
+Falha de build/preflight: nenhum serviço ou schema mudou; corrija a causa e
+repita. Falha de backup: nenhuma migration rodou e o `web`/`api` antigos seguem;
+o arquivo `.partial` fica com modo 600 para diagnóstico e não é um backup
+válido. Falha de migration: a API antiga continua no ar e o frontend não foi
+publicado; o schema pode ter migrations aplicadas até o ponto de falha. Não
+execute migrations reversas, `--fake`, `drop`, `flush` ou restauração
+automática: inspecione `showmigrations`/logs e pare para intervenção
+autorizada.
+
+Falha de readiness da API: a API já foi recriada e o `web` antigo pode ter
+perdido o upstream. Inspecione `docker compose logs api`; para voltar a imagem
+anterior, use a tag `rollback-*` registrada (retag local + `up -d --no-deps
+--force-recreate api`) e recrie o `web` para renovar o proxy. Isso reverte a
+imagem, **não** o schema. Falha de publicação/proxy do frontend: a API nova
+continua; inspecione `docker compose logs web` e recrie o `web` com a imagem
+correta (o `web` também tem tag de rollback).
+
+A restauração de um dump só deve ser feita em banco isolado e com autorização;
+o CD nunca restaura automaticamente. Preserve logs, backups e o estado antes de
+qualquer intervenção.
+
+### Administração do runner
 
 ```bash
 systemctl --user status actions-runner     # estado
@@ -239,35 +334,28 @@ journalctl --user -u actions-runner -f      # logs de serviço
 tail -f ~/actions-runner/_diag/Runner__*.log  # logs do runner
 ```
 
-Se o runner aparecer como offline no GitHub, confira o serviço. Para
-remover o runner do repo: `~/actions-runner/config.sh remove --token
-<TOKEN>` (token em Actions → Runners) e
-`systemctl --user disable --now actions-runner`.
+Se o runner aparecer offline, confira o serviço. Para remover o runner:
+`~/actions-runner/config.sh remove --token <TOKEN>` (token em Actions →
+Runners) e `systemctl --user disable --now actions-runner`.
 
-O deploy falha se a árvore do servidor estiver suja (`git pull`
-recusa). Nesse caso, entre por SSH, resolva o arquivo e rode
-`git pull` à mão uma vez; o pipeline volta a funcionar sozinho.
+## Ambiente da API (Django + Postgres + MinIO)
 
-## Ambiente da API (Django + DRF + Postgres + MinIO)
-
-O `api/` contém um projeto Django sem apps próprios (fase de ambiente).
-Sobe com:
+O `api/` contém `accounts` (autenticação) e `clients` (perfil/endereço). Para
+subir localmente:
 
 ```bash
 cp deploy/.env.example .env   # se ainda não existir; ajuste as senhas
 docker compose up -d --build db minio minio-init api
-curl -I http://127.0.0.1:8000/admin/   # 302 = Django de pé, DB ok
+curl -I http://127.0.0.1:8001/admin/   # 302 = Django de pé, DB ok
 ```
 
 - `db` — Postgres 17 com volume `pgdata`; o `api` roda `manage.py migrate`
-  no boot (hoje só as tabelas base do Django).
+  no boot, incluindo `clients` 0001–0003.
 - `minio` — storage S3 de imagens/objetos (`pgsty/silo`, fork mantido da
-  MinIO — as imagens oficiais saíram dos registros públicos em set/2026);
-  console em `http://127.0.0.1:9001` (usuário/senha do `.env`).
+  MinIO); console em `http://127.0.0.1:9001` (usuário/senha do `.env`).
 - `minio-init` — one-shot, cria o bucket `S3_BUCKET`.
-- `api` — dev server em `127.0.0.1:8000`. Storage: com `S3_BUCKET` no
-  `.env`, mídia vai pro MinIO via django-storages; sem a var, filesystem
-  local (é assim que o CI roda, sem MinIO).
+- `api` — servidor de desenvolvimento em `127.0.0.1:8001`. Com `S3_BUCKET` no
+  `.env`, mídia vai para o MinIO; sem a variável, filesystem local (como no CI).
 
 Superuser (sob demanda):
 
@@ -275,25 +363,21 @@ Superuser (sob demanda):
 docker compose exec api python manage.py createsuperuser
 ```
 
-O deploy automático (CI/CD) continua subindo **apenas o `web`** no
-melgaserver; o stack da API vai pra produção quando surgir o primeiro
-endpoint. O CI valida o `api` em todo push com Postgres service
-container (`manage.py check` + `migrate`). Nota: o nginx já faz proxy de
-`/api/` para `api:8000`; enquanto o serviço `api` não existir no
-servidor, chamadas a `/api/` retornam 502 — o site segue nos mocks
-(`VITE_USE_MOCKS=true`), sem impacto.
+A API ativa em produção é publicada pelo CD junto com o `web`; a flag
+`ACCOUNTS_API_ENABLED` decide se as rotas privadas respondem 401/200 ou 503
+JSON. O Nginx já encaminha `/api/`, `/admin/` e `/static/` para `api:8000`.
 
 ## Segurança e limites
 
-- O `.env` contém o token do tunnel; nunca o commite. O arquivo é ignorado pelo
-  Git e deve ficar com permissão `600`.
-- O padrão `127.0.0.1:8080` não expõe a aplicação na rede. Só o tunnel publica.
+- O `.env` contém token do tunnel e credenciais; nunca o commite. Deve ficar
+  com permissão `600` e fora do contexto de build.
+- O padrão `127.0.0.1:8081`/`127.0.0.1:8001` não expõe a aplicação na rede. Só
+  o tunnel publica.
 - A Cloudflare termina o TLS; não há certificado no host.
-- A página é pública, sem login e com preços ilustrativos. Não coloque dados
-  pessoais ou segredos no frontend.
-- O build atual não tem proxy `/api` no Nginx. Quando o DRF existir, use uma
-  `VITE_API_URL` absoluta com CORS ou adicione um proxy em uma mudança
-  separada.
+- O catálogo é público e ilustrativo; não coloque dados pessoais ou segredos
+  no frontend.
+- O Nginx encaminha `/api/` para `api:8000`; não publique a API ou o Nginx
+  diretamente sem o tunnel/loopback.
 - As imagens `node:24-alpine`, `nginx:stable-alpine` e
   `cloudflare/cloudflared:latest` podem ser fixadas em versões específicas se
   você quiser builds mais reprodutíveis.

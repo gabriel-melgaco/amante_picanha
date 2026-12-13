@@ -11,6 +11,8 @@ ENV VITE_API_URL=$VITE_API_URL
 RUN cd web && npm run build
 
 FROM nginx:stable-alpine
+ARG GIT_SHA=unknown
+LABEL org.opencontainers.image.revision=$GIT_SHA
 COPY deploy/nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /app/web/dist /usr/share/nginx/html
 EXPOSE 80

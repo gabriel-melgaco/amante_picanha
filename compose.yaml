@@ -5,6 +5,7 @@ services:
       args:
         VITE_USE_MOCKS: ${VITE_USE_MOCKS:-true}
         VITE_API_URL: ${VITE_API_URL:-/api/produtos/}
+        GIT_SHA: ${GIT_SHA:-unknown}
     image: amante-picanha-web:local
     restart: unless-stopped
     ports:
@@ -66,6 +67,8 @@ services:
     build:
       context: .
       dockerfile: api/Dockerfile
+      args:
+        GIT_SHA: ${GIT_SHA:-unknown}
     image: amante-picanha-api:local
     restart: unless-stopped
     env_file:
