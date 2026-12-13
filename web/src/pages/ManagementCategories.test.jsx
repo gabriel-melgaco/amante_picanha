@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import ManagementCategories from './ManagementCategories.jsx'
@@ -71,8 +71,18 @@ function rowFor(path) {
   return pathNode.closest('li')
 }
 
+function deferred() {
+  let resolve
+  let reject
+  const promise = new Promise((resolveFn, rejectFn) => {
+    resolve = resolveFn
+    reject = rejectFn
+  })
+  return { promise, resolve, reject }
+}
+
 beforeEach(() => {
-  vi.clearAllMocks()
+  vi.resetAllMocks()
   fetchManagedCategories.mockResolvedValue({
     kind: 'ok',
     status: 200,
@@ -196,6 +206,150 @@ describe('ManagementCategories', () => {
 
     expect(createCategory).toHaveBeenCalledTimes(1)
     expect(await screen.findByRole('button', { name: 'Salvando…' })).toBeDisabled()
+  })
+
+  it('blocks replacing the editor while a save is pending and applies the late success to it', async () => {
+    const save = deferred()
+    createCategory.mockReturnValue(save.promise)
+    renderPanel()
+    const user = userEvent.setup()
+    await screen.findByText('Mãe', { selector: '.category-path' })
+
+    await user.click(screen.getByRole('button', { name: 'Nova categoria' }))
+    await user.type(screen.getByLabelText('Nome'), 'Rascunho A')
+    await user.click(screen.getByRole('button', { name: 'Criar categoria' }))
+
+    expect(await screen.findByRole('button', { name: 'Salvando…' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Nova categoria' })).toBeDisabled()
+    const rootRow = within(rowFor('Mãe'))
+    expect(rootRow.getByRole('button', { name: 'Editar' })).toBeDisabled()
+    expect(rootRow.getByRole('button', { name: 'Adicionar subcategoria' })).toBeDisabled()
+    expect(rootRow.getByRole('button', { name: 'Ativar' })).toBeDisabled()
+
+    await user.click(screen.getByRole('button', { name: 'Nova categoria' }))
+    expect(screen.getByLabelText('Nome')).toHaveValue('Rascunho A')
+
+    await act(async () => {
+      save.resolve({ kind: 'ok', status: 201, category: other })
+    })
+
+    expect(await screen.findByText('Categoria criada.')).toBeInTheDocument()
+    expect(screen.queryByLabelText('Nome')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Nova categoria' })).toBeEnabled()
+  })
+
+  it('keeps the same editor after a delayed validation failure and releases the controls', async () => {
+    const save = deferred()
+    createCategory.mockReturnValue(save.promise)
+    renderPanel()
+    const user = userEvent.setup()
+    await screen.findByText('Mãe', { selector: '.category-path' })
+
+    await user.click(screen.getByRole('button', { name: 'Nova categoria' }))
+    await user.type(screen.getByLabelText('Nome'), 'Rascunho A')
+    await user.click(screen.getByRole('button', { name: 'Criar categoria' }))
+    expect(await screen.findByRole('button', { name: 'Salvando…' })).toBeDisabled()
+
+    await act(async () => {
+      save.resolve({
+        kind: 'validation',
+        status: 400,
+        fields: { name: ['Informe um nome válido.'] },
+      })
+    })
+
+    expect(await screen.findByText('Informe um nome válido.')).toBeInTheDocument()
+    expect(screen.getByLabelText('Nome')).toHaveValue('Rascunho A')
+    expect(screen.getByRole('button', { name: 'Nova categoria' })).toBeEnabled()
+
+    await user.click(screen.getByRole('button', { name: 'Nova categoria' }))
+    await user.type(screen.getByLabelText('Nome'), 'Rascunho B')
+    expect(screen.getByLabelText('Nome')).toHaveValue('Rascunho B')
+  })
+
+  it('keeps the draft and releases the controls after a delayed uncertain write', async () => {
+    const save = deferred()
+    createCategory.mockReturnValue(save.promise)
+    renderPanel()
+    const user = userEvent.setup()
+    await screen.findByText('Mãe', { selector: '.category-path' })
+
+    await user.click(screen.getByRole('button', { name: 'Nova categoria' }))
+    await user.type(screen.getByLabelText('Nome'), 'Incerta')
+    await user.click(screen.getByRole('button', { name: 'Criar categoria' }))
+    expect(await screen.findByRole('button', { name: 'Salvando…' })).toBeDisabled()
+
+    await act(async () => {
+      save.resolve({ kind: 'uncertain', status: 0 })
+    })
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/não foi possível confirmar/i)
+    expect(screen.getByLabelText('Nome')).toHaveValue('Incerta')
+    expect(screen.getByRole('button', { name: 'Nova categoria' })).toBeEnabled()
+    expect(fetchManagedCategories).toHaveBeenCalledTimes(1)
+    expect(createCategory).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not start an activation while a form save is pending', async () => {
+    const save = deferred()
+    createCategory.mockReturnValue(save.promise)
+    renderPanel()
+    const user = userEvent.setup()
+    await screen.findByText('Mãe', { selector: '.category-path' })
+
+    await user.click(screen.getByRole('button', { name: 'Nova categoria' }))
+    await user.type(screen.getByLabelText('Nome'), 'Rascunho A')
+    await user.click(screen.getByRole('button', { name: 'Criar categoria' }))
+
+    const rootRow = within(rowFor('Mãe'))
+    expect(await screen.findByRole('button', { name: 'Salvando…' })).toBeDisabled()
+    expect(rootRow.getByRole('button', { name: 'Ativar' })).toBeDisabled()
+    await user.click(rootRow.getByRole('button', { name: 'Ativar' }))
+    expect(updateCategory).not.toHaveBeenCalled()
+
+    await act(async () => {
+      save.resolve({ kind: 'ok', status: 201, category: other })
+    })
+    await screen.findByText('Categoria criada.')
+
+    await waitFor(() => {
+      expect(rootRow.getByRole('button', { name: 'Ativar' })).toBeEnabled()
+    })
+    await user.click(rootRow.getByRole('button', { name: 'Ativar' }))
+    await waitFor(() => {
+      expect(updateCategory).toHaveBeenCalledWith(1, { is_active: true })
+    })
+  })
+
+  it('applies consecutive saves to the editor that started each one', async () => {
+    const firstSave = deferred()
+    updateCategory
+      .mockReturnValueOnce(firstSave.promise)
+      .mockResolvedValueOnce({ kind: 'ok', status: 200, category: root })
+    renderPanel()
+    const user = userEvent.setup()
+    await screen.findByText('Mãe', { selector: '.category-path' })
+
+    await user.click(within(rowFor('Mãe')).getByRole('button', { name: 'Editar' }))
+    await user.clear(screen.getByLabelText('Nome'))
+    await user.type(screen.getByLabelText('Nome'), 'Primeira edição')
+    await user.click(screen.getByRole('button', { name: 'Salvar categoria' }))
+
+    expect(await screen.findByRole('button', { name: 'Salvando…' })).toBeDisabled()
+    await act(async () => {
+      firstSave.resolve({ kind: 'ok', status: 200, category: root })
+    })
+    expect(await screen.findByText('Categoria atualizada.')).toBeInTheDocument()
+    expect(screen.queryByLabelText('Nome')).not.toBeInTheDocument()
+
+    await user.click(within(rowFor('Mãe')).getByRole('button', { name: 'Editar' }))
+    await user.clear(screen.getByLabelText('Nome'))
+    await user.type(screen.getByLabelText('Nome'), 'Segunda edição')
+    await user.click(screen.getByRole('button', { name: 'Salvar categoria' }))
+
+    expect(await screen.findByText('Categoria atualizada.')).toBeInTheDocument()
+    expect(screen.queryByLabelText('Nome')).not.toBeInTheDocument()
+    expect(updateCategory).toHaveBeenCalledTimes(2)
   })
 
   it('excludes the category and its descendants from the parent selector', async () => {

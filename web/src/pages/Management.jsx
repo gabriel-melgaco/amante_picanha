@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, Navigate, useLocation } from 'react-router-dom'
 import { useAuth } from '../auth/useAuth.js'
 import { fetchAdminAccess } from '../api/accounts.js'
@@ -18,13 +18,30 @@ function VerificationMessage() {
 }
 
 export default function Management() {
-  const { status, user, verificationRequired, refresh } = useAuth()
+  const {
+    status,
+    user,
+    capabilities,
+    verificationRequired,
+    refresh,
+  } = useAuth()
   const { pathname } = useLocation()
   const showCategories = pathname.replace(/\/+$/, '') === '/management/categories'
-  const [access, setAccess] = useState({ state: 'loading' })
+  const [access, setAccess] = useState({ state: 'loading', key: null })
+  const [attempt, setAttempt] = useState(0)
   const [pending, setPending] = useState(false)
   const request = useRef(null)
   const mounted = useRef(true)
+
+  const ownerId = status === 'authenticated' ? user?.id ?? null : null
+  const canAccessAdmin = (
+    status === 'authenticated'
+    && capabilities?.can_access_admin === true
+  )
+  const accessKey = status === 'authenticated'
+    ? `${ownerId}:${canAccessAdmin}`
+    : status
+  const currentAccess = access.key === accessKey ? access.state : 'loading'
 
   useEffect(() => {
     mounted.current = true
@@ -34,45 +51,55 @@ export default function Management() {
     }
   }, [])
 
-  const check = useCallback(async () => {
-    request.current?.abort()
+  useEffect(() => {
+    if (status !== 'authenticated') return undefined
+
     const controller = new AbortController()
+    const key = accessKey
+    request.current?.abort()
     request.current = controller
-    setAccess({ state: 'loading' })
+    setAccess({ state: 'loading', key })
 
-    const result = await fetchAdminAccess({ signal: controller.signal })
-    if (!mounted.current || controller.signal.aborted) return
+    fetchAdminAccess({ signal: controller.signal }).then(
+      result => {
+        if (
+          !mounted.current
+          || controller.signal.aborted
+          || request.current !== controller
+        ) return
 
-    if (result.kind === 'allowed') {
-      setAccess({ state: 'allowed' })
-    } else if (result.kind === 'anonymous') {
-      setAccess({ state: 'expired' })
-    } else if (result.kind === 'denied') {
-      setAccess({ state: 'denied' })
-    } else if (result.kind === 'verification_required') {
-      setAccess({ state: 'verification' })
-    } else {
-      setAccess({ state: 'unavailable' })
-    }
-  }, [])
+        let state = 'unavailable'
+        if (result.kind === 'allowed') state = 'allowed'
+        else if (result.kind === 'anonymous') state = 'expired'
+        else if (result.kind === 'denied') state = 'denied'
+        else if (result.kind === 'verification_required') state = 'verification'
+        setAccess({ state, key })
+      },
+      () => {
+        if (
+          !mounted.current
+          || controller.signal.aborted
+          || request.current !== controller
+        ) return
+        setAccess({ state: 'unavailable', key })
+      },
+    )
+
+    return () => controller.abort()
+  }, [status, accessKey, attempt])
 
   useEffect(() => {
-    if (status === 'authenticated') check()
-    return () => request.current?.abort()
-  }, [status, check])
-
-  useEffect(() => {
-    if (access.state === 'expired') refresh({ quiet: true })
-  }, [access.state, refresh])
+    if (currentAccess === 'expired') refresh({ quiet: true })
+  }, [currentAccess, refresh])
 
   async function handleRetry() {
     if (pending) return
-    setPending(true)
     if (status === 'authenticated') {
-      await check()
-    } else {
-      await refresh()
+      setAttempt(value => value + 1)
+      return
     }
+    setPending(true)
+    await refresh()
     if (mounted.current) setPending(false)
   }
 
@@ -120,7 +147,7 @@ export default function Management() {
     )
   }
 
-  if (access.state === 'expired') {
+  if (currentAccess === 'expired') {
     return (
       <AccountLayout
         title="Administração"
@@ -138,7 +165,7 @@ export default function Management() {
     )
   }
 
-  if (access.state === 'verification') {
+  if (currentAccess === 'verification') {
     return (
       <AccountLayout
         title="Administração"
@@ -150,7 +177,7 @@ export default function Management() {
     )
   }
 
-  if (access.state === 'denied') {
+  if (currentAccess === 'denied') {
     return (
       <AccountLayout
         title="Administração"
@@ -171,7 +198,7 @@ export default function Management() {
     )
   }
 
-  if (access.state === 'unavailable') {
+  if (currentAccess === 'unavailable') {
     return (
       <AccountLayout
         title="Administração"
@@ -196,7 +223,7 @@ export default function Management() {
     )
   }
 
-  if (access.state !== 'allowed') {
+  if (currentAccess !== 'allowed') {
     return (
       <AccountLayout title="Administração">
         <p className="account-pending" role="status">
@@ -212,7 +239,8 @@ export default function Management() {
       section={showCategories ? 'categories' : 'overview'}
     >
       {showCategories ? (
-        <ManagementCategories />
+        // key: a new authorization context must never reuse the previous private state.
+        <ManagementCategories key={accessKey} />
       ) : (
         <section className="admin-overview" aria-labelledby="admin-overview-title">
           <p className="eyebrow">Painel administrativo</p>

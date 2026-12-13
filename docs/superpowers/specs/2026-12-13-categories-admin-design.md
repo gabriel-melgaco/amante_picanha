@@ -133,14 +133,20 @@ no-op; nenhuma execução apaga dados administrativos.
   menu lateral fixo (drawer no mobile), inspirado no layout do Fluxo Roastery.
   O menu público do catálogo não é renderizado nessas rotas.
 - `Management` mantém o gate de `/api/accounts/admin/access/` em acesso
-  direto e ganha navegação “Visão geral” / “Categorias”.
+  direto e ganha navegação “Visão geral” / “Categorias”. A concessão fica
+  vinculada à identidade e à capacidade atuais; troca de conta ou perda de
+  capacidade invalida a concessão e remonta a lista privada, descartando
+  rascunho, mensagens e respostas atrasadas.
 - `/management/categories` usa o mesmo gate e lista a árvore com caminho,
   estado próprio e disponibilidade efetiva.
 - Formulário cria raiz/subcategoria e edita; o seletor de pai exclui a
   própria categoria e seus descendentes.
 - Inativação pede confirmação com o impacto na subárvore; não há Excluir.
-- Falha preserva o rascunho; envio pendente bloqueia duplo envio; resultado
-  incerto não é repetido automaticamente nem declarado como criado.
+- Falha preserva o rascunho; envio pendente bloqueia duplo envio e a
+  substituição do editor por Nova categoria, Editar ou Adicionar
+  subcategoria (inclusive ativação/inativação); resultado incerto não é
+  repetido automaticamente nem declarado como criado. Cada resposta só
+  altera o editor que originou a operação.
 - O item “Área administrativa” em `AccountPanel` só aparece quando
   `capabilities.can_access_admin === true`, fecha o painel e navega para
   `/management`. O gate do servidor continua sendo a autoridade.

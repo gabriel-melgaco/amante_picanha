@@ -1,4 +1,5 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { StrictMode } from 'react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -23,8 +24,8 @@ vi.mock('../api/categories.js', () => ({
 import { fetchAdminAccess } from '../api/accounts.js'
 import { fetchManagedCategories } from '../api/categories.js'
 
-function renderPage(path = '/management') {
-  return render(
+function page(path = '/management') {
+  return (
     <MemoryRouter initialEntries={[path]}>
       <Routes>
         <Route path="/management" element={<Management />} />
@@ -34,12 +35,45 @@ function renderPage(path = '/management') {
         <Route path="/account/verify-email" element={<p>Verificação</p>} />
         <Route path="/" element={<p>Catálogo</p>} />
       </Routes>
-    </MemoryRouter>,
+    </MemoryRouter>
   )
 }
 
+function renderPage(path = '/management') {
+  return render(page(path))
+}
+
+function managedCategory(overrides) {
+  return {
+    id: 1,
+    name: 'Categoria secreta A',
+    description: 'Rascunho privado da conta A',
+    slug: 'categoria-secreta-a',
+    parent_id: null,
+    sort_order: 0,
+    is_active: true,
+    effective_active: true,
+    blocked_by: null,
+    path: 'Categoria secreta A',
+    depth: 0,
+    created_at: '2026-12-13T12:00:00+00:00',
+    updated_at: '2026-12-13T12:00:00+00:00',
+    ...overrides,
+  }
+}
+
+function deferred() {
+  let resolve
+  let reject
+  const promise = new Promise((resolveFn, rejectFn) => {
+    resolve = resolveFn
+    reject = rejectFn
+  })
+  return { promise, resolve, reject }
+}
+
 beforeEach(() => {
-  vi.clearAllMocks()
+  vi.resetAllMocks()
   auth = {
     status: 'authenticated',
     user: { id: 1, email: 'user@example.com', display_name: 'User' },
@@ -109,6 +143,24 @@ describe('Management', () => {
     expect(fetchAdminAccess).toHaveBeenCalledTimes(1)
   })
 
+  it('keeps the access grant stable under StrictMode', async () => {
+    render(<StrictMode>{page('/management/categories')}</StrictMode>)
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('heading', { name: 'Categorias' }),
+      ).toBeInTheDocument()
+    })
+    await waitFor(() => expect(fetchManagedCategories).toHaveBeenCalled())
+    await act(async () => {})
+    const calls = fetchAdminAccess.mock.calls.length
+    expect(calls).toBeGreaterThan(0)
+    expect(calls).toBeLessThanOrEqual(2)
+
+    await act(async () => {})
+    expect(fetchAdminAccess).toHaveBeenCalledTimes(calls)
+  })
+
   it('keeps the access gate on the categories route and renders its section', async () => {
     renderPage('/management/categories')
 
@@ -132,6 +184,137 @@ describe('Management', () => {
     expect(await screen.findByText('Login')).toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: 'Categorias' })).not.toBeInTheDocument()
     expect(fetchAdminAccess).not.toHaveBeenCalled()
+  })
+
+  it('hides the previous account list and draft as soon as another account takes over', async () => {
+    fetchManagedCategories.mockResolvedValue({
+      kind: 'ok',
+      status: 200,
+      categories: [managedCategory()],
+    })
+    const { rerender } = renderPage('/management/categories')
+    const user = userEvent.setup()
+
+    expect(await screen.findByRole('heading', { name: 'Categoria secreta A' })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Editar' }))
+    await user.clear(screen.getByLabelText('Nome'))
+    await user.type(screen.getByLabelText('Nome'), 'Rascunho privado da A')
+
+    fetchAdminAccess.mockResolvedValueOnce({ kind: 'denied', status: 403 })
+    auth = {
+      ...auth,
+      user: { id: 2, email: 'bia@example.com', display_name: 'Bia' },
+      capabilities: {},
+    }
+    rerender(page('/management/categories'))
+
+    expect(screen.queryByRole('heading', { name: 'Categoria secreta A' })).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Nome')).not.toBeInTheDocument()
+    expect(screen.queryByText('user@example.com')).not.toBeInTheDocument()
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Acesso negado/i)
+    expect(fetchAdminAccess).toHaveBeenCalledTimes(2)
+  })
+
+  it('opens another administrator without the previous draft and ignores its stale list', async () => {
+    const staleList = deferred()
+    fetchManagedCategories
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        status: 200,
+        categories: [managedCategory()],
+      })
+      .mockImplementationOnce(() => staleList.promise)
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        status: 200,
+        categories: [
+          managedCategory({
+            id: 7,
+            name: 'Categoria B',
+            slug: 'categoria-b',
+            path: 'Categoria B',
+          }),
+        ],
+      })
+    const { rerender } = renderPage('/management/categories')
+    const user = userEvent.setup()
+
+    expect(await screen.findByRole('heading', { name: 'Categoria secreta A' })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Editar' }))
+    await user.type(screen.getByLabelText('Nome'), ' (rascunho privado)')
+    await user.click(screen.getByRole('button', { name: 'Atualizar lista' }))
+
+    auth = {
+      ...auth,
+      user: {
+        id: 3,
+        email: 'outro-admin@example.com',
+        display_name: 'Outro admin',
+      },
+    }
+    rerender(page('/management/categories'))
+
+    expect(screen.queryByLabelText('Nome')).not.toBeInTheDocument()
+    expect(await screen.findByText('outro-admin@example.com')).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Categoria B' })).toBeInTheDocument()
+
+    await act(async () => {
+      staleList.resolve({
+        kind: 'ok',
+        status: 200,
+        categories: [managedCategory()],
+      })
+    })
+
+    expect(screen.queryByRole('heading', { name: 'Categoria secreta A' })).not.toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Categoria B' })).toBeInTheDocument()
+    expect(fetchAdminAccess).toHaveBeenCalledTimes(2)
+  })
+
+  it('revalidates and hides private state when the same account loses admin capability', async () => {
+    fetchManagedCategories.mockResolvedValue({
+      kind: 'ok',
+      status: 200,
+      categories: [managedCategory()],
+    })
+    const { rerender } = renderPage('/management/categories')
+    const user = userEvent.setup()
+
+    expect(await screen.findByRole('heading', { name: 'Categoria secreta A' })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Editar' }))
+    await user.type(screen.getByLabelText('Nome'), ' (rascunho privado)')
+
+    fetchAdminAccess.mockResolvedValueOnce({ kind: 'denied', status: 403 })
+    auth = { ...auth, capabilities: {} }
+    rerender(page('/management/categories'))
+
+    expect(screen.queryByRole('heading', { name: 'Categoria secreta A' })).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Nome')).not.toBeInTheDocument()
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Acesso negado/i)
+    expect(fetchAdminAccess).toHaveBeenCalledTimes(2)
+  })
+
+  it('ignores a late access grant from the previous account', async () => {
+    const previousAccess = deferred()
+    fetchAdminAccess
+      .mockImplementationOnce(() => previousAccess.promise)
+      .mockResolvedValueOnce({ kind: 'denied', status: 403 })
+    const { rerender } = renderPage('/management/categories')
+
+    auth = {
+      ...auth,
+      user: { id: 2, email: 'bia@example.com', display_name: 'Bia' },
+      capabilities: {},
+    }
+    rerender(page('/management/categories'))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Acesso negado/i)
+    await act(async () => {
+      previousAccess.resolve({ kind: 'allowed', status: 200 })
+    })
+
+    expect(screen.getByRole('alert')).toHaveTextContent(/Acesso negado/i)
+    expect(screen.queryByText('User')).not.toBeInTheDocument()
   })
 
   it('opens and closes the mobile menu with Escape', async () => {

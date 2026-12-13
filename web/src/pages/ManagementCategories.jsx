@@ -63,6 +63,7 @@ export default function ManagementCategories() {
   const request = useRef(null)
   const mounted = useRef(true)
   const formRef = useRef(null)
+  const formToken = useRef(0)
   const formKey = form ? (form.id ?? 'new') : null
 
   useEffect(() => {
@@ -141,10 +142,13 @@ export default function ManagementCategories() {
   }
 
   function startCreate(parentId = '') {
+    if (pending || pendingId) return
+    formToken.current += 1
     setAlert(null)
     setFormErrors({})
     setConfirmId(null)
     setForm({
+      token: formToken.current,
       id: null,
       name: '',
       description: '',
@@ -156,10 +160,13 @@ export default function ManagementCategories() {
   }
 
   function startEdit(category) {
+    if (pending || pendingId) return
+    formToken.current += 1
     setAlert(null)
     setFormErrors({})
     setConfirmId(null)
     setForm({
+      token: formToken.current,
       id: category.id,
       name: category.name,
       description: category.description,
@@ -171,6 +178,8 @@ export default function ManagementCategories() {
   }
 
   function closeForm() {
+    if (pending) return
+    formToken.current = 0
     setForm(null)
     setFormErrors({})
     setAlert(null)
@@ -188,7 +197,7 @@ export default function ManagementCategories() {
 
   function handleSubmit(event) {
     event.preventDefault()
-    if (pending || !form) return
+    if (pending || pendingId || !form) return
 
     const errors = {}
     if (!form.name.trim()) errors.name = 'Informe o nome da categoria.'
@@ -214,6 +223,7 @@ export default function ManagementCategories() {
     }
     if (form.slug.trim()) payload.slug = form.slug.trim()
 
+    const token = form.token
     setPending(true)
     setFormErrors({})
     setAlert(null)
@@ -222,9 +232,10 @@ export default function ManagementCategories() {
       : createCategory(payload)
 
     requestPromise.then(result => {
-      if (!mounted.current) return
+      if (!mounted.current || token !== formToken.current) return
       setPending(false)
       if (result.kind === 'ok') {
+        formToken.current = 0
         setAlert({
           tone: 'success',
           message: form.id
@@ -270,7 +281,7 @@ export default function ManagementCategories() {
       }
       setAlert({ tone: 'error', message: errorMessage(result.kind) })
     }).catch(() => {
-      if (!mounted.current) return
+      if (!mounted.current || token !== formToken.current) return
       setPending(false)
       setAlert({
         tone: 'error',
@@ -280,7 +291,7 @@ export default function ManagementCategories() {
   }
 
   function requestToggle(category) {
-    if (pendingId) return
+    if (pending || pendingId) return
     setAlert(null)
     if (category.is_active) {
       setConfirmId(category.id)
@@ -290,7 +301,7 @@ export default function ManagementCategories() {
   }
 
   function toggle(category, nextActive) {
-    if (pendingId) return
+    if (pending || pendingId) return
     setPendingId(category.id)
     setAlert(null)
     updateCategory(category.id, { is_active: nextActive }).then(result => {
@@ -368,7 +379,12 @@ export default function ManagementCategories() {
             estado próprio das subcategorias.
           </p>
         </div>
-        <button className="account-submit" type="button" onClick={() => startCreate()}>
+        <button
+          className="account-submit"
+          type="button"
+          onClick={() => startCreate()}
+          disabled={pending || Boolean(pendingId)}
+        >
           Nova categoria
         </button>
       </div>
@@ -478,7 +494,11 @@ export default function ManagementCategories() {
             </label>
           </div>
           <div className="account-actions">
-            <button className="account-submit" type="submit" disabled={pending}>
+            <button
+              className="account-submit"
+              type="submit"
+              disabled={pending || Boolean(pendingId)}
+            >
               {pending ? 'Salvando…' : form.id ? 'Salvar categoria' : 'Criar categoria'}
             </button>
             <button className="account-secondary" type="button" onClick={closeForm} disabled={pending}>
@@ -502,7 +522,7 @@ export default function ManagementCategories() {
               className="account-submit"
               type="button"
               onClick={() => toggle(confirmation, false)}
-              disabled={pendingId === confirmation.id}
+              disabled={pending || pendingId === confirmation.id}
             >
               {pendingId === confirmation.id ? 'Inativando…' : 'Confirmar inativação'}
             </button>
@@ -510,7 +530,7 @@ export default function ManagementCategories() {
               className="account-secondary"
               type="button"
               onClick={() => setConfirmId(null)}
-              disabled={pendingId === confirmation.id}
+              disabled={pending || pendingId === confirmation.id}
             >
               Cancelar
             </button>
@@ -590,17 +610,17 @@ export default function ManagementCategories() {
                     )}
                   </div>
                   <div className="category-row-actions">
-                    <button className="account-secondary" type="button" onClick={() => startEdit(category)} disabled={Boolean(pendingId)}>
+                    <button className="account-secondary" type="button" onClick={() => startEdit(category)} disabled={pending || Boolean(pendingId)}>
                       Editar
                     </button>
-                    <button className="account-secondary" type="button" onClick={() => startCreate(category.id)} disabled={Boolean(pendingId)}>
+                    <button className="account-secondary" type="button" onClick={() => startCreate(category.id)} disabled={pending || Boolean(pendingId)}>
                       Adicionar subcategoria
                     </button>
                     <button
                       className="account-secondary"
                       type="button"
                       onClick={() => requestToggle(category)}
-                      disabled={Boolean(pendingId)}
+                      disabled={pending || Boolean(pendingId)}
                     >
                       {pendingId === category.id
                         ? 'Salvando…'
