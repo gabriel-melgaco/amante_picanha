@@ -290,7 +290,10 @@ volume novo é criado como efeito colateral.
 **Janela de indisponibilidade**: recriar a API muda o IP do container, e o
 `web` antigo mantém o upstream resolvido no start. Entre a recriação da API e a
 do `web`, o site estático continua, mas `/api/` pode responder 502 por alguns
-segundos. Não há promessa de zero downtime.
+segundos. Não há promessa de zero downtime. O `cloudflared` não é recriado; se
+o hostname público continuar em 502 depois de o `web` estar `healthy` e o teste
+local do Nginx passar, reinicie apenas o `cloudflared` para renovar a resolução
+de `web:80`.
 
 ### Artefatos e estado
 
