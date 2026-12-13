@@ -544,66 +544,74 @@ export default function ManagementCategories() {
             : 'Nenhuma categoria corresponde à busca.'}
         </p>
       ) : (
-        <ul className="category-list">
-          {filtered.map(category => {
-            const ownLabel = category.is_active ? 'Ativa' : 'Inativa'
-            const effectiveLabel = category.effective_active
-              ? 'Disponível'
-              : 'Indisponível'
-            return (
-              <li className="category-row" key={category.id}>
-                <div
-                  className="category-row-main"
-                  style={{ paddingLeft: `${Math.min(category.depth, 6) * 1.1}rem` }}
-                >
-                  <div>
+        <div className="category-table">
+          <div className="category-table-header" aria-hidden="true">
+            <span>Categoria</span>
+            <span>Estado próprio</span>
+            <span>Disponibilidade</span>
+            <span>Ações</span>
+          </div>
+          <ul className="category-list">
+            {filtered.map(category => {
+              const ownLabel = category.is_active ? 'Ativa' : 'Inativa'
+              const effectiveLabel = category.effective_active
+                ? 'Disponível'
+                : 'Indisponível'
+              return (
+                <li className="category-row" key={category.id}>
+                  <div
+                    className="category-row-main"
+                    style={{ paddingLeft: `${Math.min(category.depth, 6) * 1.1}rem` }}
+                  >
                     <h3>{category.name}</h3>
                     <p className="category-path">{category.path}</p>
                     <p className="category-description">
                       {category.description || 'Sem descrição.'}
                     </p>
                   </div>
-                  <div className="category-badges">
+                  <div className="category-state">
                     <span className={category.is_active ? 'category-badge category-badge--active' : 'category-badge category-badge--inactive'}>
                       {ownLabel}
-                    </span>
-                    <span className={category.effective_active ? 'category-badge category-badge--active' : 'category-badge category-badge--blocked'}>
-                      {effectiveLabel}
                     </span>
                     {!category.is_active && category.blocked_by && (
                       <span className="category-blocked-reason">
                         Também bloqueada por {category.blocked_by.name}.
                       </span>
                     )}
+                  </div>
+                  <div className="category-availability">
+                    <span className={category.effective_active ? 'category-badge category-badge--active' : 'category-badge category-badge--blocked'}>
+                      {effectiveLabel}
+                    </span>
                     {category.is_active && !category.effective_active && category.blocked_by && (
                       <span className="category-blocked-reason">
                         Bloqueada por {category.blocked_by.name}.
                       </span>
                     )}
                   </div>
-                </div>
-                <div className="category-row-actions">
-                  <button className="account-secondary" type="button" onClick={() => startEdit(category)} disabled={Boolean(pendingId)}>
-                    Editar
-                  </button>
-                  <button className="account-secondary" type="button" onClick={() => startCreate(category.id)} disabled={Boolean(pendingId)}>
-                    Adicionar subcategoria
-                  </button>
-                  <button
-                    className="account-secondary"
-                    type="button"
-                    onClick={() => requestToggle(category)}
-                    disabled={Boolean(pendingId)}
-                  >
-                    {pendingId === category.id
-                      ? 'Salvando…'
-                      : category.is_active ? 'Inativar' : 'Ativar'}
-                  </button>
-                </div>
-              </li>
-            )
-          })}
-        </ul>
+                  <div className="category-row-actions">
+                    <button className="account-secondary" type="button" onClick={() => startEdit(category)} disabled={Boolean(pendingId)}>
+                      Editar
+                    </button>
+                    <button className="account-secondary" type="button" onClick={() => startCreate(category.id)} disabled={Boolean(pendingId)}>
+                      Adicionar subcategoria
+                    </button>
+                    <button
+                      className="account-secondary"
+                      type="button"
+                      onClick={() => requestToggle(category)}
+                      disabled={Boolean(pendingId)}
+                    >
+                      {pendingId === category.id
+                        ? 'Salvando…'
+                        : category.is_active ? 'Inativar' : 'Ativar'}
+                    </button>
+                  </div>
+                </li>
+              )
+            })}
+          </ul>
+        </div>
       )}
     </section>
   )

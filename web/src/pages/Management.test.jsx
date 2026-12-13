@@ -134,6 +134,25 @@ describe('Management', () => {
     expect(fetchAdminAccess).not.toHaveBeenCalled()
   })
 
+  it('opens and closes the mobile menu with Escape', async () => {
+    renderPage()
+    await screen.findByText('user@example.com')
+    const user = userEvent.setup()
+    const button = screen.getByRole('button', { name: 'Abrir menu' })
+
+    await user.click(button)
+    expect(button).toHaveAttribute('aria-expanded', 'true')
+    expect(document.querySelector('.admin-layout')).toHaveClass('is-menu-open')
+    expect(document.body).toHaveClass('admin-menu-open')
+
+    await user.keyboard('{Escape}')
+    await waitFor(() => {
+      expect(button).toHaveAttribute('aria-expanded', 'false')
+    })
+    expect(document.querySelector('.admin-layout')).not.toHaveClass('is-menu-open')
+    expect(document.body).not.toHaveClass('admin-menu-open')
+  })
+
   it('shows access denied without the protected content', async () => {
     fetchAdminAccess.mockResolvedValue({ kind: 'denied', status: 403 })
     renderPage()

@@ -1,37 +1,128 @@
-import { Link } from 'react-router-dom'
+import { useEffect, useState } from 'react'
+import { Link, useLocation } from 'react-router-dom'
+
+function OverviewIcon() {
+  return (
+    <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M4 10.5 12 4l8 6.5V20H4z" />
+      <path d="M9.5 20v-5h5v5" />
+    </svg>
+  )
+}
+
+function CategoriesIcon() {
+  return (
+    <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M4 5h7v6H4zM13 5h7v3h-7zM13 10h7v9h-7zM4 13h7v6H4z" />
+    </svg>
+  )
+}
+
+function MenuIcon() {
+  return (
+    <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+      <path d="M4 7h16M4 12h16M4 17h16" />
+    </svg>
+  )
+}
+
+function CloseIcon() {
+  return (
+    <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+      <path d="m6 6 12 12M18 6 6 18" />
+    </svg>
+  )
+}
 
 export default function AdminLayout({ user, section, children }) {
+  const [menuOpen, setMenuOpen] = useState(false)
+  const { pathname } = useLocation()
+
+  useEffect(() => {
+    setMenuOpen(false)
+  }, [pathname])
+
+  useEffect(() => {
+    if (!menuOpen) return undefined
+    function handleKeyDown(event) {
+      if (event.key === 'Escape') setMenuOpen(false)
+    }
+    document.addEventListener('keydown', handleKeyDown)
+    document.body.classList.add('admin-menu-open')
+    return () => {
+      document.removeEventListener('keydown', handleKeyDown)
+      document.body.classList.remove('admin-menu-open')
+    }
+  }, [menuOpen])
+
   return (
     <div className="admin-shell">
-      <header className="admin-topbar">
-        <div className="admin-brand">
-          <p className="eyebrow">Amante Picanha</p>
-          <h1>Administração</h1>
-        </div>
-        <nav className="admin-nav" aria-label="Seções administrativas">
-          <Link
-            to="/management"
-            aria-current={section === 'overview' ? 'page' : undefined}
-          >
-            Visão geral
-          </Link>
-          <Link
-            to="/management/categories"
-            aria-current={section === 'categories' ? 'page' : undefined}
-          >
-            Categorias
-          </Link>
-        </nav>
-        <div className="admin-account">
-          <span className="admin-account-name">{user?.display_name}</span>
-          {user?.display_name !== user?.email && (
-            <span className="admin-account-email">{user?.email}</span>
-          )}
-          <Link to="/account">Minha conta</Link>
-          <Link to="/">Voltar ao catálogo</Link>
-        </div>
+      <header className="admin-mobile-header">
+        <button
+          type="button"
+          className="admin-menu-button"
+          aria-label={menuOpen ? 'Fechar menu' : 'Abrir menu'}
+          aria-controls="admin-sidebar"
+          aria-expanded={menuOpen}
+          onClick={() => setMenuOpen(value => !value)}
+        >
+          {menuOpen ? <CloseIcon /> : <MenuIcon />}
+        </button>
+        <span>Administração</span>
       </header>
-      <main className="admin-main">{children}</main>
+
+      <div className={menuOpen ? 'admin-layout is-menu-open' : 'admin-layout'}>
+        <div
+          className="admin-overlay"
+          aria-hidden="true"
+          onClick={() => setMenuOpen(false)}
+        />
+        <aside
+          className="admin-sidebar"
+          id="admin-sidebar"
+          aria-label="Menu administrativo"
+        >
+          <div className="admin-brand">
+            <p className="eyebrow">Amante Picanha</p>
+            <h1>Administração</h1>
+            <span>Painel de categorias</span>
+          </div>
+          <nav className="admin-nav" aria-label="Seções administrativas">
+            <p className="admin-nav-label">Catálogo</p>
+            <Link
+              to="/management"
+              aria-current={section === 'overview' ? 'page' : undefined}
+              onClick={() => setMenuOpen(false)}
+            >
+              <OverviewIcon />
+              Visão geral
+            </Link>
+            <Link
+              to="/management/categories"
+              aria-current={section === 'categories' ? 'page' : undefined}
+              onClick={() => setMenuOpen(false)}
+            >
+              <CategoriesIcon />
+              Categorias
+            </Link>
+          </nav>
+          <div className="admin-sidebar-footer">
+            <div className="admin-user">
+              <strong>{user?.display_name}</strong>
+              {user?.display_name !== user?.email && <span>{user?.email}</span>}
+            </div>
+            <Link to="/account" onClick={() => setMenuOpen(false)}>
+              Minha conta
+            </Link>
+            <Link to="/" onClick={() => setMenuOpen(false)}>
+              Voltar ao catálogo
+            </Link>
+          </div>
+        </aside>
+        <main className="admin-main" inert={menuOpen ? true : undefined}>
+          {children}
+        </main>
+      </div>
     </div>
   )
 }
