@@ -40,6 +40,7 @@ import {
   updateProduct,
   updateVariant,
   uploadProductImage,
+  uploadVariantImage,
 } from '../api/managementProducts.js'
 
 const CREATED_AT = '2026-12-13T12:00:00+00:00'
@@ -100,6 +101,16 @@ const product = {
 }
 
 const detail = { ...product, variants: [variant9, variant10] }
+
+const productB = {
+  ...product,
+  id: 2,
+  name: 'Produto B',
+  description: '',
+  variant_count: 0,
+}
+
+const detailB = { ...productB, variants: [] }
 
 const movement = {
   id: 30,
@@ -196,7 +207,9 @@ beforeEach(() => {
     replayed: false,
   })
   uploadProductImage.mockResolvedValue({ kind: 'ok', image: uploadedImage })
-  newOperationId.mockReturnValue('11111111-1111-4111-8111-111111111111')
+  newOperationId
+    .mockReturnValueOnce('11111111-1111-4111-8111-111111111111')
+    .mockReturnValue('22222222-2222-4222-8222-222222222222')
 })
 
 describe('ManagementProducts', () => {
@@ -513,6 +526,195 @@ describe('ManagementProducts', () => {
     await waitFor(() => expect(uploadProductImage).toHaveBeenCalledTimes(2))
     expect(uploadProductImage.mock.calls[1][2]).toBe(firstOperation)
     expect(await screen.findByText('Imagem enviada.')).toBeInTheDocument()
+  })
+
+  it('freezes the movement while an uncertain recovery is pending', async () => {
+    recordMovement
+      .mockResolvedValueOnce({ kind: 'uncertain', status: 0 })
+      .mockResolvedValueOnce({ kind: 'ok', movement, replayed: true })
+    const user = userEvent.setup()
+    renderPage()
+    await openDetail(user)
+
+    await user.click(screen.getAllByRole('button', { name: 'Movimentar' })[0])
+    const dialog = await screen.findByRole('dialog')
+    await user.selectOptions(within(dialog).getByLabelText('Tipo'), 'out')
+    await user.clear(within(dialog).getByLabelText('Quantidade'))
+    await user.type(within(dialog).getByLabelText('Quantidade'), '2')
+    await user.type(within(dialog).getByLabelText('Motivo'), 'Venda')
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Registrar movimento' }),
+    )
+
+    expect(
+      await within(dialog).findByText(/Não foi possível confirmar o movimento/),
+    ).toBeInTheDocument()
+    expect(within(dialog).getByLabelText('Tipo')).toBeDisabled()
+    expect(within(dialog).getByLabelText('Quantidade')).toBeDisabled()
+    expect(within(dialog).getByLabelText('Motivo')).toBeDisabled()
+
+    const original = recordMovement.mock.calls[0][2]
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Verificar novamente' }),
+    )
+    await waitFor(() => expect(recordMovement).toHaveBeenCalledTimes(2))
+    expect(recordMovement.mock.calls[1][2]).toEqual(original)
+  })
+
+  it('does not rotate the operation id after a conflict without a decision', async () => {
+    const refresh = deferred()
+    recordMovement
+      .mockResolvedValueOnce({ kind: 'operation_conflict', status: 409 })
+      .mockResolvedValueOnce({ kind: 'operation_conflict', status: 409 })
+      .mockResolvedValueOnce({ kind: 'ok', movement, replayed: false })
+    fetchProduct
+      .mockResolvedValueOnce({ kind: 'ok', product: detail })
+      .mockReturnValueOnce(refresh.promise)
+    const user = userEvent.setup()
+    renderPage()
+    await openDetail(user)
+
+    await user.click(screen.getAllByRole('button', { name: 'Movimentar' })[0])
+    const dialog = await screen.findByRole('dialog')
+    await user.type(within(dialog).getByLabelText('Motivo'), 'Carga')
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Registrar movimento' }),
+    )
+
+    expect(
+      await within(dialog).findByText(/pode existir um movimento registrado/i),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    expect(within(dialog).getByLabelText('Tipo')).toBeDisabled()
+    const firstOperation = recordMovement.mock.calls[0][2].operation_id
+
+    refresh.resolve({
+      kind: 'ok',
+      product: {
+        ...detail,
+        variants: [{ ...variant9, stock_quantity: 1 }, variant10],
+      },
+    })
+    await waitFor(() => {
+      expect(within(dialog).getByText(/Saldo atual:/)).toHaveTextContent('1')
+    })
+
+    await user.click(within(dialog).getByRole('button', { name: 'Ver histórico' }))
+    await waitFor(() => expect(fetchMovements).toHaveBeenCalled())
+    await user.click(within(dialog).getByRole('tab', { name: 'Novo movimento' }))
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Verificar novamente' }),
+    )
+    await waitFor(() => expect(recordMovement).toHaveBeenCalledTimes(2))
+    expect(recordMovement.mock.calls[1][2].operation_id).toBe(firstOperation)
+
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Iniciar novo movimento' }),
+    )
+    expect(
+      within(dialog).getByText(/Confirme que você consultou/),
+    ).toBeInTheDocument()
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Confirmar novo movimento' }),
+    )
+    await user.type(within(dialog).getByLabelText('Motivo'), 'Novo movimento')
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Registrar movimento' }),
+    )
+    await waitFor(() => expect(recordMovement).toHaveBeenCalledTimes(3))
+    expect(recordMovement.mock.calls[2][2].operation_id).not.toBe(firstOperation)
+  })
+
+  it('does not apply a delayed product image to another selection', async () => {
+    const pending = deferred()
+    uploadProductImage.mockReturnValueOnce(pending.promise)
+    fetchProducts.mockResolvedValue({
+      kind: 'ok',
+      products: [product, productB],
+      count: 2,
+      page: 1,
+      pages: 1,
+    })
+    fetchProduct.mockImplementation(async id => ({
+      kind: 'ok',
+      product: id === 2 ? detailB : detail,
+    }))
+    const user = userEvent.setup()
+    renderPage()
+
+    await screen.findByText('Produto B')
+    await user.click(screen.getAllByRole('button', { name: 'Variantes' })[0])
+    await screen.findByText('HEI-9')
+    const file = new File(['x'], 'photo.png', { type: 'image/png' })
+    await user.upload(screen.getByLabelText('Escolher arquivo'), file)
+    await user.click(screen.getByRole('button', { name: 'Enviar imagem' }))
+    expect(
+      await screen.findByRole('button', { name: 'Enviando…' }),
+    ).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Fechar' }))
+    await user.click(screen.getAllByRole('button', { name: 'Variantes' })[1])
+    expect(
+      await screen.findByRole('heading', { name: 'Produto B' }),
+    ).toBeInTheDocument()
+    expect(screen.getByText('Sem imagem')).toBeInTheDocument()
+
+    pending.resolve({
+      kind: 'ok',
+      image: {
+        ...uploadedImage,
+        id: 60,
+        url: '/api/management/products/1/image/?v=60',
+      },
+    })
+    await waitFor(() => {
+      expect(screen.queryByAltText('Imagem de Produto B')).not.toBeInTheDocument()
+    })
+    expect(screen.getByText('Sem imagem')).toBeInTheDocument()
+  })
+
+  it('does not apply a delayed variant image to another editor', async () => {
+    const pending = deferred()
+    const refresh = deferred()
+    uploadVariantImage.mockReturnValueOnce(pending.promise)
+    fetchProduct
+      .mockResolvedValueOnce({ kind: 'ok', product: detail })
+      .mockReturnValueOnce(refresh.promise)
+    const user = userEvent.setup()
+    renderPage()
+    await openDetail(user)
+
+    const variants = screen.getByRole('region', { name: 'Variantes' })
+    await user.click(within(variants).getAllByRole('button', { name: 'Editar' })[0])
+    const firstForm = screen.getByRole('button', { name: 'Salvar variante' }).closest('form')
+    const file = new File(['x'], 'photo.png', { type: 'image/png' })
+    await user.upload(within(firstForm).getByLabelText('Escolher arquivo'), file)
+    await user.click(within(firstForm).getByRole('button', { name: 'Enviar imagem' }))
+    expect(
+      await within(firstForm).findByRole('button', { name: 'Enviando…' }),
+    ).toBeInTheDocument()
+
+    await user.click(within(firstForm).getByRole('button', { name: 'Cancelar' }))
+    await user.click(within(variants).getAllByRole('button', { name: 'Editar' })[1])
+    expect(screen.getByLabelText('SKU')).toHaveValue('HEI-10')
+
+    pending.resolve({
+      kind: 'ok',
+      image: {
+        ...uploadedImage,
+        id: 61,
+        url: '/api/management/products/1/variants/11/image/?v=61',
+      },
+    })
+    await waitFor(() => {
+      expect(
+        screen.queryByAltText('Imagem da variante HEI-10'),
+      ).not.toBeInTheDocument()
+    })
+    refresh.resolve({ kind: 'ok', product: detail })
+    await waitFor(() => {
+      expect(screen.getByLabelText('SKU')).toHaveValue('HEI-10')
+    })
   })
 
   it('closes the stock dialog with Escape', async () => {

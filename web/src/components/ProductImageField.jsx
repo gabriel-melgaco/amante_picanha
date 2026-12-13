@@ -9,13 +9,16 @@ export default function ProductImageField({
   image,
   disabled = false,
   onUpload,
+  onRefresh,
 }) {
   const [file, setFile] = useState(null)
   const [pending, setPending] = useState(false)
   const [error, setError] = useState(null)
   const [success, setSuccess] = useState(null)
-  const [uncertain, setUncertain] = useState(false)
+  const [recovery, setRecovery] = useState(null)
+  const [confirmNew, setConfirmNew] = useState(false)
   const operation = useRef(null)
+  const submittedFile = useRef(null)
   const input = useRef(null)
   const mounted = useRef(true)
 
@@ -24,23 +27,51 @@ export default function ProductImageField({
     return () => { mounted.current = false }
   }, [])
 
+  const frozen = recovery !== null
+
   function choose(event) {
+    if (disabled || pending || frozen) return
     const selected = event.target.files?.[0] ?? null
+    submittedFile.current = null
     setFile(selected)
     setError(null)
     setSuccess(null)
   }
 
+  function resetOperation() {
+    operation.current = null
+    submittedFile.current = null
+    setFile(null)
+    setRecovery(null)
+    setConfirmNew(false)
+    setError(null)
+    setSuccess(null)
+    if (input.current) input.current.value = ''
+  }
+
+  async function refreshState() {
+    if (!onRefresh) return
+    await onRefresh()
+    if (!mounted.current) return
+    setSuccess(
+      'Consulta solicitada. Aguarde a atualização da imagem atual '
+      + 'antes de iniciar outro envio.',
+    )
+  }
+
   async function submit() {
     if (!file || pending || disabled) return
+    if (recovery === 'conflict' || recovery === 'replaced') return
     operation.current ||= newOperationId()
+    submittedFile.current ||= file
+    const uploadFile = submittedFile.current
     setPending(true)
     setError(null)
     setSuccess(null)
-    setUncertain(false)
+    setConfirmNew(false)
     let result
     try {
-      result = await onUpload(file, operation.current)
+      result = await onUpload(uploadFile, operation.current)
     } catch {
       result = { kind: 'uncertain' }
     }
@@ -48,10 +79,7 @@ export default function ProductImageField({
     setPending(false)
 
     if (result.kind === 'ok') {
-      setFile(null)
-      operation.current = null
-      setUncertain(false)
-      if (input.current) input.current.value = ''
+      resetOperation()
       setSuccess('Imagem enviada.')
       return
     }
@@ -61,15 +89,34 @@ export default function ProductImageField({
       || result.kind === 'network'
       || result.kind === 'timeout'
     ) {
-      setUncertain(true)
+      setRecovery('uncertain')
       setError(
         'Não foi possível confirmar o envio. A imagem pode ter sido salva. '
-        + 'Use “Verificar envio” para repetir a mesma operação.',
+        + 'O arquivo e a operação originais estão preservados; use '
+        + '“Verificar envio” para repetir exatamente a mesma operação.',
       )
       return
     }
-    operation.current = null
-    setUncertain(false)
+    if (result.kind === 'operation_conflict') {
+      setRecovery('conflict')
+      setError(
+        'Esta operação já foi usada com outra imagem. O envio não foi '
+        + 'confirmado. Consulte a imagem atual e inicie um novo envio '
+        + 'explicitamente se necessário.',
+      )
+      return
+    }
+    if (result.kind === 'image_replaced') {
+      setRecovery('replaced')
+      setError(
+        'A imagem anterior foi substituída por outra imagem. A imagem atual '
+        + 'pode ser diferente deste arquivo. Consulte o estado atual e '
+        + 'inicie um novo envio explicitamente se necessário.',
+      )
+      return
+    }
+
+    resetOperation()
     if (result.kind === 'validation') {
       setError(
         fieldText(result.fields?.image)
@@ -114,23 +161,82 @@ export default function ProductImageField({
             type="file"
             accept="image/jpeg,image/png,image/webp"
             onChange={choose}
-            disabled={disabled || pending}
+            disabled={disabled || pending || frozen}
           />
           {file && (
             <p className="field-hint" aria-live="polite">{file.name}</p>
           )}
-          <button
-            className="account-secondary"
-            type="button"
-            onClick={submit}
-            disabled={!file || pending || disabled}
-          >
-            {pending
-              ? 'Enviando…'
-              : uncertain
-                ? 'Verificar envio'
-                : 'Enviar imagem'}
-          </button>
+          {!frozen && (
+            <button
+              className="account-secondary"
+              type="button"
+              onClick={submit}
+              disabled={!file || pending || disabled}
+            >
+              {pending ? 'Enviando…' : 'Enviar imagem'}
+            </button>
+          )}
+          {frozen && (
+            <>
+              {recovery === 'uncertain' && (
+                <button
+                  className="account-secondary"
+                  type="button"
+                  onClick={submit}
+                  disabled={pending || disabled}
+                >
+                  Verificar envio
+                </button>
+              )}
+              {onRefresh && (
+                <button
+                  className="account-secondary"
+                  type="button"
+                  onClick={refreshState}
+                  disabled={pending || disabled}
+                >
+                  Consultar estado
+                </button>
+              )}
+              <button
+                className="account-secondary"
+                type="button"
+                onClick={() => {
+                  setConfirmNew(true)
+                  setError(null)
+                }}
+                disabled={pending || disabled}
+              >
+                Iniciar novo envio
+              </button>
+            </>
+          )}
+          {confirmNew && (
+            <div className="image-recovery-confirm">
+              <p>
+                Confirme que você consultou a imagem atual. O envio anterior
+                pode ter sido salvo; iniciar outro usa uma nova operação.
+              </p>
+              <div className="account-actions">
+                <button
+                  className="account-secondary"
+                  type="button"
+                  onClick={() => setConfirmNew(false)}
+                  disabled={pending}
+                >
+                  Cancelar
+                </button>
+                <button
+                  className="account-submit"
+                  type="button"
+                  onClick={resetOperation}
+                  disabled={pending}
+                >
+                  Confirmar novo envio
+                </button>
+              </div>
+            </div>
+          )}
           <p className="field-hint">JPEG, PNG ou WebP · até 5 MB.</p>
         </div>
       </div>

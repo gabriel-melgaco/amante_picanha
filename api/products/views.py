@@ -442,25 +442,69 @@ def _asset_owned_by(asset, product, variant):
     return asset.product_id == product.pk
 
 
+def _refresh_owner_image(product, variant):
+    if variant is not None:
+        variant.refresh_from_db(fields=["image"])
+    else:
+        product.refresh_from_db(fields=["image"])
+
+
+def _current_image_payload(product, variant):
+    _refresh_owner_image(product, variant)
+    if variant is not None:
+        return image_payload(
+            variant.image, variant_image_url(product.pk, variant)
+        )
+    return image_payload(product.image, product_image_url(product))
+
+
+def _image_conflict(product, variant, *, replaced):
+    if replaced:
+        return error_response(
+            409,
+            "image_operation_replaced",
+            "Esta operação foi substituída por outra imagem. "
+            "Consulte a imagem atual.",
+            current_image=_current_image_payload(product, variant),
+        )
+    return error_response(
+        409,
+        "operation_conflict",
+        "Esta operação já foi usada com outros dados.",
+        current_image=_current_image_payload(product, variant),
+    )
+
+
+def _asset_is_current(asset, product, variant):
+    _refresh_owner_image(product, variant)
+    if variant is not None:
+        return variant.image_id == asset.pk
+    return product.image_id == asset.pk
+
+
+def _existing_image_reply(existing, info, product, variant):
+    if not _asset_owned_by(existing, product, variant):
+        return None, _image_conflict(product, variant, replaced=False)
+    if existing.sha256 != info.sha256:
+        return None, _image_conflict(product, variant, replaced=False)
+    if not _asset_is_current(existing, product, variant):
+        return None, _image_conflict(product, variant, replaced=True)
+    return existing, None
+
+
 def _upload_image(request, product, variant=None):
     uploaded, operation, error = _parse_upload(request)
     if error is not None:
         return None, error
 
-    existing = ImageAsset.objects.filter(operation_id=operation).first()
-    if existing is not None:
-        if _asset_owned_by(existing, product, variant):
-            return existing, None
-        return None, error_response(
-            409,
-            "operation_conflict",
-            "Esta operação já foi usada com outros dados.",
-        )
-
     try:
         info = validate_image(uploaded)
     except ImageValidationError as exc:
         return None, field_error_response({"image": [str(exc)]})
+
+    existing = ImageAsset.objects.filter(operation_id=operation).first()
+    if existing is not None:
+        return _existing_image_reply(existing, info, product, variant)
 
     try:
         key = save_image(info)
@@ -489,14 +533,14 @@ def _upload_image(request, product, variant=None):
             target.save(update_fields=["image", "updated_at"])
     except IntegrityError:
         delete_image_best_effort(key)
-        existing = ImageAsset.objects.filter(operation_id=operation).first()
-        if existing is not None and _asset_owned_by(existing, product, variant):
-            return existing, None
-        return None, error_response(
-            409,
-            "operation_conflict",
-            "Esta operação já foi usada com outros dados.",
-        )
+        existing = ImageAsset.objects.filter(
+            operation_id=operation
+        ).first()
+        if existing is None:
+            return None, _image_conflict(
+                product, variant, replaced=False
+            )
+        return _existing_image_reply(existing, info, product, variant)
     except Exception:
         delete_image_best_effort(key)
         return None, error_response(
@@ -505,6 +549,26 @@ def _upload_image(request, product, variant=None):
             "Não foi possível concluir o upload.",
         )
     return asset, None
+
+
+def _requested_asset(request, *, product_id=None, variant_id=None, current):
+    # ``v`` is the asset id, not only a cache-buster: a success URL must keep
+    # serving the asset it identifies even after a later replacement.
+    raw = request.GET.get("v")
+    if raw in (None, ""):
+        return current
+    try:
+        asset_id = int(raw)
+    except (TypeError, ValueError):
+        return None
+    if asset_id < 1:
+        return None
+    assets = ImageAsset.objects.filter(pk=asset_id)
+    if variant_id is not None:
+        assets = assets.filter(variant_id=variant_id)
+    else:
+        assets = assets.filter(product_id=product_id)
+    return assets.first()
 
 
 def _serve_image(request, asset, filename):
@@ -555,9 +619,9 @@ class ManagementProductImageView(View):
         ).first()
         if product is None:
             return _not_found_product()
-        asset = product.image
-        if asset is not None and asset.product_id != product.pk:
-            asset = None
+        asset = _requested_asset(
+            request, product_id=product.pk, current=product.image
+        )
         return _serve_image(
             request,
             asset,
@@ -590,9 +654,9 @@ class ManagementVariantImageView(View):
         variant = variant_detail(product_id, variant_id)
         if variant is None:
             return _not_found_variant()
-        asset = variant.image
-        if asset is not None and asset.variant_id != variant.pk:
-            asset = None
+        asset = _requested_asset(
+            request, variant_id=variant.pk, current=variant.image
+        )
         return _serve_image(
             request,
             asset,

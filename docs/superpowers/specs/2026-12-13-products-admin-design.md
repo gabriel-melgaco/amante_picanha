@@ -37,6 +37,11 @@ Movimentos:
 
 O futuro checkout deverá chamar o mesmo serviço, nunca escrever o saldo.
 
+Enquanto a resposta é incerta ou vira conflito, a UI preserva o payload e o
+`operation_id` originais, bloqueia tipo/quantidade/motivo e oferece somente o
+reenvio idêntico, histórico/saldo atual e o início explícito de um movimento
+distinto. Conflito não gira o ID automaticamente.
+
 ### SKU
 
 Normalizado no servidor: `strip`, maiúsculas e remoção de todos os espaços.
@@ -63,6 +68,17 @@ JPEG, PNG ou WebP; até 5 MB; até 6000 px por lado e 24 MP; sem animação.
 SVG, HTML e extensão falsa são recusados. A resposta de leitura é autenticada,
 `private, no-store`, com `X-Content-Type-Options: nosniff`, e resolve o asset
 pelo produto/variante da rota.
+
+Replay de imagem: SHA-256 igual com o asset vigente devolve 200 idempotente;
+SHA-256 diferente devolve 409 `operation_conflict`; operação já substituída
+devolve 409 `image_operation_replaced` com `current_image`. A URL de sucesso
+usa `?v=<asset_id>` e sempre serve o asset que identifica, inclusive após uma
+substituição; sem `v`, o endpoint serve o asset vigente.
+
+A UI de imagem, em recuperação incerta, mantém o arquivo e o ID originais,
+bloqueia a troca de arquivo e só inicia um novo envio após consultar o estado
+atual e confirmar explicitamente. Uploads de produto e variante associam a
+resposta ao ID solicitado; resposta atrasada de outro item é ignorada.
 
 Falha de storage vira 503 previsível. Escrita no storage não entra no
 rollback do banco: se o banco falhar depois do save, o arquivo pode ficar

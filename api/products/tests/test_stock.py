@@ -100,6 +100,21 @@ class StockApiTests(ProductsAPITestCase):
         self.assertEqual(response.json()["available_balance"], 2)
         self.assertEqual(StockMovement.objects.count(), 1)
 
+    def test_non_string_type_is_a_validation_error(self):
+        self.client.raise_request_exception = False
+        for invalid_type in ([], {}):
+            response = self.move(
+                {
+                    "type": invalid_type,
+                    "quantity": 1,
+                    "reason": "X",
+                    "operation_id": str(uuid.uuid4()),
+                }
+            )
+            self.assertEqual(response.status_code, 400, invalid_type)
+            self.assertIn("type", response.json()["fields"])
+        self.assertEqual(StockMovement.objects.count(), 0)
+
     def test_validation(self):
         for payload in (
             {"type": "out", "quantity": 0, "reason": "X",
@@ -181,6 +196,76 @@ class StockApiTests(ProductsAPITestCase):
         )
         self.assertEqual(response.status_code, 409)
         self.assertEqual(response.json()["code"], "operation_conflict")
+        self.assertEqual(StockMovement.objects.count(), 1)
+        variant = self.client.get(
+            self.variant_url(self.product.pk, self.variant.pk)
+        ).json()["variant"]
+        self.assertEqual(variant["stock_quantity"], 5)
+
+    def test_timeout_retry_does_not_duplicate_an_exit(self):
+        self.move(
+            {
+                "type": "in",
+                "quantity": 10,
+                "reason": "Compra",
+                "operation_id": str(uuid.uuid4()),
+            }
+        )
+        operation_id = str(uuid.uuid4())
+        payload = {
+            "type": "out",
+            "quantity": 3,
+            "reason": "Venda",
+            "operation_id": operation_id,
+        }
+        first = self.move(payload)
+        retry = self.move(payload)
+        self.assertEqual(first.status_code, 201)
+        self.assertEqual(retry.status_code, 200)
+        self.assertTrue(retry.json()["replayed"])
+        self.assertEqual(
+            first.json()["movement"]["id"],
+            retry.json()["movement"]["id"],
+        )
+        self.assertEqual(StockMovement.objects.count(), 2)
+        variant = self.client.get(
+            self.variant_url(self.product.pk, self.variant.pk)
+        ).json()["variant"]
+        self.assertEqual(variant["stock_quantity"], 7)
+
+    def test_conflict_after_timeout_does_not_duplicate_or_apply_new_data(self):
+        self.move(
+            {
+                "type": "in",
+                "quantity": 10,
+                "reason": "Compra",
+                "operation_id": str(uuid.uuid4()),
+            }
+        )
+        operation_id = str(uuid.uuid4())
+        self.move(
+            {
+                "type": "out",
+                "quantity": 3,
+                "reason": "Venda",
+                "operation_id": operation_id,
+            }
+        )
+        response = self.move(
+            {
+                "type": "out",
+                "quantity": 4,
+                "reason": "Venda",
+                "operation_id": operation_id,
+            }
+        )
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()["code"], "operation_conflict")
+        self.assertEqual(StockMovement.objects.count(), 2)
+        variant = self.client.get(
+            self.variant_url(self.product.pk, self.variant.pk)
+        ).json()["variant"]
+        self.assertEqual(variant["stock_quantity"], 7)
 
     def test_variant_from_another_product_is_not_found(self):
         response = self.post_json(

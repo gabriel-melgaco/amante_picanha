@@ -102,6 +102,9 @@ function failure(result) {
     if (code === 'operation_conflict') {
       return { kind: 'operation_conflict', status: 409, code, detail }
     }
+    if (code === 'image_operation_replaced') {
+      return { kind: 'image_replaced', status: 409, code, detail }
+    }
     return { kind: 'conflict', status: 409, code, detail, fields }
   }
   if (result.status === 413) {

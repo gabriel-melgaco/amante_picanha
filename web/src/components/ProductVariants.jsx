@@ -58,6 +58,20 @@ export default function ProductVariants({
     formRef.current?.querySelector('[aria-invalid="true"]')?.focus()
   }, [formErrors])
 
+  useEffect(() => {
+    if (!form?.id) return
+    const current = product.variants.find(variant => variant.id === form.id)
+    if (!current) return
+    setForm(currentForm => (
+      currentForm
+      && currentForm.id === current.id
+      && (currentForm.image?.id ?? null) !== (current.image?.id ?? null)
+        ? { ...currentForm, image: current.image }
+        : currentForm
+    ))
+  }, [product, form?.id])
+
+
   function startCreate() {
     if (pending || disabled) return
     formToken.current += 1
@@ -185,12 +199,19 @@ export default function ProductVariants({
   }
 
   async function uploadImage(file, operationId) {
+    const requestedProductId = product.id
+    const requestedVariantId = form.id
+    const requestedToken = form.token
     const result = await uploadVariantImage(
-      product.id, form.id, file, operationId,
+      requestedProductId, requestedVariantId, file, operationId,
     )
-    if (result.kind === 'ok') {
+    if (result.kind === 'ok' && mounted.current) {
       setForm(current => (
-        current ? { ...current, image: result.image } : current
+        current
+        && current.id === requestedVariantId
+        && formToken.current === requestedToken
+          ? { ...current, image: result.image }
+          : current
       ))
       onChanged()
     }
@@ -199,8 +220,12 @@ export default function ProductVariants({
 
   function openStock(variant, tab = 'move') {
     if (pending || disabled) return
-    setStock({ variant, tab })
+    setStock({ variantId: variant.id, tab })
   }
+
+  const stockVariant = stock
+    ? product.variants.find(variant => variant.id === stock.variantId)
+    : null
 
   return (
     <section className="variant-panel" aria-labelledby="variants-title">
@@ -279,6 +304,7 @@ export default function ProductVariants({
               image={form.image}
               disabled={pending}
               onUpload={uploadImage}
+              onRefresh={onChanged}
             />
           )}
 
@@ -378,10 +404,10 @@ export default function ProductVariants({
         </div>
       )}
 
-      {stock && (
+      {stock && stockVariant && (
         <StockMovementDialog
           productId={product.id}
-          variant={stock.variant}
+          variant={stockVariant}
           initialTab={stock.tab}
           onClose={() => setStock(null)}
           onChanged={onChanged}

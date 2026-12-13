@@ -207,6 +207,19 @@ describe('managementProducts API', () => {
     )
   })
 
+  it('maps a replaced image operation distinctly', async () => {
+    queueCsrf()
+    fetchMock.mockResolvedValueOnce(jsonResponse({
+      code: 'image_operation_replaced',
+      detail: 'A operação foi substituída.',
+    }, 409))
+    const file = new File(['x'], 'x.png', { type: 'image/png' })
+
+    const result = await uploadProductImage(1, file, 'operation-1')
+
+    expect(result.kind).toBe('image_replaced')
+  })
+
   it('maps a storage failure to a known error', async () => {
     queueCsrf()
     fetchMock.mockResolvedValueOnce(jsonResponse({

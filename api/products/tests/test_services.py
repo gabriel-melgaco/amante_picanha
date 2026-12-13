@@ -294,6 +294,22 @@ class ProductServiceTests(ProductsAPITestCase):
                 operation_id=str(uuid.uuid4()),
             )
 
+    def test_non_string_movement_type_is_refused(self):
+        product = create_product(name="Faca", category=self.category.pk)
+        variant = create_variant(product.pk, sku="SKU-1", label="9")
+        for invalid_type in ([], {}):
+            with self.assertRaises(ProductValidationError):
+                record_movement(
+                    product_id=product.pk,
+                    variant_id=variant.pk,
+                    movement_type=invalid_type,
+                    quantity=1,
+                    reason="Carga",
+                    operator=self.user,
+                    operation_id=str(uuid.uuid4()),
+                )
+        self.assertEqual(StockMovement.objects.count(), 0)
+
     def test_reversal_is_a_new_audited_movement(self):
         product = create_product(name="Faca", category=self.category.pk)
         variant = create_variant(product.pk, sku="SKU-1", label="9")

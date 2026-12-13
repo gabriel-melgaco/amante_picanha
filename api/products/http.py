@@ -211,10 +211,12 @@ def validate_movement_payload(data):
 
     errors = {}
     movement_type = data.get("type")
-    if movement_type not in {"in", "out", "adjust"}:
+    if (
+        not isinstance(movement_type, str)
+        or movement_type not in {"in", "out", "adjust"}
+    ):
         errors["type"] = ["Escolha entrada, saída ou ajuste."]
-
-    if movement_type == "adjust":
+    elif movement_type == "adjust":
         if "target_balance" not in data:
             errors["target_balance"] = ["Informe o saldo contado."]
         elif (
@@ -227,7 +229,7 @@ def validate_movement_payload(data):
             ]
         if "quantity" in data:
             errors["quantity"] = ["Não envie quantidade em um ajuste."]
-    elif movement_type in {"in", "out"}:
+    else:
         if "quantity" not in data:
             errors["quantity"] = ["Informe a quantidade."]
         elif (

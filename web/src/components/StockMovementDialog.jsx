@@ -34,7 +34,8 @@ export default function StockMovementDialog({
   const [errors, setErrors] = useState({})
   const [pending, setPending] = useState(false)
   const [alert, setAlert] = useState(null)
-  const [uncertain, setUncertain] = useState(false)
+  const [recovery, setRecovery] = useState(null)
+  const [confirmNew, setConfirmNew] = useState(false)
   const operation = useRef(newOperationId())
   const dialog = useRef(null)
   const mounted = useRef(true)
@@ -119,11 +120,16 @@ export default function StockMovementDialog({
   }
   const estimated = delta === null ? null : previous + delta
 
+  const frozen = recovery !== null
+  const previewPrevious = recovery ? recovery.previous : previous
+  const previewDelta = recovery ? recovery.delta : delta
+  const previewEstimated = recovery ? recovery.estimated : estimated
+
   function changeType(event) {
+    if (frozen) return
     setType(event.target.value)
     setErrors({})
     setAlert(null)
-    setUncertain(false)
   }
 
   function validate() {
@@ -153,21 +159,33 @@ export default function StockMovementDialog({
 
   async function submit(event) {
     event.preventDefault()
-    if (pending) return
-    const next = validate()
-    if (Object.keys(next).length) {
-      setErrors(next)
-      setAlert(null)
-      return
-    }
+    if (pending || confirmNew) return
 
-    const payload = {
-      type,
-      reason: reason.trim(),
-      operation_id: operation.current,
+    let payload
+    let snapshot
+    if (recovery) {
+      payload = recovery.payload
+      snapshot = {
+        previous: recovery.previous,
+        delta: recovery.delta,
+        estimated: recovery.estimated,
+      }
+    } else {
+      const next = validate()
+      if (Object.keys(next).length) {
+        setErrors(next)
+        setAlert(null)
+        return
+      }
+      payload = {
+        type,
+        reason: reason.trim(),
+        operation_id: operation.current,
+      }
+      if (type === 'adjust') payload.target_balance = targetNumber
+      else payload.quantity = quantityNumber
+      snapshot = { previous, delta, estimated }
     }
-    if (type === 'adjust') payload.target_balance = targetNumber
-    else payload.quantity = quantityNumber
 
     setPending(true)
     setErrors({})
@@ -182,7 +200,8 @@ export default function StockMovementDialog({
     setPending(false)
 
     if (result.kind === 'ok') {
-      setUncertain(false)
+      setRecovery(null)
+      setConfirmNew(false)
       onChanged()
       onMessage({
         tone: 'success',
@@ -195,12 +214,14 @@ export default function StockMovementDialog({
     }
     if (result.kind === 'aborted') return
     if (result.kind === 'validation') {
+      setRecovery(null)
       setErrors(result.fields ?? {})
       if (result.fields?.operation_id) operation.current = newOperationId()
       setAlert({ tone: 'error', text: result.detail || 'Dados inválidos.' })
       return
     }
     if (result.kind === 'insufficient_stock') {
+      setRecovery(null)
       setErrors({
         quantity: `Saldo insuficiente (disponível: ${result.available ?? previous}).`,
       })
@@ -211,11 +232,19 @@ export default function StockMovementDialog({
       return
     }
     if (result.kind === 'operation_conflict') {
-      operation.current = newOperationId()
-      setUncertain(false)
+      setRecovery({
+        kind: 'conflict',
+        payload,
+        ...snapshot,
+      })
+      setConfirmNew(false)
+      onChanged()
       setAlert({
         tone: 'error',
-        text: 'Esta operação já foi usada com outros dados. Revise e envie de novo.',
+        text:
+          'Esta operação já foi usada com outros dados e pode existir um '
+          + 'movimento registrado. Consulte o histórico e o saldo atual. '
+          + 'Nenhum novo movimento será iniciado automaticamente.',
       })
       return
     }
@@ -224,13 +253,20 @@ export default function StockMovementDialog({
       || result.kind === 'network'
       || result.kind === 'timeout'
     ) {
-      setUncertain(true)
+      setRecovery({
+        kind: 'uncertain',
+        payload,
+        ...snapshot,
+      })
+      setConfirmNew(false)
+      onChanged()
       setAlert({
         tone: 'error',
         text:
           'Não foi possível confirmar o movimento. Ele pode ter sido '
-          + 'registrado. Não reenviamos automaticamente; use “Verificar '
-          + 'novamente” para consultar a mesma operação.',
+          + 'registrado. O formulário está bloqueado para preservar a '
+          + 'operação original. Use “Verificar novamente” ou consulte o '
+          + 'histórico e o saldo atual.',
       })
       return
     }
@@ -238,6 +274,18 @@ export default function StockMovementDialog({
       tone: 'error',
       text: adminErrorMessage(result.kind),
     })
+  }
+
+  function startNewMovement() {
+    operation.current = newOperationId()
+    setRecovery(null)
+    setConfirmNew(false)
+    setType('in')
+    setQuantity('1')
+    setTarget(String(previous))
+    setReason('')
+    setErrors({})
+    setAlert(null)
   }
 
   function retryHistory() {
@@ -307,7 +355,7 @@ export default function StockMovementDialog({
                 as="select"
                 value={type}
                 onChange={changeType}
-                disabled={pending}
+                disabled={pending || frozen}
               >
                 <option value="in">Entrada</option>
                 <option value="out">Saída</option>
@@ -324,7 +372,7 @@ export default function StockMovementDialog({
                   value={target}
                   onChange={event => setTarget(event.target.value)}
                   error={fieldText(errors.target_balance)}
-                  disabled={pending}
+                  disabled={pending || frozen}
                 />
               ) : (
                 <FormField
@@ -337,7 +385,7 @@ export default function StockMovementDialog({
                   value={quantity}
                   onChange={event => setQuantity(event.target.value)}
                   error={fieldText(errors.quantity)}
-                  disabled={pending}
+                  disabled={pending || frozen}
                 />
               )}
             </div>
@@ -352,27 +400,55 @@ export default function StockMovementDialog({
               onChange={event => setReason(event.target.value)}
               error={fieldText(errors.reason)}
               hint="Obrigatório. O histórico não pode ser alterado depois."
-              disabled={pending}
+              disabled={pending || frozen}
             />
 
             <dl className="stock-preview" aria-live="polite">
               <div>
                 <dt>Saldo anterior</dt>
-                <dd>{previous}</dd>
+                <dd>{previewPrevious}</dd>
               </div>
               <div>
                 <dt>Delta</dt>
-                <dd>{delta === null ? '—' : signed(delta)}</dd>
+                <dd>{previewDelta === null ? '—' : signed(previewDelta)}</dd>
               </div>
               <div>
                 <dt>Saldo estimado</dt>
-                <dd className={estimated !== null && estimated < 0 ? 'is-invalid' : undefined}>
-                  {estimated === null ? '—' : estimated}
+                <dd className={previewEstimated !== null && previewEstimated < 0 ? 'is-invalid' : undefined}>
+                  {previewEstimated === null ? '—' : previewEstimated}
                 </dd>
               </div>
             </dl>
 
             {alert && <AuthAlert tone={alert.tone}>{alert.text}</AuthAlert>}
+
+            {confirmNew && (
+              <div className="stock-recovery-confirm">
+                <p>
+                  Confirme que você consultou o histórico e o saldo atual.
+                  O movimento anterior pode ter sido registrado; iniciar
+                  outro usa uma nova operação.
+                </p>
+                <div className="account-actions">
+                  <button
+                    className="account-secondary"
+                    type="button"
+                    onClick={() => setConfirmNew(false)}
+                    disabled={pending}
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    className="account-submit"
+                    type="button"
+                    onClick={startNewMovement}
+                    disabled={pending}
+                  >
+                    Confirmar novo movimento
+                  </button>
+                </div>
+              </div>
+            )}
 
             <div className="stock-dialog__foot">
               <button
@@ -383,13 +459,40 @@ export default function StockMovementDialog({
               >
                 Cancelar
               </button>
-              <button className="account-submit" type="submit" disabled={pending}>
-                {pending
-                  ? 'Registrando…'
-                  : uncertain
-                    ? 'Verificar novamente'
-                    : 'Registrar movimento'}
-              </button>
+              {frozen ? (
+                <>
+                  <button
+                    className="account-secondary"
+                    type="button"
+                    onClick={() => {
+                      setTab('history')
+                      setHistoryPage(1)
+                    }}
+                    disabled={pending}
+                  >
+                    Ver histórico
+                  </button>
+                  <button
+                    className="account-secondary"
+                    type="button"
+                    onClick={() => setConfirmNew(true)}
+                    disabled={pending || confirmNew}
+                  >
+                    Iniciar novo movimento
+                  </button>
+                  <button
+                    className="account-submit"
+                    type="submit"
+                    disabled={pending || confirmNew}
+                  >
+                    Verificar novamente
+                  </button>
+                </>
+              ) : (
+                <button className="account-submit" type="submit" disabled={pending}>
+                  {pending ? 'Registrando…' : 'Registrar movimento'}
+                </button>
+              )}
             </div>
           </form>
         ) : (

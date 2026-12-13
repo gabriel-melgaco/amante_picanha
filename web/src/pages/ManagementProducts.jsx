@@ -123,7 +123,7 @@ export default function ManagementProducts() {
     detailRequest.current?.abort()
     const controller = new AbortController()
     detailRequest.current = controller
-    setSelectedStatus('loading')
+    setSelectedStatus(current => (current === 'ready' ? 'ready' : 'loading'))
     fetchProduct(selectedId, { signal: controller.signal }).then(
       result => {
         if (!mounted.current || controller.signal.aborted) return
@@ -135,7 +135,7 @@ export default function ManagementProducts() {
         }
         if (result.kind === 'aborted') return
         setSelectedError(result)
-        setSelectedStatus('error')
+        setSelectedStatus(current => (current === 'ready' ? 'ready' : 'error'))
         if (result.kind === 'anonymous') refresh({ quiet: true })
       },
       () => {
@@ -321,10 +321,15 @@ export default function ManagementProducts() {
   }
 
   async function uploadImage(file, operationId) {
-    const result = await uploadProductImage(selected.id, file, operationId)
+    const requestedId = selected.id
+    const result = await uploadProductImage(
+      requestedId, file, operationId,
+    )
     if (result.kind === 'ok') {
       setSelected(current => (
-        current ? { ...current, image: result.image } : current
+        current && current.id === requestedId
+          ? { ...current, image: result.image }
+          : current
       ))
       reload()
     }
@@ -608,12 +613,18 @@ export default function ManagementProducts() {
                   Fechar
                 </button>
               </div>
+              {selectedError && (
+                <AuthAlert tone="error">
+                  {adminErrorMessage(selectedError.kind)}
+                </AuthAlert>
+              )}
               <ProductImageField
                 id="product-image"
                 label={`Imagem de ${selected.name}`}
                 image={selected.image}
                 disabled={pending}
                 onUpload={uploadImage}
+                onRefresh={reloadSelected}
               />
               <ProductVariants
                 key={selected.id}

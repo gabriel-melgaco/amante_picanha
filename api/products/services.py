@@ -185,7 +185,7 @@ def _target_balance(value):
 
 def _movement_type(value):
     allowed = {choice for choice, _ in StockMovement.Type.choices}
-    if value not in allowed:
+    if not isinstance(value, str) or value not in allowed:
         raise ProductValidationError(
             {"type": ["Escolha entrada, saída ou ajuste."]}
         )

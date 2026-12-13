@@ -172,6 +172,147 @@ class ImageApiTests(ProductsAPITestCase):
         self.assertEqual(response.status_code, 409)
         self.assertEqual(response.json()["code"], "operation_conflict")
 
+    def test_success_url_serves_the_identified_asset(self):
+        data = image_bytes(color=(10, 20, 30))
+        response = self.upload(self.image_url(self.product.pk), data=data)
+        self.assertEqual(response.status_code, 200)
+        image = response.json()["image"]
+        self.assertIn(f"v={image['id']}", image["url"])
+        served = self.client.get(image["url"])
+        self.assertEqual(served.status_code, 200)
+        self.assertEqual(b"".join(served.streaming_content), data)
+
+    def test_operation_replay_with_different_bytes_is_conflict(self):
+        operation = str(uuid.uuid4())
+        first_data = image_bytes(color=(255, 0, 0))
+        first = self.upload(
+            self.image_url(self.product.pk),
+            data=first_data,
+            operation=operation,
+        )
+        self.assertEqual(first.status_code, 200)
+        first_image = first.json()["image"]
+
+        second = self.upload(
+            self.image_url(self.product.pk),
+            data=image_bytes(color=(0, 0, 255)),
+            operation=operation,
+        )
+        self.assertEqual(second.status_code, 409)
+        self.assertEqual(second.json()["code"], "operation_conflict")
+        self.assertNotIn("image", second.json())
+        self.assertEqual(
+            second.json()["current_image"]["id"], first_image["id"]
+        )
+        self.assertEqual(ImageAsset.objects.count(), 1)
+
+        self.product.refresh_from_db()
+        self.assertEqual(self.product.image_id, first_image["id"])
+        served = self.client.get(first_image["url"])
+        self.assertEqual(b"".join(served.streaming_content), first_data)
+
+    def test_replay_of_a_replaced_operation_is_conflict(self):
+        operation = str(uuid.uuid4())
+        first_data = image_bytes(color=(255, 0, 0))
+        first = self.upload(
+            self.image_url(self.product.pk),
+            data=first_data,
+            operation=operation,
+        )
+        self.assertEqual(first.status_code, 200)
+        first_image = first.json()["image"]
+
+        replacement = self.upload(
+            self.image_url(self.product.pk),
+            data=image_bytes(color=(0, 0, 255)),
+        )
+        self.assertEqual(replacement.status_code, 200)
+        replacement_image = replacement.json()["image"]
+
+        replay = self.upload(
+            self.image_url(self.product.pk),
+            data=first_data,
+            operation=operation,
+        )
+        self.assertEqual(replay.status_code, 409)
+        self.assertEqual(replay.json()["code"], "image_operation_replaced")
+        self.assertNotIn("image", replay.json())
+        self.assertEqual(
+            replay.json()["current_image"]["id"],
+            replacement_image["id"],
+        )
+        self.assertEqual(ImageAsset.objects.count(), 2)
+
+        self.product.refresh_from_db()
+        self.assertEqual(self.product.image_id, replacement_image["id"])
+        self.assertNotEqual(self.product.image_id, first_image["id"])
+        served = self.client.get(self.image_url(self.product.pk))
+        self.assertEqual(
+            b"".join(served.streaming_content),
+            image_bytes(color=(0, 0, 255)),
+        )
+        old_served = self.client.get(first_image["url"])
+        self.assertEqual(old_served.status_code, 200)
+        self.assertEqual(
+            b"".join(old_served.streaming_content),
+            first_data,
+        )
+
+    def test_variant_operation_replay_with_different_bytes_is_conflict(self):
+        operation = str(uuid.uuid4())
+        first = self.upload(
+            self.variant_image_url(self.product.pk, self.variant.pk),
+            data=image_bytes(color=(255, 0, 0)),
+            operation=operation,
+        )
+        self.assertEqual(first.status_code, 200)
+        first_image = first.json()["image"]
+
+        second = self.upload(
+            self.variant_image_url(self.product.pk, self.variant.pk),
+            data=image_bytes(color=(0, 0, 255)),
+            operation=operation,
+        )
+        self.assertEqual(second.status_code, 409)
+        self.assertEqual(second.json()["code"], "operation_conflict")
+        self.assertEqual(ImageAsset.objects.count(), 1)
+
+        self.variant.refresh_from_db()
+        self.assertEqual(self.variant.image_id, first_image["id"])
+
+    def test_replay_of_a_replaced_variant_operation_is_conflict(self):
+        operation = str(uuid.uuid4())
+        first_data = image_bytes(color=(255, 0, 0))
+        first = self.upload(
+            self.variant_image_url(self.product.pk, self.variant.pk),
+            data=first_data,
+            operation=operation,
+        )
+        self.assertEqual(first.status_code, 200)
+        first_image = first.json()["image"]
+
+        replacement = self.upload(
+            self.variant_image_url(self.product.pk, self.variant.pk),
+            data=image_bytes(color=(0, 0, 255)),
+        )
+        self.assertEqual(replacement.status_code, 200)
+        replacement_image = replacement.json()["image"]
+
+        replay = self.upload(
+            self.variant_image_url(self.product.pk, self.variant.pk),
+            data=first_data,
+            operation=operation,
+        )
+        self.assertEqual(replay.status_code, 409)
+        self.assertEqual(replay.json()["code"], "image_operation_replaced")
+        self.assertEqual(ImageAsset.objects.count(), 2)
+
+        self.variant.refresh_from_db()
+        self.assertEqual(self.variant.image_id, replacement_image["id"])
+        old_served = self.client.get(first_image["url"])
+        self.assertEqual(old_served.status_code, 200)
+        self.assertEqual(b"".join(old_served.streaming_content), first_data)
+
     def test_storage_write_failure_is_predictable(self):
         with mock.patch(
             "products.images.default_storage.save",
