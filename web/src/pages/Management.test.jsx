@@ -21,8 +21,23 @@ vi.mock('../api/categories.js', () => ({
   updateCategory: vi.fn(),
 }))
 
+vi.mock('../api/managementProducts.js', () => ({
+  fetchProducts: vi.fn(),
+  fetchProduct: vi.fn(),
+  createProduct: vi.fn(),
+  updateProduct: vi.fn(),
+  createVariant: vi.fn(),
+  updateVariant: vi.fn(),
+  fetchMovements: vi.fn(),
+  recordMovement: vi.fn(),
+  uploadProductImage: vi.fn(),
+  uploadVariantImage: vi.fn(),
+  newOperationId: vi.fn(() => '11111111-1111-4111-8111-111111111111'),
+}))
+
 import { fetchAdminAccess } from '../api/accounts.js'
 import { fetchManagedCategories } from '../api/categories.js'
+import { fetchProducts } from '../api/managementProducts.js'
 
 function page(path = '/management') {
   return (
@@ -30,6 +45,7 @@ function page(path = '/management') {
       <Routes>
         <Route path="/management" element={<Management />} />
         <Route path="/management/categories" element={<Management />} />
+        <Route path="/management/products" element={<Management />} />
         <Route path="/account/login" element={<p>Login</p>} />
         <Route path="/account" element={<p>Conta</p>} />
         <Route path="/account/verify-email" element={<p>Verificação</p>} />
@@ -87,6 +103,14 @@ beforeEach(() => {
     kind: 'ok',
     status: 200,
     categories: [],
+  })
+  fetchProducts.mockResolvedValue({
+    kind: 'ok',
+    status: 200,
+    products: [],
+    count: 0,
+    page: 1,
+    pages: 0,
   })
 })
 
@@ -184,6 +208,63 @@ describe('Management', () => {
     expect(await screen.findByText('Login')).toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: 'Categorias' })).not.toBeInTheDocument()
     expect(fetchAdminAccess).not.toHaveBeenCalled()
+  })
+
+  it('keeps the access gate on the products route and drops the draft on identity change', async () => {
+    const { rerender } = renderPage('/management/products')
+    const user = userEvent.setup()
+
+    expect(
+      await screen.findByRole('heading', { name: 'Produtos' }),
+    ).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Novo produto' }))
+    await user.type(screen.getByLabelText('Nome'), 'Rascunho privado A')
+    expect(screen.getByLabelText('Nome')).toHaveValue('Rascunho privado A')
+
+    fetchAdminAccess.mockResolvedValueOnce({ kind: 'denied', status: 403 })
+    auth = {
+      ...auth,
+      user: { id: 2, email: 'b@example.com', display_name: 'B' },
+      capabilities: { can_access_admin: false },
+    }
+    rerender(page('/management/products'))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Acesso negado/i)
+    expect(screen.queryByLabelText('Nome')).not.toBeInTheDocument()
+    expect(fetchProducts).toHaveBeenCalled()
+  })
+
+  it('opens another administrator on the products route and revokes the capability', async () => {
+    const { rerender } = renderPage('/management/products')
+    const user = userEvent.setup()
+
+    await screen.findByRole('heading', { name: 'Produtos' })
+    await user.click(screen.getByRole('button', { name: 'Novo produto' }))
+    await user.type(screen.getByLabelText('Nome'), 'Rascunho privado A')
+
+    auth = {
+      ...auth,
+      user: { id: 3, email: 'c@example.com', display_name: 'C' },
+    }
+    rerender(page('/management/products'))
+
+    expect(await screen.findByText('c@example.com')).toBeInTheDocument()
+    await waitFor(() => {
+      expect(screen.queryByLabelText('Nome')).not.toBeInTheDocument()
+    })
+    expect(
+      await screen.findByRole('heading', { name: 'Produtos' }),
+    ).toBeInTheDocument()
+
+    fetchAdminAccess.mockResolvedValueOnce({ kind: 'denied', status: 403 })
+    auth = {
+      ...auth,
+      capabilities: { can_access_admin: false },
+    }
+    rerender(page('/management/products'))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Acesso negado/i)
+    expect(screen.queryByRole('heading', { name: 'Produtos' })).not.toBeInTheDocument()
   })
 
   it('hides the previous account list and draft as soon as another account takes over', async () => {

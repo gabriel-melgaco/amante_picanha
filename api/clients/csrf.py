@@ -14,10 +14,12 @@ def csrf_failure(request, reason=""):
         )
     if request.path == "/api/management/categories" or request.path.startswith(
         "/api/management/categories/"
+    ) or request.path == "/api/management/products" or request.path.startswith(
+        "/api/management/products/"
     ):
-        from categories.http import error_response as category_error_response
+        from accounts.views import error_response as management_error_response
 
-        return category_error_response(
+        return management_error_response(
             403,
             "csrf_failed",
             "Falha de verificação CSRF.",

@@ -29,6 +29,7 @@ export async function requestJson(path, {
 } = {}) {
   if (signal?.aborted) return { ok: false, status: 0, error: 'aborted' }
 
+  const isFormData = typeof FormData !== 'undefined' && body instanceof FormData
   const controller = new AbortController()
   let timedOut = false
   const timer = setTimeout(() => {
@@ -45,10 +46,16 @@ export async function requestJson(path, {
       credentials: 'same-origin',
       headers: {
         Accept: 'application/json',
-        ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+        ...(body !== undefined && !isFormData
+          ? { 'Content-Type': 'application/json' }
+          : {}),
         ...headers,
       },
-      body: body !== undefined ? JSON.stringify(body) : undefined,
+      body: body === undefined
+        ? undefined
+        : isFormData
+          ? body
+          : JSON.stringify(body),
       signal: controller.signal,
     })
 

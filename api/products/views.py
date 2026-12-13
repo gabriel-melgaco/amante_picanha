@@ -1,0 +1,615 @@
+import uuid
+
+from django.conf import settings
+from django.db import DatabaseError, IntegrityError, transaction
+from django.db.models import Q
+from django.http import FileResponse
+from django.utils.cache import patch_vary_headers
+from django.views import View
+
+from accounts.admin_access import admin_user_or_error
+from accounts.views import private_json
+from categories.views import _query_bool
+
+from .http import (
+    build_product_values,
+    build_variant_values,
+    error_response,
+    field_error_response,
+    image_payload,
+    paginate,
+    parse_json_object,
+    parse_pagination,
+    product_image_url,
+    serialize_movement,
+    serialize_product,
+    serialize_variant,
+    validate_movement_payload,
+    validate_product_payload,
+    validate_variant_payload,
+    variant_image_url,
+)
+from .images import (
+    ImageNotFound,
+    ImageValidationError,
+    StorageUnavailable,
+    delete_image_best_effort,
+    open_image,
+    save_image,
+    validate_image,
+)
+from .models import ImageAsset, Product, Variant
+from .selectors import (
+    category_map,
+    movement_queryset,
+    product_detail,
+    product_list_queryset,
+    variant_detail,
+)
+from .services import (
+    InsufficientStock,
+    OperationConflict,
+    ProductNotFound,
+    ProductValidationError,
+    SkuConflict,
+    VariantNotFound,
+    create_product,
+    create_variant,
+    record_movement,
+    update_product,
+    update_variant,
+)
+
+IMAGE_UPLOAD_OVERHEAD = 64 * 1024
+
+
+def _service_error(exc):
+    if isinstance(exc, ProductValidationError):
+        return field_error_response(exc.fields)
+    if isinstance(exc, ProductNotFound):
+        return error_response(404, "product_not_found", "Produto não encontrado.")
+    if isinstance(exc, VariantNotFound):
+        return error_response(404, "variant_not_found", "Variante não encontrada.")
+    if isinstance(exc, SkuConflict):
+        return error_response(
+            409,
+            "sku_conflict",
+            "O SKU já está em uso.",
+            fields={"sku": ["Este SKU já está em uso."]},
+        )
+    if isinstance(exc, InsufficientStock):
+        return error_response(
+            409,
+            "insufficient_stock",
+            "Saldo insuficiente para esta saída.",
+            available_balance=exc.available,
+        )
+    if isinstance(exc, OperationConflict):
+        return error_response(
+            409,
+            "operation_conflict",
+            "Esta operação já foi usada com outros dados.",
+        )
+    if isinstance(exc, DatabaseError):
+        return error_response(
+            409,
+            "request_conflict",
+            "Não foi possível concluir a operação.",
+        )
+    raise exc
+
+
+def _method_not_allowed():
+    return error_response(405, "method_not_allowed", "Método não permitido.")
+
+
+def _not_found_product():
+    return error_response(404, "product_not_found", "Produto não encontrado.")
+
+
+def _not_found_variant():
+    return error_response(404, "variant_not_found", "Variante não encontrada.")
+
+
+def _admin_dispatch(view, request, *args, **kwargs):
+    user, error = admin_user_or_error(request)
+    if error is not None:
+        return error
+    if request.method.lower() not in view.http_method_names:
+        return _method_not_allowed()
+    view.user = user
+    return View.dispatch(view, request, *args, **kwargs)
+
+
+class ManagementProductListView(View):
+    http_method_names = ["get", "post"]
+
+    def dispatch(self, request, *args, **kwargs):
+        return _admin_dispatch(self, request, *args, **kwargs)
+
+    def get(self, request):
+        query = request.GET.get("q", "").strip()
+        if len(query) > 120:
+            return field_error_response({"q": ["Busca muito longa."]})
+        own_active, error = _query_bool(request, "is_active")
+        if error is not None:
+            return error
+
+        category = request.GET.get("category")
+        category_id = None
+        if category not in (None, ""):
+            try:
+                category_id = int(category)
+            except (TypeError, ValueError):
+                return field_error_response(
+                    {"category": ["ID de categoria inválido."]}
+                )
+            if category_id < 1:
+                return field_error_response(
+                    {"category": ["ID de categoria inválido."]}
+                )
+
+        page, page_size, error = parse_pagination(request)
+        if error is not None:
+            return error
+
+        products = product_list_queryset()
+        if own_active is not None:
+            products = products.filter(is_active=own_active)
+        if category_id is not None:
+            products = products.filter(category_id=category_id)
+        if query:
+            matching = Variant.objects.filter(
+                Q(sku__icontains=query) | Q(label__icontains=query)
+            ).values("product_id")
+            products = products.filter(
+                Q(name__icontains=query)
+                | Q(description__icontains=query)
+                | Q(pk__in=matching)
+            )
+
+        count, pages, items = paginate(products, page, page_size)
+        nodes = category_map()
+        return private_json(
+            {
+                "count": count,
+                "page": page,
+                "page_size": page_size,
+                "pages": pages,
+                "results": [
+                    serialize_product(product, nodes=nodes) for product in items
+                ],
+            }
+        )
+
+    def post(self, request):
+        data, error = parse_json_object(request)
+        if error is not None:
+            return error
+        errors = validate_product_payload(data, create=True)
+        if errors:
+            return field_error_response(errors)
+        try:
+            product = create_product(**build_product_values(data))
+        except (
+            ProductValidationError,
+            ProductNotFound,
+            DatabaseError,
+        ) as exc:
+            return _service_error(exc)
+        product = product_detail(product.pk)
+        if product is None:
+            return _not_found_product()
+        variants = list(product.variants.all())
+        return private_json(
+            {
+                "product": serialize_product(
+                    product,
+                    nodes=category_map(),
+                    variants=variants,
+                )
+            },
+            status=201,
+        )
+
+
+class ManagementProductDetailView(View):
+    http_method_names = ["get", "patch"]
+
+    def dispatch(self, request, *args, **kwargs):
+        return _admin_dispatch(self, request, *args, **kwargs)
+
+    def get(self, request, product_id):
+        product = product_detail(product_id)
+        if product is None:
+            return _not_found_product()
+        return private_json(
+            {
+                "product": serialize_product(
+                    product,
+                    nodes=category_map(),
+                    variants=list(product.variants.all()),
+                )
+            }
+        )
+
+    def patch(self, request, product_id):
+        data, error = parse_json_object(request)
+        if error is not None:
+            return error
+        errors = validate_product_payload(data, create=False)
+        if errors:
+            return field_error_response(errors)
+        try:
+            product = update_product(product_id, data)
+        except (
+            ProductValidationError,
+            ProductNotFound,
+            DatabaseError,
+        ) as exc:
+            return _service_error(exc)
+        product = product_detail(product.pk)
+        if product is None:
+            return _not_found_product()
+        return private_json(
+            {
+                "product": serialize_product(
+                    product,
+                    nodes=category_map(),
+                    variants=list(product.variants.all()),
+                )
+            }
+        )
+
+
+class ManagementVariantListView(View):
+    http_method_names = ["post"]
+
+    def dispatch(self, request, *args, **kwargs):
+        return _admin_dispatch(self, request, *args, **kwargs)
+
+    def post(self, request, product_id):
+        data, error = parse_json_object(request)
+        if error is not None:
+            return error
+        errors = validate_variant_payload(data, create=True)
+        if errors:
+            return field_error_response(errors)
+        try:
+            variant = create_variant(
+                product_id, **build_variant_values(data)
+            )
+        except (
+            ProductValidationError,
+            ProductNotFound,
+            SkuConflict,
+            DatabaseError,
+        ) as exc:
+            return _service_error(exc)
+        variant = variant_detail(product_id, variant.pk)
+        if variant is None:
+            return _not_found_variant()
+        return private_json(
+            {"variant": serialize_variant(variant)}, status=201
+        )
+
+
+class ManagementVariantDetailView(View):
+    http_method_names = ["get", "patch"]
+
+    def dispatch(self, request, *args, **kwargs):
+        return _admin_dispatch(self, request, *args, **kwargs)
+
+    def get(self, request, product_id, variant_id):
+        variant = variant_detail(product_id, variant_id)
+        if variant is None:
+            return _not_found_variant()
+        return private_json({"variant": serialize_variant(variant)})
+
+    def patch(self, request, product_id, variant_id):
+        data, error = parse_json_object(request)
+        if error is not None:
+            return error
+        errors = validate_variant_payload(data, create=False)
+        if errors:
+            return field_error_response(errors)
+        try:
+            variant = update_variant(product_id, variant_id, data)
+        except (
+            ProductValidationError,
+            VariantNotFound,
+            SkuConflict,
+            DatabaseError,
+        ) as exc:
+            return _service_error(exc)
+        variant = variant_detail(product_id, variant.pk)
+        if variant is None:
+            return _not_found_variant()
+        return private_json({"variant": serialize_variant(variant)})
+
+
+class ManagementMovementView(View):
+    http_method_names = ["get", "post"]
+
+    def dispatch(self, request, *args, **kwargs):
+        return _admin_dispatch(self, request, *args, **kwargs)
+
+    def get(self, request, product_id, variant_id):
+        variant = variant_detail(product_id, variant_id)
+        if variant is None:
+            return _not_found_variant()
+        page, page_size, error = parse_pagination(request)
+        if error is not None:
+            return error
+        movements = movement_queryset(product_id, variant_id)
+        count, pages, items = paginate(movements, page, page_size)
+        return private_json(
+            {
+                "count": count,
+                "page": page,
+                "page_size": page_size,
+                "pages": pages,
+                "results": [serialize_movement(item) for item in items],
+            }
+        )
+
+    def post(self, request, product_id, variant_id):
+        data, error = parse_json_object(request)
+        if error is not None:
+            return error
+        errors = validate_movement_payload(data)
+        if errors:
+            return field_error_response(errors)
+        try:
+            movement, created = record_movement(
+                product_id=product_id,
+                variant_id=variant_id,
+                movement_type=data["type"],
+                quantity=data.get("quantity"),
+                target_balance=data.get("target_balance"),
+                reason=data["reason"],
+                operator=self.user,
+                operation_id=data["operation_id"],
+            )
+        except (
+            ProductValidationError,
+            VariantNotFound,
+            InsufficientStock,
+            OperationConflict,
+            DatabaseError,
+        ) as exc:
+            return _service_error(exc)
+        return private_json(
+            {"movement": serialize_movement(movement), "replayed": not created},
+            status=201 if created else 200,
+        )
+
+
+def _parse_upload(request):
+    content_type = (request.content_type or "").split(";", 1)[0].strip().lower()
+    if content_type != "multipart/form-data":
+        return None, None, error_response(
+            415,
+            "unsupported_media_type",
+            "Envie a imagem como multipart/form-data.",
+        )
+
+    max_bytes = getattr(
+        settings, "PRODUCTS_IMAGE_MAX_BYTES", 5 * 1024 * 1024
+    )
+    raw_length = request.META.get("CONTENT_LENGTH")
+    if raw_length not in (None, ""):
+        try:
+            length = int(raw_length)
+        except (TypeError, ValueError):
+            return None, None, field_error_response(
+                {"image": ["Tamanho de upload inválido."]}
+            )
+        if length > max_bytes + IMAGE_UPLOAD_OVERHEAD:
+            return None, None, error_response(
+                413,
+                "payload_too_large",
+                "Arquivo muito grande.",
+            )
+
+    try:
+        uploaded = request.FILES.get("image")
+    except Exception:
+        return None, None, error_response(
+            400, "invalid_payload", "Não foi possível ler o upload."
+        )
+    if uploaded is None:
+        return None, None, field_error_response(
+            {"image": ["Envie um arquivo de imagem."]}
+        )
+    operation_id = request.POST.get("operation_id")
+    try:
+        operation = uuid.UUID(operation_id)
+    except (TypeError, ValueError, AttributeError):
+        return None, None, field_error_response(
+            {"operation_id": ["Identificador da operação inválido."]}
+        )
+    if operation.version not in (1, 3, 4, 5, 6, 7):
+        return None, None, field_error_response(
+            {"operation_id": ["Identificador da operação inválido."]}
+        )
+    return uploaded, operation, None
+
+
+def _asset_owned_by(asset, product, variant):
+    if variant is not None:
+        return asset.variant_id == variant.pk
+    return asset.product_id == product.pk
+
+
+def _upload_image(request, product, variant=None):
+    uploaded, operation, error = _parse_upload(request)
+    if error is not None:
+        return None, error
+
+    existing = ImageAsset.objects.filter(operation_id=operation).first()
+    if existing is not None:
+        if _asset_owned_by(existing, product, variant):
+            return existing, None
+        return None, error_response(
+            409,
+            "operation_conflict",
+            "Esta operação já foi usada com outros dados.",
+        )
+
+    try:
+        info = validate_image(uploaded)
+    except ImageValidationError as exc:
+        return None, field_error_response({"image": [str(exc)]})
+
+    try:
+        key = save_image(info)
+    except StorageUnavailable:
+        return None, error_response(
+            503,
+            "storage_unavailable",
+            "O armazenamento de imagens está indisponível.",
+        )
+
+    try:
+        with transaction.atomic():
+            asset = ImageAsset.objects.create(
+                operation_id=operation,
+                product=product if variant is None else None,
+                variant=variant,
+                storage_key=key,
+                content_type=info.content_type,
+                byte_size=len(info.data),
+                width=info.width,
+                height=info.height,
+                sha256=info.sha256,
+            )
+            target = variant if variant is not None else product
+            target.image = asset
+            target.save(update_fields=["image", "updated_at"])
+    except IntegrityError:
+        delete_image_best_effort(key)
+        existing = ImageAsset.objects.filter(operation_id=operation).first()
+        if existing is not None and _asset_owned_by(existing, product, variant):
+            return existing, None
+        return None, error_response(
+            409,
+            "operation_conflict",
+            "Esta operação já foi usada com outros dados.",
+        )
+    except Exception:
+        delete_image_best_effort(key)
+        return None, error_response(
+            409,
+            "request_conflict",
+            "Não foi possível concluir o upload.",
+        )
+    return asset, None
+
+
+def _serve_image(request, asset, filename):
+    if asset is None:
+        return error_response(404, "image_not_found", "Imagem não encontrada.")
+    try:
+        handle = open_image(asset.storage_key)
+    except ImageNotFound:
+        return error_response(404, "image_not_found", "Imagem não encontrada.")
+    except StorageUnavailable:
+        return error_response(
+            503,
+            "storage_unavailable",
+            "O armazenamento de imagens está indisponível.",
+        )
+    response = FileResponse(
+        handle,
+        content_type=asset.content_type,
+        as_attachment=False,
+        filename=filename,
+    )
+    response["Cache-Control"] = "private, no-store"
+    response["X-Content-Type-Options"] = "nosniff"
+    patch_vary_headers(response, ("Cookie",))
+    return response
+
+
+def _image_filename(asset, prefix, object_id):
+    if asset is None:
+        return f"{prefix}-{object_id}.img"
+    extension = (
+        asset.storage_key.rsplit(".", 1)[-1]
+        if "." in asset.storage_key
+        else "img"
+    )
+    return f"{prefix}-{object_id}.{extension}"
+
+
+class ManagementProductImageView(View):
+    http_method_names = ["get", "post"]
+
+    def dispatch(self, request, *args, **kwargs):
+        return _admin_dispatch(self, request, *args, **kwargs)
+
+    def get(self, request, product_id):
+        product = Product.objects.select_related("image").filter(
+            pk=product_id
+        ).first()
+        if product is None:
+            return _not_found_product()
+        asset = product.image
+        if asset is not None and asset.product_id != product.pk:
+            asset = None
+        return _serve_image(
+            request,
+            asset,
+            _image_filename(asset, "product", product.pk),
+        )
+
+    def post(self, request, product_id):
+        product = Product.objects.filter(pk=product_id).first()
+        if product is None:
+            return _not_found_product()
+        asset, error = _upload_image(request, product)
+        if error is not None:
+            return error
+        return private_json(
+            {
+                "image": image_payload(
+                    asset, product_image_url(product)
+                )
+            }
+        )
+
+
+class ManagementVariantImageView(View):
+    http_method_names = ["get", "post"]
+
+    def dispatch(self, request, *args, **kwargs):
+        return _admin_dispatch(self, request, *args, **kwargs)
+
+    def get(self, request, product_id, variant_id):
+        variant = variant_detail(product_id, variant_id)
+        if variant is None:
+            return _not_found_variant()
+        asset = variant.image
+        if asset is not None and asset.variant_id != variant.pk:
+            asset = None
+        return _serve_image(
+            request,
+            asset,
+            _image_filename(asset, "variant", variant.pk),
+        )
+
+    def post(self, request, product_id, variant_id):
+        variant = variant_detail(product_id, variant_id)
+        if variant is None:
+            return _not_found_variant()
+        asset, error = _upload_image(request, variant.product, variant)
+        if error is not None:
+            return error
+        return private_json(
+            {
+                "image": image_payload(
+                    asset, variant_image_url(product_id, variant)
+                )
+            }
+        )

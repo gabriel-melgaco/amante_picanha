@@ -19,6 +19,15 @@ function CategoriesIcon() {
   )
 }
 
+function ProductsIcon() {
+  return (
+    <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+      <path d="m12 3 8 4.5v9L12 21l-8-4.5v-9z" />
+      <path d="m4 7.5 8 4.5 8-4.5M12 12v9" />
+    </svg>
+  )
+}
+
 function MenuIcon() {
   return (
     <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
@@ -99,7 +108,7 @@ export default function AdminLayout({ user, section, children }) {
               height="272"
             />
             <h1>Administração</h1>
-            <span>Painel de categorias</span>
+            <span>Painel de catálogo</span>
           </div>
           <nav className="admin-nav" aria-label="Seções administrativas">
             <p className="admin-nav-label">Catálogo</p>
@@ -118,6 +127,14 @@ export default function AdminLayout({ user, section, children }) {
             >
               <CategoriesIcon />
               Categorias
+            </Link>
+            <Link
+              to="/management/products"
+              aria-current={section === 'products' ? 'page' : undefined}
+              onClick={() => setMenuOpen(false)}
+            >
+              <ProductsIcon />
+              Produtos
             </Link>
           </nav>
           <div className="admin-sidebar-footer">

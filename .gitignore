@@ -2,5 +2,6 @@ backups/
 .worktrees/
 /.env
 api/staticfiles/
+api/media/
 __pycache__/
 *.pyc

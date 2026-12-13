@@ -1,0 +1,631 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { useAuth } from '../auth/useAuth.js'
+import { fetchManagedCategories } from '../api/categories.js'
+import {
+  createProduct,
+  fetchProduct,
+  fetchProducts,
+  updateProduct,
+  uploadProductImage,
+} from '../api/managementProducts.js'
+import AuthAlert from '../components/AuthAlert.jsx'
+import FormField from '../components/FormField.jsx'
+import ProductImageField from '../components/ProductImageField.jsx'
+import ProductVariants from '../components/ProductVariants.jsx'
+import { adminErrorMessage, fieldText } from '../components/managementMessages.js'
+
+const PAGE_SIZE = 20
+
+export default function ManagementProducts() {
+  const { refresh } = useAuth()
+  const [categories, setCategories] = useState([])
+  const [categoriesStatus, setCategoriesStatus] = useState('loading')
+  const [categoriesError, setCategoriesError] = useState(null)
+  const [categoriesAttempt, setCategoriesAttempt] = useState(0)
+  const [products, setProducts] = useState([])
+  const [list, setList] = useState({ count: 0, page: 1, pages: 0 })
+  const [query, setQuery] = useState('')
+  const [appliedQuery, setAppliedQuery] = useState('')
+  const [page, setPage] = useState(1)
+  const [status, setStatus] = useState('loading')
+  const [loadError, setLoadError] = useState(null)
+  const [refreshing, setRefreshing] = useState(false)
+  const [attempt, setAttempt] = useState(0)
+  const [alert, setAlert] = useState(null)
+  const [form, setForm] = useState(null)
+  const [formErrors, setFormErrors] = useState({})
+  const [pending, setPending] = useState(false)
+  const [selectedId, setSelectedId] = useState(null)
+  const [selected, setSelected] = useState(null)
+  const [selectedStatus, setSelectedStatus] = useState('idle')
+  const [selectedError, setSelectedError] = useState(null)
+  const [selectedAttempt, setSelectedAttempt] = useState(0)
+  const request = useRef(null)
+  const detailRequest = useRef(null)
+  const formRef = useRef(null)
+  const formToken = useRef(0)
+  const focusErrors = useRef(false)
+  const mounted = useRef(true)
+
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+      request.current?.abort()
+      detailRequest.current?.abort()
+    }
+  }, [])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    setCategoriesStatus('loading')
+    fetchManagedCategories({ signal: controller.signal }).then(
+      result => {
+        if (!mounted.current || controller.signal.aborted) return
+        if (result.kind === 'ok') {
+          setCategories(result.categories)
+          setCategoriesStatus('ready')
+          setCategoriesError(null)
+          return
+        }
+        if (result.kind === 'aborted') return
+        setCategoriesError(result)
+        setCategoriesStatus('error')
+        if (result.kind === 'anonymous') refresh({ quiet: true })
+      },
+      () => {
+        if (!mounted.current || controller.signal.aborted) return
+        setCategoriesError({ kind: 'network' })
+        setCategoriesStatus('error')
+      },
+    )
+    return () => controller.abort()
+  }, [categoriesAttempt, refresh])
+
+  useEffect(() => {
+    request.current?.abort()
+    const controller = new AbortController()
+    request.current = controller
+    setRefreshing(true)
+    fetchProducts({
+      q: appliedQuery,
+      page,
+      pageSize: PAGE_SIZE,
+      signal: controller.signal,
+    }).then(
+      result => {
+        if (!mounted.current || controller.signal.aborted) return
+        setRefreshing(false)
+        if (result.kind === 'ok') {
+          setProducts(result.products)
+          setList({ count: result.count, page: result.page, pages: result.pages })
+          setStatus('ready')
+          setLoadError(null)
+          return
+        }
+        if (result.kind === 'aborted') return
+        setLoadError(result)
+        setStatus(current => (current === 'ready' ? 'ready' : 'error'))
+        if (result.kind === 'anonymous') refresh({ quiet: true })
+      },
+      () => {
+        if (!mounted.current || controller.signal.aborted) return
+        setRefreshing(false)
+        setLoadError({ kind: 'network' })
+        setStatus(current => (current === 'ready' ? 'ready' : 'error'))
+      },
+    )
+    return () => controller.abort()
+  }, [appliedQuery, page, attempt, refresh])
+
+  useEffect(() => {
+    if (!selectedId) return undefined
+    detailRequest.current?.abort()
+    const controller = new AbortController()
+    detailRequest.current = controller
+    setSelectedStatus('loading')
+    fetchProduct(selectedId, { signal: controller.signal }).then(
+      result => {
+        if (!mounted.current || controller.signal.aborted) return
+        if (result.kind === 'ok') {
+          setSelected(result.product)
+          setSelectedStatus('ready')
+          setSelectedError(null)
+          return
+        }
+        if (result.kind === 'aborted') return
+        setSelectedError(result)
+        setSelectedStatus('error')
+        if (result.kind === 'anonymous') refresh({ quiet: true })
+      },
+      () => {
+        if (!mounted.current || controller.signal.aborted) return
+        setSelectedError({ kind: 'network' })
+        setSelectedStatus('error')
+      },
+    )
+    return () => controller.abort()
+  }, [selectedId, selectedAttempt, refresh])
+
+  useEffect(() => {
+    if (!focusErrors.current || !Object.keys(formErrors).length) return
+    focusErrors.current = false
+    formRef.current?.querySelector('[aria-invalid="true"]')?.focus()
+  }, [formErrors])
+
+  const categoryOptions = useMemo(() => {
+    const current = form?.category_id === '' || form?.category_id === undefined
+      ? null
+      : String(form.category_id)
+    return categories.filter(category => (
+      category.effective_active || String(category.id) === current
+    ))
+  }, [categories, form?.category_id])
+
+  const hasCurrentCategory = categoryOptions.some(
+    category => String(category.id) === String(form?.category_id),
+  )
+
+  function reload() {
+    setAttempt(value => value + 1)
+  }
+
+  function reloadSelected() {
+    setSelectedAttempt(value => value + 1)
+  }
+
+  function handleChanged() {
+    reload()
+    reloadSelected()
+  }
+
+  function selectProduct(product) {
+    if (selectedId === product.id) {
+      reloadSelected()
+      return
+    }
+    setSelectedId(product.id)
+    setSelected(null)
+    setSelectedStatus('loading')
+  }
+
+  function startCreate() {
+    if (pending) return
+    formToken.current += 1
+    focusErrors.current = false
+    setForm({
+      token: formToken.current,
+      id: null,
+      name: '',
+      description: '',
+      category_id: '',
+      is_active: true,
+    })
+    setFormErrors({})
+    setAlert(null)
+  }
+
+  function startEdit(product) {
+    if (pending) return
+    formToken.current += 1
+    focusErrors.current = false
+    setForm({
+      token: formToken.current,
+      id: product.id,
+      name: product.name,
+      description: product.description,
+      category_id: product.category.id === null ? '' : String(product.category.id),
+      is_active: product.is_active,
+    })
+    setFormErrors({})
+    setAlert(null)
+    selectProduct(product)
+  }
+
+  function closeForm() {
+    if (pending) return
+    formToken.current = 0
+    focusErrors.current = false
+    setForm(null)
+    setFormErrors({})
+  }
+
+  function updateField(field, value) {
+    setForm(current => (current ? { ...current, [field]: value } : current))
+    setFormErrors(current => {
+      if (!current[field]) return current
+      const next = { ...current }
+      delete next[field]
+      return next
+    })
+  }
+
+  async function handleSubmit(event) {
+    event.preventDefault()
+    if (!form || pending) return
+
+    const errors = {}
+    if (!form.name.trim()) errors.name = 'Informe o nome do produto.'
+    if (!form.category_id) errors.category = 'Escolha uma categoria.'
+    if (Object.keys(errors).length) {
+      focusErrors.current = true
+      setFormErrors(errors)
+      return
+    }
+
+    const payload = {
+      name: form.name.trim(),
+      description: form.description.trim(),
+      category: Number(form.category_id),
+      is_active: form.is_active,
+    }
+    const token = form.token
+    setPending(true)
+    setFormErrors({})
+    setAlert(null)
+    let result
+    try {
+      result = form.id
+        ? await updateProduct(form.id, payload)
+        : await createProduct(payload)
+    } catch {
+      result = { kind: 'uncertain', status: 0 }
+    }
+    if (!mounted.current || token !== formToken.current) return
+    setPending(false)
+
+    if (result.kind === 'ok') {
+      formToken.current = 0
+      setForm(null)
+      setFormErrors({})
+      setSelected(result.product)
+      setSelectedId(result.product.id)
+      setSelectedStatus('ready')
+      setAlert({
+        tone: 'success',
+        text: form.id ? 'Produto atualizado.' : 'Produto criado.',
+      })
+      reload()
+      return
+    }
+    if (result.kind === 'aborted') return
+    if (result.kind === 'validation') {
+      focusErrors.current = true
+      setFormErrors(result.fields ?? {})
+      return
+    }
+    if (result.kind === 'uncertain' || result.kind === 'network'
+      || result.kind === 'timeout') {
+      reload()
+      setAlert({
+        tone: 'error',
+        text:
+          'Não foi possível confirmar o produto. Ele pode ter sido salvo. '
+          + 'Confira a lista antes de tentar de novo.',
+      })
+      return
+    }
+    setAlert({ tone: 'error', text: adminErrorMessage(result.kind) })
+  }
+
+  function search(event) {
+    event.preventDefault()
+    setAppliedQuery(query.trim())
+    setPage(1)
+  }
+
+  function clearSearch() {
+    setQuery('')
+    setAppliedQuery('')
+    setPage(1)
+  }
+
+  async function uploadImage(file, operationId) {
+    const result = await uploadProductImage(selected.id, file, operationId)
+    if (result.kind === 'ok') {
+      setSelected(current => (
+        current ? { ...current, image: result.image } : current
+      ))
+      reload()
+    }
+    return result
+  }
+
+  return (
+    <section className="account-section admin-products" aria-labelledby="products-title">
+      <div className="account-toolbar category-toolbar">
+        <div>
+          <p className="eyebrow">Catálogo</p>
+          <h2 id="products-title">Produtos</h2>
+          <p className="field-hint">
+            Cadastre produtos e variantes. Criar um produto não o publica nem
+            o torna comprável.
+          </p>
+        </div>
+        <button
+          className="account-submit"
+          type="button"
+          onClick={startCreate}
+          disabled={pending || Boolean(form)}
+        >
+          Novo produto
+        </button>
+      </div>
+
+      {alert && <AuthAlert tone={alert.tone}>{alert.text}</AuthAlert>}
+
+      <form className="account-form product-search" role="search" onSubmit={search}>
+        <FormField
+          id="product-search"
+          label="Buscar produtos"
+          type="search"
+          value={query}
+          onChange={event => setQuery(event.target.value)}
+          hint="Nome, descrição, SKU ou rótulo da variante."
+          autoComplete="off"
+        />
+        <div className="account-actions">
+          <button className="account-secondary" type="submit">Buscar</button>
+          {(appliedQuery || query) && (
+            <button className="account-secondary" type="button" onClick={clearSearch}>
+              Limpar
+            </button>
+          )}
+        </div>
+      </form>
+
+      {form && (
+        <form
+          className="account-form category-form product-form"
+          onSubmit={handleSubmit}
+          ref={formRef}
+          noValidate
+        >
+          <h3>{form.id ? 'Editar produto' : 'Novo produto'}</h3>
+          <FormField
+            id="product-name"
+            label="Nome"
+            value={form.name}
+            onChange={event => updateField('name', event.target.value)}
+            error={fieldText(formErrors.name)}
+            maxLength="120"
+            disabled={pending}
+            autoComplete="off"
+          />
+          <FormField
+            id="product-description"
+            label="Descrição"
+            as="textarea"
+            rows="3"
+            value={form.description}
+            onChange={event => updateField('description', event.target.value)}
+            error={fieldText(formErrors.description)}
+            maxLength="2000"
+            disabled={pending}
+          />
+          <FormField
+            id="product-category"
+            label="Categoria"
+            as="select"
+            value={form.category_id}
+            onChange={event => updateField('category_id', event.target.value)}
+            error={fieldText(formErrors.category)}
+            disabled={pending || categoriesStatus === 'loading'}
+          >
+            <option value="">Selecione…</option>
+            {categoryOptions.map(category => (
+              <option key={category.id} value={category.id}>
+                {category.path}
+                {category.effective_active ? '' : ' — indisponível'}
+              </option>
+            ))}
+            {form.category_id && !hasCurrentCategory && (
+              <option value={form.category_id}>Categoria atual (indisponível)</option>
+            )}
+          </FormField>
+          {categoriesStatus === 'error' && (
+            <AuthAlert tone="error">
+              {adminErrorMessage(categoriesError?.kind)}{' '}
+              <button
+                className="account-secondary"
+                type="button"
+                onClick={() => setCategoriesAttempt(value => value + 1)}
+              >
+                Tentar de novo
+              </button>
+            </AuthAlert>
+          )}
+          {formErrors.non_field_errors && (
+            <AuthAlert tone="error">{fieldText(formErrors.non_field_errors)}</AuthAlert>
+          )}
+          <label className="field field--check">
+            <input
+              type="checkbox"
+              checked={form.is_active}
+              onChange={event => updateField('is_active', event.target.checked)}
+              disabled={pending}
+            />
+            Produto ativo
+          </label>
+          <div className="account-actions">
+            <button
+              className="account-secondary"
+              type="button"
+              onClick={closeForm}
+              disabled={pending}
+            >
+              Cancelar
+            </button>
+            <button className="account-submit" type="submit" disabled={pending}>
+              {pending ? 'Salvando…' : form.id ? 'Salvar produto' : 'Criar produto'}
+            </button>
+          </div>
+        </form>
+      )}
+
+      {status === 'loading' && (
+        <p className="account-pending" role="status">Carregando produtos…</p>
+      )}
+      {status === 'error' && (
+        <>
+          <AuthAlert tone="error">{adminErrorMessage(loadError?.kind)}</AuthAlert>
+          <button className="account-secondary" type="button" onClick={reload}>
+            Tentar de novo
+          </button>
+        </>
+      )}
+
+      {status === 'ready' && products.length === 0 && (
+        <p className="account-pending">
+          {appliedQuery
+            ? 'Nenhum produto encontrado para esta busca.'
+            : 'Nenhum produto cadastrado ainda.'}
+        </p>
+      )}
+
+      {status === 'ready' && products.length > 0 && (
+        <>
+          <div className="product-table">
+            <div className="product-table-header" aria-hidden="true">
+              <span>Produto</span>
+              <span>Categoria</span>
+              <span>Variantes</span>
+              <span>Situação</span>
+              <span>Ações</span>
+            </div>
+            {products.map(product => (
+              <div className="product-row" key={product.id}>
+                <div className="product-identity">
+                  <strong>{product.name}</strong>
+                  {product.description && <span>{product.description}</span>}
+                </div>
+                <div className="product-category">
+                  <span>{product.category.path || product.category.name}</span>
+                  {!product.category.effective_active && (
+                    <span className="category-blocked-reason">
+                      Bloqueada
+                      {product.category.blocked_by
+                        ? ` por ${product.category.blocked_by.name}`
+                        : ''}
+                    </span>
+                  )}
+                </div>
+                <p className="product-variant-count">
+                  <strong>{product.variant_count}</strong>
+                  <span>{product.variant_count === 1 ? 'variante' : 'variantes'}</span>
+                </p>
+                <span
+                  className={
+                    product.is_active
+                      ? 'category-badge category-badge--active'
+                      : 'category-badge category-badge--inactive'
+                  }
+                >
+                  {product.is_active ? 'Ativo' : 'Inativo'}
+                </span>
+                <div className="product-actions">
+                  <button
+                    className="account-secondary"
+                    type="button"
+                    onClick={() => startEdit(product)}
+                    disabled={pending || Boolean(form)}
+                  >
+                    Editar
+                  </button>
+                  <button
+                    className="account-secondary"
+                    type="button"
+                    onClick={() => selectProduct(product)}
+                    disabled={pending}
+                  >
+                    Variantes
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+          <div className="pagination">
+            <button
+              className="account-secondary"
+              type="button"
+              onClick={() => setPage(value => Math.max(1, value - 1))}
+              disabled={page <= 1 || refreshing}
+            >
+              Anterior
+            </button>
+            <span>
+              Página {list.page} de {Math.max(1, list.pages)} · {list.count} produto(s)
+            </span>
+            <button
+              className="account-secondary"
+              type="button"
+              onClick={() => setPage(value => value + 1)}
+              disabled={page >= list.pages || refreshing}
+            >
+              Próxima
+            </button>
+          </div>
+        </>
+      )}
+
+      {selectedId && (
+        <section className="product-detail" aria-labelledby="product-detail-title">
+          {selectedStatus === 'loading' && (
+            <p className="account-pending" role="status">Carregando produto…</p>
+          )}
+          {selectedStatus === 'error' && (
+            <>
+              <AuthAlert tone="error">
+                {adminErrorMessage(selectedError?.kind)}
+              </AuthAlert>
+              <button className="account-secondary" type="button" onClick={reloadSelected}>
+                Tentar de novo
+              </button>
+            </>
+          )}
+          {selectedStatus === 'ready' && selected && (
+            <>
+              <div className="account-toolbar">
+                <div>
+                  <p className="eyebrow">Detalhe</p>
+                  <h3 id="product-detail-title">{selected.name}</h3>
+                  <p className="field-hint">
+                    {selected.category.path}
+                    {selected.category.effective_active
+                      ? ''
+                      : ' · categoria bloqueada'}
+                  </p>
+                </div>
+                <button
+                  className="account-secondary"
+                  type="button"
+                  onClick={() => {
+                    setSelectedId(null)
+                    setSelected(null)
+                    setSelectedStatus('idle')
+                  }}
+                >
+                  Fechar
+                </button>
+              </div>
+              <ProductImageField
+                id="product-image"
+                label={`Imagem de ${selected.name}`}
+                image={selected.image}
+                disabled={pending}
+                onUpload={uploadImage}
+              />
+              <ProductVariants
+                key={selected.id}
+                product={selected}
+                disabled={pending}
+                onChanged={handleChanged}
+                onMessage={setAlert}
+              />
+            </>
+          )}
+        </section>
+      )}
+    </section>
+  )
+}

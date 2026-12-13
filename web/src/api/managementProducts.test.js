@@ -1,0 +1,242 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { resetAuthApiForTests } from './accounts.js'
+import {
+  ENDPOINTS,
+  createProduct,
+  fetchMovements,
+  fetchProducts,
+  newOperationId,
+  recordMovement,
+  uploadProductImage,
+} from './managementProducts.js'
+
+function jsonResponse(body, status = 200) {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    headers: new Headers({ 'content-type': 'application/json' }),
+    json: async () => body,
+  }
+}
+
+const category = {
+  id: 1,
+  name: 'Facas',
+  path: 'Facas',
+  effective_active: true,
+  blocked_by: null,
+}
+
+const image = {
+  id: 7,
+  url: '/api/management/products/1/image/?v=7',
+  width: 10,
+  height: 10,
+  content_type: 'image/png',
+  byte_size: 100,
+  created_at: '2026-12-13T12:00:00+00:00',
+}
+
+const variant = {
+  id: 3,
+  product_id: 1,
+  sku: 'HEI-9',
+  label: '9 polegadas',
+  attributes: { aco: 'carbono' },
+  is_active: true,
+  stock_quantity: 5,
+  image: null,
+  created_at: '2026-12-13T12:00:00+00:00',
+  updated_at: '2026-12-13T12:00:00+00:00',
+}
+
+const product = {
+  id: 1,
+  name: 'Faca Heineken',
+  description: 'Cabo de madeira',
+  category,
+  image,
+  is_active: true,
+  variant_count: 1,
+  variants: [variant],
+  created_at: '2026-12-13T12:00:00+00:00',
+  updated_at: '2026-12-13T12:00:00+00:00',
+}
+
+const movement = {
+  id: 9,
+  variant_id: 3,
+  type: 'in',
+  quantity: 5,
+  delta: 5,
+  previous_balance: 0,
+  resulting_balance: 5,
+  reason: 'Compra',
+  operator: { id: 1, email: 'admin@example.com', display_name: 'Admin' },
+  operation_id: '11111111-1111-4111-8111-111111111111',
+  created_at: '2026-12-13T12:00:00+00:00',
+}
+
+let fetchMock
+
+beforeEach(() => {
+  fetchMock = vi.fn()
+  vi.stubGlobal('fetch', fetchMock)
+})
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+  resetAuthApiForTests()
+})
+
+function queueCsrf() {
+  fetchMock.mockResolvedValueOnce(jsonResponse({ csrfToken: 'tok-1' }))
+}
+
+describe('managementProducts API', () => {
+  it('parses a paginated product list', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({
+      count: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+      results: [product],
+    }))
+
+    const result = await fetchProducts({ q: 'heineken', page: 1 })
+
+    expect(result.kind).toBe('ok')
+    expect(result.products).toHaveLength(1)
+    expect(result.products[0].variants[0].sku).toBe('HEI-9')
+    expect(fetchMock.mock.calls[0][0]).toBe(
+      `${ENDPOINTS.products}?q=heineken&page=1&page_size=20`,
+    )
+  })
+
+  it('rejects an invalid product payload', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({
+      count: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+      results: [{ id: 1 }],
+    }))
+
+    await expect(fetchProducts()).resolves.toEqual({
+      kind: 'invalid_response',
+      status: 200,
+    })
+  })
+
+  it('creates a product with CSRF and parses the detail', async () => {
+    queueCsrf()
+    fetchMock.mockResolvedValueOnce(jsonResponse({ product }, 201))
+
+    const result = await createProduct({ name: 'Faca', category: 1 })
+
+    expect(result.kind).toBe('ok')
+    expect(result.product.id).toBe(1)
+    const [url, options] = fetchMock.mock.calls[1]
+    expect(url).toBe(ENDPOINTS.products)
+    expect(options.method).toBe('POST')
+    expect(options.headers['X-CSRFToken']).toBe('tok-1')
+  })
+
+  it('maps validation fields', async () => {
+    queueCsrf()
+    fetchMock.mockResolvedValueOnce(jsonResponse({
+      code: 'validation_error',
+      detail: 'Dados inválidos.',
+      fields: { name: ['Este campo é obrigatório.'] },
+    }, 400))
+
+    const result = await createProduct({ name: '', category: 1 })
+
+    expect(result.kind).toBe('validation')
+    expect(result.fields.name).toEqual(['Este campo é obrigatório.'])
+  })
+
+  it('maps insufficient stock and keeps the available balance', async () => {
+    queueCsrf()
+    fetchMock.mockResolvedValueOnce(jsonResponse({
+      code: 'insufficient_stock',
+      detail: 'Saldo insuficiente.',
+      available_balance: 2,
+    }, 409))
+
+    const result = await recordMovement(1, 3, {
+      type: 'out',
+      quantity: 4,
+      reason: 'Venda',
+      operation_id: '11111111-1111-4111-8111-111111111111',
+    })
+
+    expect(result.kind).toBe('insufficient_stock')
+    expect(result.available).toBe(2)
+  })
+
+  it('reports a network failure on a write as uncertain', async () => {
+    queueCsrf()
+    fetchMock.mockRejectedValueOnce(new TypeError('fetch failed'))
+
+    const result = await createProduct({ name: 'Faca', category: 1 })
+
+    expect(result).toEqual({
+      kind: 'uncertain',
+      status: 0,
+      error: 'network',
+    })
+  })
+
+  it('sends the image and operation id as multipart', async () => {
+    queueCsrf()
+    fetchMock.mockResolvedValueOnce(jsonResponse({ image }))
+    const file = new File(['x'], 'x.png', { type: 'image/png' })
+
+    const result = await uploadProductImage(
+      1, file, '11111111-1111-4111-8111-111111111111',
+    )
+
+    expect(result.kind).toBe('ok')
+    const [url, options] = fetchMock.mock.calls[1]
+    expect(url).toBe(ENDPOINTS.productImage(1))
+    expect(options.headers['Content-Type']).toBeUndefined()
+    expect(options.body).toBeInstanceOf(FormData)
+    expect(options.body.get('operation_id')).toBe(
+      '11111111-1111-4111-8111-111111111111',
+    )
+  })
+
+  it('maps a storage failure to a known error', async () => {
+    queueCsrf()
+    fetchMock.mockResolvedValueOnce(jsonResponse({
+      code: 'storage_unavailable',
+      detail: 'Indisponível.',
+    }, 503))
+    const file = new File(['x'], 'x.png', { type: 'image/png' })
+
+    const result = await uploadProductImage(
+      1, file, '11111111-1111-4111-8111-111111111111',
+    )
+
+    expect(result.kind).toBe('storage_unavailable')
+  })
+
+  it('parses a movement page and generates an operation id', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({
+      count: 1,
+      page: 1,
+      page_size: 10,
+      pages: 1,
+      results: [movement],
+    }))
+
+    const result = await fetchMovements(1, 3)
+    expect(result.kind).toBe('ok')
+    expect(result.movements[0].delta).toBe(5)
+
+    expect(newOperationId()).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+    )
+  })
+})

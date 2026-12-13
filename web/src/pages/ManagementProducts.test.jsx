@@ -1,0 +1,527 @@
+import { render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { MemoryRouter } from 'react-router-dom'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import ManagementProducts from './ManagementProducts.jsx'
+
+let auth
+
+vi.mock('../auth/useAuth.js', () => ({
+  useAuth: () => auth,
+}))
+
+vi.mock('../api/categories.js', () => ({
+  fetchManagedCategories: vi.fn(),
+}))
+
+vi.mock('../api/managementProducts.js', () => ({
+  fetchProducts: vi.fn(),
+  fetchProduct: vi.fn(),
+  createProduct: vi.fn(),
+  updateProduct: vi.fn(),
+  createVariant: vi.fn(),
+  updateVariant: vi.fn(),
+  fetchMovements: vi.fn(),
+  recordMovement: vi.fn(),
+  uploadProductImage: vi.fn(),
+  uploadVariantImage: vi.fn(),
+  newOperationId: vi.fn(),
+}))
+
+import { fetchManagedCategories } from '../api/categories.js'
+import {
+  createProduct,
+  createVariant,
+  fetchMovements,
+  fetchProduct,
+  fetchProducts,
+  newOperationId,
+  recordMovement,
+  updateProduct,
+  updateVariant,
+  uploadProductImage,
+} from '../api/managementProducts.js'
+
+const CREATED_AT = '2026-12-13T12:00:00+00:00'
+
+const category = {
+  id: 1,
+  name: 'Facas',
+  description: '',
+  slug: 'facas',
+  parent_id: null,
+  sort_order: 0,
+  is_active: true,
+  effective_active: true,
+  blocked_by: null,
+  path: 'Facas',
+  depth: 0,
+  created_at: CREATED_AT,
+  updated_at: CREATED_AT,
+}
+
+const variant9 = {
+  id: 11,
+  product_id: 1,
+  sku: 'HEI-9',
+  label: '9 polegadas',
+  attributes: { aco: 'carbono' },
+  is_active: true,
+  stock_quantity: 5,
+  image: null,
+  created_at: CREATED_AT,
+  updated_at: CREATED_AT,
+}
+
+const variant10 = {
+  ...variant9,
+  id: 12,
+  sku: 'HEI-10',
+  label: '10 polegadas',
+  stock_quantity: 2,
+}
+
+const product = {
+  id: 1,
+  name: 'Faca Heineken',
+  description: 'Cabo de madeira',
+  category: {
+    id: 1,
+    name: 'Facas',
+    path: 'Facas',
+    effective_active: true,
+    blocked_by: null,
+  },
+  image: null,
+  is_active: true,
+  variant_count: 2,
+  created_at: CREATED_AT,
+  updated_at: CREATED_AT,
+}
+
+const detail = { ...product, variants: [variant9, variant10] }
+
+const movement = {
+  id: 30,
+  variant_id: 11,
+  type: 'in',
+  quantity: 5,
+  delta: 5,
+  previous_balance: 0,
+  resulting_balance: 5,
+  reason: 'Compra',
+  operator: { id: 1, email: 'admin@example.com', display_name: 'Admin' },
+  operation_id: '11111111-1111-4111-8111-111111111111',
+  created_at: CREATED_AT,
+}
+
+const uploadedImage = {
+  id: 50,
+  url: '/api/management/products/1/image/?v=50',
+  width: 10,
+  height: 10,
+  content_type: 'image/png',
+  byte_size: 100,
+  created_at: CREATED_AT,
+}
+
+function deferred() {
+  let resolve
+  let reject
+  const promise = new Promise((resolveFn, rejectFn) => {
+    resolve = resolveFn
+    reject = rejectFn
+  })
+  return { promise, resolve, reject }
+}
+
+function renderPage() {
+  return render(
+    <MemoryRouter>
+      <ManagementProducts />
+    </MemoryRouter>,
+  )
+}
+
+async function openDetail(user) {
+  await screen.findByText('Faca Heineken')
+  await user.click(screen.getAllByRole('button', { name: 'Variantes' })[0])
+  await screen.findByText('HEI-9')
+}
+
+beforeEach(() => {
+  vi.resetAllMocks()
+  auth = {
+    status: 'authenticated',
+    user: { id: 1, email: 'admin@example.com', display_name: 'Admin' },
+    capabilities: { can_access_admin: true },
+    refresh: vi.fn(),
+  }
+  fetchManagedCategories.mockResolvedValue({ kind: 'ok', categories: [category] })
+  fetchProducts.mockResolvedValue({
+    kind: 'ok',
+    products: [product],
+    count: 1,
+    page: 1,
+    pages: 1,
+  })
+  fetchProduct.mockImplementation(async id => ({
+    kind: 'ok',
+    product: { ...detail, id },
+  }))
+  createProduct.mockResolvedValue({
+    kind: 'ok',
+    product: { ...detail, id: 2, name: 'Novo produto', variants: [] },
+  })
+  updateProduct.mockResolvedValue({ kind: 'ok', product: detail })
+  createVariant.mockResolvedValue({
+    kind: 'ok',
+    variant: { ...variant10, id: 13, sku: 'HEI-12' },
+  })
+  updateVariant.mockResolvedValue({
+    kind: 'ok',
+    variant: { ...variant9, sku: 'HEI-9X' },
+  })
+  updateProduct.mockResolvedValue({ kind: 'ok', product: detail })
+  fetchMovements.mockResolvedValue({
+    kind: 'ok',
+    movements: [movement],
+    count: 1,
+    page: 1,
+    pages: 1,
+  })
+  recordMovement.mockResolvedValue({
+    kind: 'ok',
+    movement,
+    replayed: false,
+  })
+  uploadProductImage.mockResolvedValue({ kind: 'ok', image: uploadedImage })
+  newOperationId.mockReturnValue('11111111-1111-4111-8111-111111111111')
+})
+
+describe('ManagementProducts', () => {
+  it('lists products, searches and paginates', async () => {
+    const user = userEvent.setup()
+    renderPage()
+
+    expect(await screen.findByText('Faca Heineken')).toBeInTheDocument()
+    expect(screen.getByText('Cabo de madeira')).toBeInTheDocument()
+
+    await user.type(screen.getByLabelText('Buscar produtos'), 'heineken')
+    await user.click(screen.getByRole('button', { name: 'Buscar' }))
+    await waitFor(() => {
+      expect(fetchProducts).toHaveBeenLastCalledWith(
+        expect.objectContaining({ q: 'heineken', page: 1 }),
+      )
+    })
+  })
+
+  it('creates a product and shows validation errors first', async () => {
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText('Faca Heineken')
+
+    await user.click(screen.getByRole('button', { name: 'Novo produto' }))
+    await user.click(screen.getByRole('button', { name: 'Criar produto' }))
+    expect(screen.getByText('Informe o nome do produto.')).toBeInTheDocument()
+    expect(screen.getByText('Escolha uma categoria.')).toBeInTheDocument()
+    expect(createProduct).not.toHaveBeenCalled()
+
+    await user.type(screen.getByLabelText('Nome'), 'Faca Nova')
+    await user.selectOptions(screen.getByLabelText('Categoria'), '1')
+    await user.click(screen.getByRole('button', { name: 'Criar produto' }))
+
+    await waitFor(() => {
+      expect(createProduct).toHaveBeenCalledWith({
+        name: 'Faca Nova',
+        description: '',
+        category: 1,
+        is_active: true,
+      })
+    })
+    expect(await screen.findByText('Produto criado.')).toBeInTheDocument()
+  })
+
+  it('edits a product', async () => {
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText('Faca Heineken')
+
+    await user.click(screen.getAllByRole('button', { name: 'Editar' })[0])
+    expect(screen.getByLabelText('Nome')).toHaveValue('Faca Heineken')
+    await user.clear(screen.getByLabelText('Nome'))
+    await user.type(screen.getByLabelText('Nome'), 'Faca Editada')
+    await user.click(screen.getByRole('button', { name: 'Salvar produto' }))
+
+    await waitFor(() => {
+      expect(updateProduct).toHaveBeenCalledWith(
+        1,
+        expect.objectContaining({ name: 'Faca Editada' }),
+      )
+    })
+    expect(await screen.findByText('Produto atualizado.')).toBeInTheDocument()
+  })
+
+  it('keeps the draft and blocks other editors while a save is pending', async () => {
+    const pending = deferred()
+    createProduct.mockReturnValueOnce(pending.promise)
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText('Faca Heineken')
+
+    await user.click(screen.getByRole('button', { name: 'Novo produto' }))
+    await user.type(screen.getByLabelText('Nome'), 'Faca em espera')
+    await user.selectOptions(screen.getByLabelText('Categoria'), '1')
+    await user.click(screen.getByRole('button', { name: 'Criar produto' }))
+
+    expect(
+      await screen.findByRole('button', { name: 'Salvando…' }),
+    ).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Novo produto' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Editar' })).toBeDisabled()
+    expect(screen.getByLabelText('Nome')).toHaveValue('Faca em espera')
+
+    pending.resolve({
+      kind: 'ok',
+      product: { ...detail, id: 2, variants: [] },
+    })
+    expect(await screen.findByText('Produto criado.')).toBeInTheDocument()
+  })
+
+  it('shows a blocked category without hiding the historical product', async () => {
+    fetchProducts.mockResolvedValueOnce({
+      kind: 'ok',
+      products: [{
+        ...product,
+        category: {
+          ...product.category,
+          effective_active: false,
+          blocked_by: { id: 9, name: 'Raiz' },
+        },
+      }],
+      count: 1,
+      page: 1,
+      pages: 1,
+    })
+    renderPage()
+
+    expect(await screen.findByText('Bloqueada por Raiz')).toBeInTheDocument()
+  })
+
+  it('lists two independent variants and creates another one', async () => {
+    const user = userEvent.setup()
+    renderPage()
+    await openDetail(user)
+
+    expect(screen.getByText('HEI-9')).toBeInTheDocument()
+    expect(screen.getByText('HEI-10')).toBeInTheDocument()
+    expect(screen.getByText('9 polegadas')).toBeInTheDocument()
+    expect(screen.getByText('10 polegadas')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Adicionar variante' }))
+    await user.type(screen.getByLabelText('SKU'), 'HEI-12')
+    await user.type(screen.getByLabelText('Rótulo'), '12 polegadas')
+    await user.click(screen.getByRole('button', { name: 'Criar variante' }))
+
+    await waitFor(() => {
+      expect(createVariant).toHaveBeenCalledWith(1, {
+        sku: 'HEI-12',
+        label: '12 polegadas',
+        attributes: {},
+        is_active: true,
+      })
+    })
+    expect(await screen.findByText('Variante criada.')).toBeInTheDocument()
+  })
+
+  it('edits a variant', async () => {
+    const user = userEvent.setup()
+    renderPage()
+    await openDetail(user)
+    const variants = screen.getByRole('region', { name: 'Variantes' })
+
+    await user.click(within(variants).getAllByRole('button', { name: 'Editar' })[0])
+    expect(screen.getByLabelText('SKU')).toHaveValue('HEI-9')
+    await user.clear(screen.getByLabelText('SKU'))
+    await user.type(screen.getByLabelText('SKU'), 'HEI-9X')
+    await user.click(screen.getByRole('button', { name: 'Salvar variante' }))
+
+    await waitFor(() => {
+      expect(updateVariant).toHaveBeenCalledWith(
+        1,
+        11,
+        expect.objectContaining({ sku: 'HEI-9X', label: '9 polegadas' }),
+      )
+    })
+    expect(await screen.findByText('Variante atualizada.')).toBeInTheDocument()
+  })
+
+  it('previews and records a stock exit', async () => {
+    const user = userEvent.setup()
+    renderPage()
+    await openDetail(user)
+
+    await user.click(screen.getAllByRole('button', { name: 'Movimentar' })[0])
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText(/Saldo atual:/)).toBeInTheDocument()
+
+    await user.selectOptions(within(dialog).getByLabelText('Tipo'), 'out')
+    await user.clear(within(dialog).getByLabelText('Quantidade'))
+    await user.type(within(dialog).getByLabelText('Quantidade'), '2')
+    expect(within(dialog).getByText('-2')).toBeInTheDocument()
+    expect(within(dialog).getByText('3')).toBeInTheDocument()
+
+    await user.type(within(dialog).getByLabelText('Motivo'), 'Venda')
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Registrar movimento' }),
+    )
+
+    await waitFor(() => {
+      expect(recordMovement).toHaveBeenCalledWith(
+        1,
+        11,
+        expect.objectContaining({
+          type: 'out',
+          quantity: 2,
+          reason: 'Venda',
+          operation_id: '11111111-1111-4111-8111-111111111111',
+        }),
+      )
+    })
+    expect(
+      await screen.findByText('Movimento de estoque registrado.'),
+    ).toBeInTheDocument()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('shows insufficient stock returned by the server', async () => {
+    recordMovement.mockResolvedValueOnce({
+      kind: 'insufficient_stock',
+      status: 409,
+      available: 2,
+      detail: 'Saldo insuficiente para esta saída.',
+    })
+    const user = userEvent.setup()
+    renderPage()
+    await openDetail(user)
+
+    await user.click(screen.getAllByRole('button', { name: 'Movimentar' })[0])
+    const dialog = await screen.findByRole('dialog')
+    await user.selectOptions(within(dialog).getByLabelText('Tipo'), 'out')
+    await user.clear(within(dialog).getByLabelText('Quantidade'))
+    await user.type(within(dialog).getByLabelText('Quantidade'), '2')
+    await user.type(within(dialog).getByLabelText('Motivo'), 'Venda')
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Registrar movimento' }),
+    )
+
+    expect(
+      await within(dialog).findByText('Saldo insuficiente (disponível: 2).'),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+  })
+
+  it('retries an uncertain movement with the same operation id', async () => {
+    recordMovement
+      .mockResolvedValueOnce({ kind: 'uncertain', status: 0 })
+      .mockResolvedValueOnce({ kind: 'ok', movement, replayed: true })
+    const user = userEvent.setup()
+    renderPage()
+    await openDetail(user)
+
+    await user.click(screen.getAllByRole('button', { name: 'Movimentar' })[0])
+    const dialog = await screen.findByRole('dialog')
+    await user.type(within(dialog).getByLabelText('Motivo'), 'Carga')
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Registrar movimento' }),
+    )
+
+    expect(
+      await within(dialog).findByText(/Não foi possível confirmar o movimento/),
+    ).toBeInTheDocument()
+    const firstOperation = recordMovement.mock.calls[0][2].operation_id
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Verificar novamente' }),
+    )
+
+    await waitFor(() => expect(recordMovement).toHaveBeenCalledTimes(2))
+    expect(recordMovement.mock.calls[1][2].operation_id).toBe(firstOperation)
+    expect(
+      await screen.findByText(/Movimento confirmado/),
+    ).toBeInTheDocument()
+  })
+
+  it('opens the ledger history', async () => {
+    const user = userEvent.setup()
+    renderPage()
+    await openDetail(user)
+
+    await user.click(screen.getAllByRole('button', { name: 'Histórico' })[0])
+    const dialog = await screen.findByRole('dialog')
+    expect(await within(dialog).findByText('Compra')).toBeInTheDocument()
+    expect(within(dialog).getByText('1 movimento(s) · página 1 de 1')).toBeInTheDocument()
+  })
+
+  it('uploads a product image and reports a storage failure', async () => {
+    const user = userEvent.setup()
+    renderPage()
+    await openDetail(user)
+
+    const input = screen.getByLabelText('Escolher arquivo')
+    const file = new File(['x'], 'photo.png', { type: 'image/png' })
+    await user.upload(input, file)
+    await user.click(screen.getByRole('button', { name: 'Enviar imagem' }))
+
+    await waitFor(() => {
+      expect(uploadProductImage).toHaveBeenCalledWith(
+        1,
+        file,
+        '11111111-1111-4111-8111-111111111111',
+      )
+    })
+    expect(await screen.findByText('Imagem enviada.')).toBeInTheDocument()
+
+    uploadProductImage.mockResolvedValueOnce({
+      kind: 'storage_unavailable',
+      status: 503,
+    })
+    await user.upload(screen.getByLabelText('Escolher arquivo'), file)
+    await user.click(screen.getByRole('button', { name: 'Enviar imagem' }))
+    expect(
+      await screen.findByText(/armazenamento de imagens está indisponível/),
+    ).toBeInTheDocument()
+  })
+
+  it('reuses the upload operation id after an uncertain image write', async () => {
+    uploadProductImage
+      .mockResolvedValueOnce({ kind: 'uncertain', status: 0 })
+      .mockResolvedValueOnce({ kind: 'ok', image: uploadedImage })
+    const user = userEvent.setup()
+    renderPage()
+    await openDetail(user)
+
+    const file = new File(['x'], 'photo.png', { type: 'image/png' })
+    await user.upload(screen.getByLabelText('Escolher arquivo'), file)
+    await user.click(screen.getByRole('button', { name: 'Enviar imagem' }))
+
+    expect(
+      await screen.findByText(/Não foi possível confirmar o envio/),
+    ).toBeInTheDocument()
+    const firstOperation = uploadProductImage.mock.calls[0][2]
+    await user.click(screen.getByRole('button', { name: 'Verificar envio' }))
+
+    await waitFor(() => expect(uploadProductImage).toHaveBeenCalledTimes(2))
+    expect(uploadProductImage.mock.calls[1][2]).toBe(firstOperation)
+    expect(await screen.findByText('Imagem enviada.')).toBeInTheDocument()
+  })
+
+  it('closes the stock dialog with Escape', async () => {
+    const user = userEvent.setup()
+    renderPage()
+    await openDetail(user)
+    await user.click(screen.getAllByRole('button', { name: 'Movimentar' })[0])
+    expect(await screen.findByRole('dialog')).toBeInTheDocument()
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+})

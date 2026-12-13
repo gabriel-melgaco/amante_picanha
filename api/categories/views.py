@@ -1,9 +1,8 @@
-from django.contrib.auth import get_user_model
 from django.db import DatabaseError
 from django.http import JsonResponse
 from django.views import View
 
-from accounts.permissions import can_access_admin, has_verified_primary_email
+from accounts.admin_access import admin_user_or_error
 from accounts.views import private_json
 
 from .http import (
@@ -24,35 +23,6 @@ from .services import (
     create_category,
     update_category,
 )
-
-User = get_user_model()
-
-
-def _admin_user(request):
-    user = request.user
-    if not user.is_authenticated:
-        return None, error_response(
-            401,
-            "authentication_required",
-            "Autenticação necessária.",
-        )
-
-    fresh = User.objects.filter(pk=user.pk).first()
-    if fresh is None or not fresh.is_active:
-        return None, error_response(403, "account_inactive", "Conta inativa.")
-    if not has_verified_primary_email(fresh):
-        return None, error_response(
-            403,
-            "email_verification_required",
-            "É necessário confirmar o e-mail.",
-        )
-    if not can_access_admin(fresh):
-        return None, error_response(
-            403,
-            "admin_access_denied",
-            "Acesso administrativo negado.",
-        )
-    return fresh, None
 
 
 def _service_error(exc):
@@ -115,7 +85,7 @@ class ManagementCategoryListView(View):
     http_method_names = ["get", "post"]
 
     def dispatch(self, request, *args, **kwargs):
-        user, error = _admin_user(request)
+        user, error = admin_user_or_error(request)
         if error is not None:
             return error
         if request.method.lower() not in self.http_method_names:
@@ -193,7 +163,7 @@ class ManagementCategoryDetailView(View):
     http_method_names = ["get", "patch"]
 
     def dispatch(self, request, *args, **kwargs):
-        user, error = _admin_user(request)
+        user, error = admin_user_or_error(request)
         if error is not None:
             return error
         if request.method.lower() not in self.http_method_names:

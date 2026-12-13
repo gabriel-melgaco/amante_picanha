@@ -6,3 +6,5 @@ whitenoise==6.12.0
 psycopg[binary]>=3.2
 django-storages[boto3]
 gunicorn
+
+Pillow>=11,<13

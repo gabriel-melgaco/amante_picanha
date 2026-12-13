@@ -6,6 +6,7 @@ import AccountLayout from '../components/AccountLayout.jsx'
 import AdminLayout from '../components/AdminLayout.jsx'
 import AuthAlert from '../components/AuthAlert.jsx'
 import ManagementCategories from './ManagementCategories.jsx'
+import ManagementProducts from './ManagementProducts.jsx'
 
 function VerificationMessage() {
   return (
@@ -26,7 +27,9 @@ export default function Management() {
     refresh,
   } = useAuth()
   const { pathname } = useLocation()
-  const showCategories = pathname.replace(/\/+$/, '') === '/management/categories'
+  const normalizedPath = pathname.replace(/\/+$/, '')
+  const showCategories = normalizedPath === '/management/categories'
+  const showProducts = normalizedPath === '/management/products'
   const [access, setAccess] = useState({ state: 'loading', key: null })
   const [attempt, setAttempt] = useState(0)
   const [pending, setPending] = useState(false)
@@ -236,22 +239,36 @@ export default function Management() {
   return (
     <AdminLayout
       user={user}
-      section={showCategories ? 'categories' : 'overview'}
+      section={
+        showCategories
+          ? 'categories'
+          : showProducts
+            ? 'products'
+            : 'overview'
+      }
     >
       {showCategories ? (
         // key: a new authorization context must never reuse the previous private state.
         <ManagementCategories key={accessKey} />
+      ) : showProducts ? (
+        <ManagementProducts key={accessKey} />
       ) : (
         <section className="admin-overview" aria-labelledby="admin-overview-title">
           <p className="eyebrow">Painel administrativo</p>
           <h2 id="admin-overview-title">Visão geral</h2>
           <p>
-            Administre a árvore de categorias do catálogo. Inativas continuam
-            disponíveis aqui, mesmo quando bloqueadas por uma categoria superior.
+            Administre a árvore de categorias e o cadastro de produtos com
+            variantes e saldo individual. Criar um produto não o publica nem o
+            torna comprável.
           </p>
-          <Link className="account-submit account-submit--link" to="/management/categories">
-            Gerenciar categorias
-          </Link>
+          <div className="account-actions">
+            <Link className="account-submit account-submit--link" to="/management/categories">
+              Gerenciar categorias
+            </Link>
+            <Link className="account-submit account-submit--link" to="/management/products">
+              Gerenciar produtos
+            </Link>
+          </div>
         </section>
       )}
     </AdminLayout>

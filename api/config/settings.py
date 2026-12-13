@@ -19,6 +19,7 @@ ALLOWED_HOSTS = [h.strip() for h in os.environ.get('DJANGO_ALLOWED_HOSTS', 'loca
 
 INSTALLED_APPS = [
     'categories',
+    'products',
     'accounts',
     'clients',
     'django.contrib.admin',
@@ -86,6 +87,20 @@ CLIENTS_API_MAX_BODY_BYTES = int(
 # Administrative category writes accept the same small JSON body budget.
 CATEGORIES_API_MAX_BODY_BYTES = int(
     os.environ.get('CATEGORIES_API_MAX_BODY_BYTES', '16384')
+)
+# Administrative product/variant/stock JSON writes.
+PRODUCTS_API_MAX_BODY_BYTES = int(
+    os.environ.get('PRODUCTS_API_MAX_BODY_BYTES', '16384')
+)
+# Product/variant image uploads are decoded by Pillow before being stored.
+PRODUCTS_IMAGE_MAX_BYTES = int(
+    os.environ.get('PRODUCTS_IMAGE_MAX_BYTES', str(5 * 1024 * 1024))
+)
+PRODUCTS_IMAGE_MAX_DIMENSION = int(
+    os.environ.get('PRODUCTS_IMAGE_MAX_DIMENSION', '6000')
+)
+PRODUCTS_IMAGE_MAX_PIXELS = int(
+    os.environ.get('PRODUCTS_IMAGE_MAX_PIXELS', '24000000')
 )
 # ViaCEP lookup. The provider URL is fixed in clients.postal_codes; these
 # values only control the outbound timeout and the local safeguards.
@@ -283,4 +298,6 @@ USE_TZ = True
 
 STATIC_URL = '/static/'
 STATIC_ROOT = BASE_DIR / 'staticfiles'
+# Local filesystem fallback for uploads when S3/MinIO is not configured.
+MEDIA_ROOT = Path(os.environ.get('MEDIA_ROOT', str(BASE_DIR / 'media')))
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'

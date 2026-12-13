@@ -1,0 +1,509 @@
+import re
+import unicodedata
+import uuid
+
+from django.db import IntegrityError, transaction
+
+from categories.selectors import category_node
+
+from .models import Product, StockMovement, Variant
+
+NAME_MAX_LENGTH = 120
+DESCRIPTION_MAX_LENGTH = 2000
+LABEL_MAX_LENGTH = 80
+SKU_MAX_LENGTH = 64
+REASON_MAX_LENGTH = 500
+ATTRIBUTES_MAX = 12
+ATTRIBUTE_KEY_MAX = 40
+ATTRIBUTE_VALUE_MAX = 120
+
+PRODUCT_FIELDS = frozenset({"name", "description", "category", "is_active"})
+VARIANT_FIELDS = frozenset({"sku", "label", "attributes", "is_active"})
+MOVEMENT_FIELDS = frozenset(
+    {"type", "quantity", "target_balance", "reason", "operation_id"}
+)
+SKU_PATTERN = re.compile(r"^[A-Z0-9][A-Z0-9._/-]*$")
+
+
+class ProductError(Exception):
+    """Base class for product domain refusals."""
+
+
+class ProductValidationError(ProductError):
+    def __init__(self, fields):
+        self.fields = dict(fields)
+        super().__init__("Invalid product data.")
+
+
+class ProductNotFound(ProductError):
+    pass
+
+
+class VariantNotFound(ProductError):
+    pass
+
+
+class SkuConflict(ProductError):
+    pass
+
+
+class OperationConflict(ProductError):
+    pass
+
+
+class InsufficientStock(ProductError):
+    def __init__(self, available):
+        self.available = available
+        super().__init__("Insufficient stock.")
+
+
+def _text(value, field, *, maximum, required):
+    if not isinstance(value, str):
+        raise ProductValidationError({field: ["Deve ser um texto."]})
+    if "\x00" in value:
+        raise ProductValidationError({field: ["Texto inválido."]})
+    value = value.strip()
+    if required and not value:
+        raise ProductValidationError({field: ["Este campo é obrigatório."]})
+    if len(value) > maximum:
+        raise ProductValidationError({field: ["Texto muito longo."]})
+    return value
+
+
+def _boolean(value, field):
+    if not isinstance(value, bool):
+        raise ProductValidationError(
+            {field: ["Deve ser verdadeiro ou falso."]}
+        )
+    return value
+
+
+def _positive_id(value, field):
+    if (
+        not isinstance(value, int)
+        or isinstance(value, bool)
+        or not 1 <= value <= 2**63 - 1
+    ):
+        raise ProductValidationError({field: ["ID inválido."]})
+    return value
+
+
+def normalize_sku(value):
+    if not isinstance(value, str):
+        raise ProductValidationError({"sku": ["Deve ser um texto."]})
+    if "\x00" in value:
+        raise ProductValidationError({"sku": ["Texto inválido."]})
+    text = unicodedata.normalize("NFKC", value)
+    text = "".join(text.split()).upper()
+    if not text:
+        raise ProductValidationError({"sku": ["Este campo é obrigatório."]})
+    if len(text) > SKU_MAX_LENGTH:
+        raise ProductValidationError({"sku": ["Texto muito longo."]})
+    if not SKU_PATTERN.fullmatch(text):
+        raise ProductValidationError(
+            {"sku": ["Use letras, números, ponto, hífen, barra ou sublinhado."]}
+        )
+    return text
+
+
+def _attributes(value):
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ProductValidationError(
+            {"attributes": ["Envie os atributos como objeto."]}
+        )
+    if len(value) > ATTRIBUTES_MAX:
+        raise ProductValidationError(
+            {"attributes": ["Informe no máximo 12 atributos."]}
+        )
+    clean = {}
+    for key, item in value.items():
+        if not isinstance(key, str) or not isinstance(item, str):
+            raise ProductValidationError(
+                {"attributes": ["Chaves e valores devem ser texto."]}
+            )
+        key = key.strip()
+        item = item.strip()
+        if not key or len(key) > ATTRIBUTE_KEY_MAX:
+            raise ProductValidationError(
+                {"attributes": ["Nome de atributo inválido."]}
+            )
+        if len(item) > ATTRIBUTE_VALUE_MAX:
+            raise ProductValidationError(
+                {"attributes": ["Valor de atributo muito longo."]}
+            )
+        if "\x00" in key or "\x00" in item:
+            raise ProductValidationError(
+                {"attributes": ["Texto inválido."]}
+            )
+        clean[key] = item
+    return clean
+
+
+def _operation_id(value):
+    if not isinstance(value, str):
+        raise ProductValidationError(
+            {"operation_id": ["Identificador da operação inválido."]}
+        )
+    try:
+        parsed = uuid.UUID(value)
+    except (ValueError, AttributeError, TypeError):
+        raise ProductValidationError(
+            {"operation_id": ["Identificador da operação inválido."]}
+        )
+    if parsed.version not in (1, 3, 4, 5, 6, 7):
+        raise ProductValidationError(
+            {"operation_id": ["Identificador da operação inválido."]}
+        )
+    return parsed
+
+
+def _quantity(value):
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise ProductValidationError(
+            {"quantity": ["Informe um inteiro positivo."]}
+        )
+    if not 1 <= value <= 2**31 - 1:
+        raise ProductValidationError(
+            {"quantity": ["Informe um inteiro positivo."]}
+        )
+    return value
+
+
+def _target_balance(value):
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise ProductValidationError(
+            {"target_balance": ["Informe um saldo inteiro não negativo."]}
+        )
+    if not 0 <= value <= 2**31 - 1:
+        raise ProductValidationError(
+            {"target_balance": ["Informe um saldo inteiro não negativo."]}
+        )
+    return value
+
+
+def _movement_type(value):
+    allowed = {choice for choice, _ in StockMovement.Type.choices}
+    if value not in allowed:
+        raise ProductValidationError(
+            {"type": ["Escolha entrada, saída ou ajuste."]}
+        )
+    return value
+
+
+def _category_for_new(category_id):
+    _positive_id(category_id, "category")
+    node = category_node(category_id)
+    if node is None:
+        raise ProductValidationError({"category": ["Categoria não encontrada."]})
+    if not node.effective_active:
+        raise ProductValidationError(
+            {"category": ["Escolha uma categoria disponível."]}
+        )
+    return node.category
+
+
+def _category_for_update(category_id, current):
+    _positive_id(category_id, "category")
+    if category_id == current.pk:
+        return current
+    return _category_for_new(category_id)
+
+
+def create_product(
+    *,
+    name,
+    description="",
+    category,
+    is_active=True,
+):
+    name = _text(name, "name", maximum=NAME_MAX_LENGTH, required=True)
+    description = _text(
+        description,
+        "description",
+        maximum=DESCRIPTION_MAX_LENGTH,
+        required=False,
+    )
+    is_active = _boolean(is_active, "is_active")
+
+    with transaction.atomic():
+        selected = _category_for_new(category)
+        return Product.objects.create(
+            name=name,
+            description=description,
+            category=selected,
+            is_active=is_active,
+        )
+
+
+def update_product(product_id, changes):
+    unknown = set(changes) - PRODUCT_FIELDS
+    if unknown:
+        raise ProductValidationError(
+            {"non_field_errors": ["Campo desconhecido."]}
+        )
+    if not changes:
+        raise ProductValidationError(
+            {"non_field_errors": ["Nenhum campo para atualizar."]}
+        )
+
+    with transaction.atomic():
+        product = (
+            Product.objects.select_for_update()
+            .filter(pk=product_id)
+            .first()
+        )
+        if product is None:
+            raise ProductNotFound("product not found")
+
+        if "name" in changes:
+            product.name = _text(
+                changes["name"],
+                "name",
+                maximum=NAME_MAX_LENGTH,
+                required=True,
+            )
+        if "description" in changes:
+            product.description = _text(
+                changes["description"],
+                "description",
+                maximum=DESCRIPTION_MAX_LENGTH,
+                required=False,
+            )
+        if "category" in changes:
+            product.category = _category_for_update(
+                changes["category"], product.category
+            )
+        if "is_active" in changes:
+            product.is_active = _boolean(changes["is_active"], "is_active")
+        product.save()
+        return product
+
+
+def _locked_product(product_id):
+    return (
+        Product.objects.select_for_update()
+        .filter(pk=product_id)
+        .first()
+    )
+
+
+def create_variant(
+    product_id,
+    *,
+    sku,
+    label,
+    attributes=None,
+    is_active=True,
+):
+    sku = normalize_sku(sku)
+    label = _text(label, "label", maximum=LABEL_MAX_LENGTH, required=True)
+    attributes = _attributes(attributes)
+    is_active = _boolean(is_active, "is_active")
+
+    with transaction.atomic():
+        product = _locked_product(product_id)
+        if product is None:
+            raise ProductNotFound("product not found")
+        if Variant.objects.filter(sku=sku).exists():
+            raise SkuConflict("sku already exists")
+        try:
+            with transaction.atomic():
+                return Variant.objects.create(
+                    product=product,
+                    sku=sku,
+                    label=label,
+                    attributes=attributes,
+                    is_active=is_active,
+                )
+        except IntegrityError as exc:
+            if Variant.objects.filter(sku=sku).exists():
+                raise SkuConflict("sku already exists") from exc
+            raise
+
+
+def update_variant(product_id, variant_id, changes):
+    unknown = set(changes) - VARIANT_FIELDS
+    if unknown:
+        raise ProductValidationError(
+            {"non_field_errors": ["Campo desconhecido."]}
+        )
+    if not changes:
+        raise ProductValidationError(
+            {"non_field_errors": ["Nenhum campo para atualizar."]}
+        )
+
+    with transaction.atomic():
+        variant = (
+            Variant.objects.select_for_update()
+            .filter(pk=variant_id, product_id=product_id)
+            .first()
+        )
+        if variant is None:
+            raise VariantNotFound("variant not found")
+
+        if "sku" in changes:
+            sku = normalize_sku(changes["sku"])
+            if (
+                Variant.objects.filter(sku=sku)
+                .exclude(pk=variant.pk)
+                .exists()
+            ):
+                raise SkuConflict("sku already exists")
+            variant.sku = sku
+        if "label" in changes:
+            variant.label = _text(
+                changes["label"],
+                "label",
+                maximum=LABEL_MAX_LENGTH,
+                required=True,
+            )
+        if "attributes" in changes:
+            variant.attributes = _attributes(changes["attributes"])
+        if "is_active" in changes:
+            variant.is_active = _boolean(changes["is_active"], "is_active")
+        try:
+            with transaction.atomic():
+                variant.save()
+        except IntegrityError as exc:
+            if Variant.objects.filter(sku=variant.sku).exclude(
+                pk=variant.pk
+            ).exists():
+                raise SkuConflict("sku already exists") from exc
+            raise
+        return variant
+
+
+def _same_movement(existing, variant, movement_type, reason, *, quantity=None,
+                   target_balance=None):
+    if (
+        existing.variant_id != variant.pk
+        or existing.movement_type != movement_type
+        or existing.reason != reason
+    ):
+        return False
+    if movement_type == StockMovement.Type.ADJUST:
+        return existing.resulting_balance == target_balance
+    return existing.quantity == quantity
+
+
+def record_movement(
+    *,
+    product_id,
+    variant_id,
+    movement_type,
+    reason,
+    operator,
+    operation_id,
+    quantity=None,
+    target_balance=None,
+):
+    movement_type = _movement_type(movement_type)
+    reason = _text(
+        reason,
+        "reason",
+        maximum=REASON_MAX_LENGTH,
+        required=True,
+    )
+    operation_id = _operation_id(operation_id)
+
+    if movement_type == StockMovement.Type.ADJUST:
+        if target_balance is None:
+            raise ProductValidationError(
+                {"target_balance": ["Informe o saldo contado."]}
+            )
+        if quantity is not None:
+            raise ProductValidationError(
+                {"quantity": ["Não envie quantidade em um ajuste."]}
+            )
+        target = _target_balance(target_balance)
+        amount = None
+    else:
+        if quantity is None:
+            raise ProductValidationError(
+                {"quantity": ["Informe a quantidade."]}
+            )
+        if target_balance is not None:
+            raise ProductValidationError(
+                {"target_balance": ["Use o saldo contado apenas no ajuste."]}
+            )
+        amount = _quantity(quantity)
+        target = None
+
+    with transaction.atomic():
+        variant = (
+            Variant.objects.select_for_update()
+            .filter(pk=variant_id, product_id=product_id)
+            .first()
+        )
+        if variant is None:
+            raise VariantNotFound("variant not found")
+
+        existing = StockMovement.objects.filter(
+            operation_id=operation_id
+        ).first()
+        if existing is not None:
+            if _same_movement(
+                existing,
+                variant,
+                movement_type,
+                reason,
+                quantity=amount,
+                target_balance=target,
+            ):
+                return existing, False
+            raise OperationConflict("operation already used")
+
+        previous = variant.stock_quantity
+        if movement_type == StockMovement.Type.IN:
+            delta = amount
+        elif movement_type == StockMovement.Type.OUT:
+            delta = -amount
+        else:
+            delta = target - previous
+
+        if delta == 0:
+            field = (
+                "target_balance"
+                if movement_type == StockMovement.Type.ADJUST
+                else "quantity"
+            )
+            raise ProductValidationError(
+                {field: ["O saldo informado já confere."]}
+            )
+        resulting = previous + delta
+        if resulting < 0:
+            raise InsufficientStock(previous)
+
+        try:
+            with transaction.atomic():
+                movement = StockMovement.objects.create(
+                    variant=variant,
+                    movement_type=movement_type,
+                    quantity=abs(delta),
+                    delta=delta,
+                    previous_balance=previous,
+                    resulting_balance=resulting,
+                    reason=reason,
+                    operator=operator,
+                    operation_id=operation_id,
+                )
+        except IntegrityError as exc:
+            existing = StockMovement.objects.filter(
+                operation_id=operation_id
+            ).first()
+            if existing is not None and _same_movement(
+                existing,
+                variant,
+                movement_type,
+                reason,
+                quantity=amount,
+                target_balance=target,
+            ):
+                return existing, False
+            raise OperationConflict("operation already used") from exc
+
+        variant.stock_quantity = resulting
+        variant.save(update_fields=["stock_quantity", "updated_at"])
+        return movement, True

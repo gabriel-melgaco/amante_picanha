@@ -14,4 +14,8 @@ urlpatterns = [
         'api/management/categories/',
         include('categories.management_urls'),
     ),
+    path(
+        'api/management/products/',
+        include('products.management_urls'),
+    ),
 ]

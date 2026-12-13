@@ -124,6 +124,18 @@ describe('requestJson', () => {
     expect(options.headers['Content-Type']).toBe('application/json')
     expect(options.body).toBe('{"a":1}')
   })
+
+  it('sends FormData as-is without a JSON content type', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ ok: true }))
+    const form = new FormData()
+    form.append('image', new Blob(['x'], { type: 'image/png' }), 'x.png')
+
+    await requestJson('/api/upload', { method: 'POST', body: form })
+
+    const [, options] = fetchMock.mock.calls[0]
+    expect(options.headers['Content-Type']).toBeUndefined()
+    expect(options.body).toBe(form)
+  })
 })
 
 describe('CSRF', () => {
