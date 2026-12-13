@@ -169,8 +169,9 @@ DEPLOY_SHA="$DEPLOY_SHA" COMPOSE_PROJECT=amante_picanha \
 ```
 
 O script recusa checkout sujo, SHA divergente, revisão mais antiga que a última
-publicada com sucesso, `.env` legível por grupo/outros e backup dentro do
-checkout. Ele nunca faz pull, stash, reset ou clean no checkout operacional.
+publicada com sucesso, `.env` legível por grupo/outros e backup/estado dentro
+do checkout de release ou do diretório operacional. Ele nunca faz pull, stash,
+reset ou clean no checkout operacional.
 
 ## Django admin
 
@@ -241,8 +242,8 @@ O deploy faz checkout com `fetch-depth: 0`, confere `git rev-parse HEAD` contra
 `DEPLOY_SHA` e exige árvore limpa. Ele constrói a partir desse checkout do
 runner, nunca do checkout operacional. Não há `git pull`, autostash, reset ou
 clean em `~/amante_picanha`. As duas imagens recebem o label
-`org.opencontainers.image.revision=<SHA>` e a tag `:<SHA>`; o estado registra
-os IDs. Antes de publicar, o script recusa um SHA que seja ancestral da última
+`org.opencontainers.image.revision=<SHA>` e a tag `:git-<SHA>`; o estado
+registra os IDs. Antes de publicar, o script recusa um SHA que seja ancestral da última
 revisão publicada com sucesso, evitando que uma execução antiga sobrescreva uma
 mais nova.
 
@@ -296,7 +297,8 @@ segundos. Não há promessa de zero downtime.
 - Backups: `~/backups/amante_picanha/<ambiente>-<sha12>-<UTC>-<run>.dump` e
   `.json` com bytes/SHA-256. Nunca vão para artifacts ou logs do GitHub.
 - Estado: `~/.local/state/amante_picanha-deploy/state.json` (última revisão
-  publicada) e `previous-images-*.json`.
+  publicada), `previous-images-*.json` e `last-failure.json` (última falha,
+  sem segredos).
 - Tags de recuperação: `amante-picanha-api:rollback-*` e
   `amante-picanha-web:rollback-*`, além das tags imutáveis `:git-<SHA>`.
 - Nenhum segredo, dump ou dado pessoal é impresso. O script só lê

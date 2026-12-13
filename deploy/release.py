@@ -402,15 +402,25 @@ class Release:
                 "preflight",
                 f"env file must not be readable by group/others (mode {env_mode:o})",
             )
+        env_resolved = self.config.env_file.resolve()
+        if env_resolved == source or env_resolved.is_relative_to(source):
+            raise ReleaseError(
+                "preflight", "env file must live outside the release checkout"
+            )
         for name, path in (
-            ("env file", self.config.env_file),
             ("backup directory", self.config.backup_dir),
             ("state directory", self.config.state_dir),
         ):
             resolved = path.resolve()
-            if resolved == source or resolved.is_relative_to(source):
+            if (
+                resolved == source
+                or resolved.is_relative_to(source)
+                or resolved == self.config.ops_dir.resolve()
+                or resolved.is_relative_to(self.config.ops_dir.resolve())
+            ):
                 raise ReleaseError(
-                    "preflight", f"{name} must live outside the release checkout"
+                    "preflight",
+                    f"{name} must live outside the release and operational checkouts",
                 )
 
     def _acquire_lock(self) -> None:
@@ -1168,8 +1178,8 @@ class Release:
             "backup": {
                 key: value
                 for key, value in {
-                    "file": getattr(self, "_backup_file", None),
-                    "sha256": getattr(self, "_backup_sha256", None),
+                    "file": self._backup_file,
+                    "sha256": self._backup_sha256,
                 }.items()
                 if value
             },
@@ -1180,6 +1190,28 @@ class Release:
             f"api={self._new_images['api']['id'][:19]} "
             f"web={self._new_images['web']['id'][:19]}"
         )
+
+    def _record_failure(self, stage: str, message: str) -> None:
+        if self._lock_handle is None:
+            return
+        try:
+            _atomic_json(
+                self.config.state_dir / "last-failure.json",
+                {
+                    "environment": self.config.environment,
+                    "project": self.config.project,
+                    "sha": self.config.sha,
+                    "run_id": self.config.run_id,
+                    "failed_at": self.clock().isoformat(),
+                    "stage": stage,
+                    "message": _tail(_sanitize(message), 4000),
+                    "migration": self._migration_step,
+                    "api_replaced": self._api_replaced,
+                    "web_replaced": self._web_replaced,
+                },
+            )
+        except OSError:
+            pass
 
     def run(self) -> int:
         try:
@@ -1200,6 +1232,7 @@ class Release:
                 f"RELEASE FAILED stage={exc.stage}: {exc.message}",
                 file=sys.stderr,
             )
+            self._record_failure(exc.stage, exc.message)
             print(
                 f"release state: migration={self._migration_step} "
                 f"api_replaced={int(self._api_replaced)} "
@@ -1213,6 +1246,7 @@ class Release:
                 f"{type(exc).__name__}: {exc}",
                 file=sys.stderr,
             )
+            self._record_failure(self._stage, f"{type(exc).__name__}: {exc}")
             print(
                 f"release state: migration={self._migration_step} "
                 f"api_replaced={int(self._api_replaced)} "

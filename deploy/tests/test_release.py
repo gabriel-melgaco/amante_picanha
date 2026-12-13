@@ -386,6 +386,9 @@ class ReleaseTests(unittest.TestCase):
             self.assertFalse(any(" manage.py migrate" in item for item in joined))
             self.assertFalse(any(" up -d " in item for item in joined))
             self.assertFalse((root / "state" / "state.json").exists())
+            failure = json.loads((root / "state" / "last-failure.json").read_text())
+            self.assertEqual(failure["stage"], "build")
+            self.assertEqual(failure["sha"], SHA)
 
     def test_backup_failure_prevents_migration(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -500,7 +503,7 @@ class ReleaseTests(unittest.TestCase):
             code, output, errors = self.run_release(release)
 
             self.assertEqual(code, 1)
-            self.assertIn("outside the release checkout", errors)
+            self.assertIn("outside the release", errors)
             self.assertEqual(fake.calls, [])
 
     def test_second_run_uses_a_distinct_backup_and_preserves_data(self):
