@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import SvgDefs from './components/SvgDefs.jsx'
 import Nav from './components/Nav.jsx'
@@ -25,7 +25,6 @@ import AccountPanel from './components/AccountPanel.jsx'
 
 export default function App() {
   const { products, status, retry } = useProducts()
-  const { categories, status: categoriesStatus, retry: retryCategories } = useCategories()
   const [search, setSearch] = useState(null)
   const [accountOpen, setAccountOpen] = useState(false)
   const navigate = useNavigate()
@@ -35,6 +34,20 @@ export default function App() {
     normalizedPath === '/management'
     || normalizedPath.startsWith('/management/')
   )
+  const {
+    categories,
+    status: categoriesStatus,
+    retry: retryCategories,
+  } = useCategories(adminRoute ? null : pathname)
+
+  useEffect(() => {
+    if (adminRoute) return undefined
+    function handleVisibility() {
+      if (document.visibilityState === 'visible') retryCategories()
+    }
+    document.addEventListener('visibilitychange', handleVisibility)
+    return () => document.removeEventListener('visibilitychange', handleVisibility)
+  }, [adminRoute, retryCategories])
 
   function handleSearch(query) {
     if (!query.trim()) return

@@ -117,7 +117,8 @@ no-op; nenhuma execução apaga dados administrativos.
 
 ## Integração pública
 
-- `useCategories` consulta a API pública; falha mostra indisponibilidade e
+- `useCategories` consulta a API pública e revalida ao voltar ao catálogo
+  (mudança de rota) e ao retornar à aba; falha mostra indisponibilidade e
   botão de nova tentativa, sem categorias hardcoded e sem tocar no carrinho.
 - `groupProducts(products, categories)` descarta produtos cujo slug não
   esteja na projeção pública. Raízes ativas aparecem mesmo sem itens;

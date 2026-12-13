@@ -247,4 +247,32 @@ describe('App routes', () => {
     )
     expect(await screen.findByRole('heading', { name: 'Novidades' })).toBeInTheDocument()
   })
+
+  it('refreshes header and catalog categories when returning to the catalog', async () => {
+    let categoryCalls = 0
+    fetch.mockImplementation(async (url) => {
+      if (url === '/api/categories/') {
+        categoryCalls += 1
+        const results = categoryCalls === 1
+          ? categoriesResponse.results
+          : [
+              ...categoriesResponse.results,
+              { id: 9, name: 'Novidades', slug: 'novidades', parent_id: null, path: 'Novidades', depth: 0 },
+            ]
+        return jsonResponse({ count: results.length, results })
+      }
+      return jsonResponse({ code: 'authentication_required' }, 401)
+    })
+    renderApp('/account/login')
+
+    expect(await screen.findByRole('link', { name: 'Facas' })).toBeInTheDocument()
+    await userEvent.setup().click(screen.getByRole('link', { name: 'Home' }))
+
+    expect(await screen.findByRole('link', { name: 'Novidades' })).toHaveAttribute(
+      'href',
+      '/#novidades',
+    )
+    expect(await screen.findByRole('heading', { name: 'Novidades' })).toBeInTheDocument()
+    expect(categoryCalls).toBeGreaterThanOrEqual(2)
+  })
 })
