@@ -35,6 +35,12 @@ CLIENTS_MIGRATIONS = (
     "0003_identity_and_audit_guards",
 )
 
+DJANGO_BOOTSTRAP = (
+    "import os; "
+    "os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'config.settings'); "
+    "import django; django.setup(); "
+)
+
 PROBE = r"""
 import json
 import sys
@@ -623,7 +629,9 @@ class Release:
             "python",
             "api",
             "-c",
-            'from django.conf import settings; print(settings.DATABASES["default"]["NAME"])',
+            DJANGO_BOOTSTRAP
+            + 'from django.conf import settings; '
+            'print(settings.DATABASES["default"]["NAME"])',
         ).strip()
         if not db_name or db_name != django_name:
             raise ReleaseError(
@@ -638,13 +646,10 @@ class Release:
             "--entrypoint",
             "python",
             "api",
-            "manage.py",
-            "shell",
             "-c",
-            (
-                "from django.urls import resolve; "
-                "print(resolve('/api/clients/me/').func.view_class.__name__)"
-            ),
+            DJANGO_BOOTSTRAP
+            + "from django.urls import resolve; "
+            "print(resolve('/api/clients/me/').func.view_class.__name__)",
         ).strip()
         if route != "MeView":
             raise ReleaseError(
@@ -961,13 +966,10 @@ class Release:
                         "-T",
                         "api",
                         "python",
-                        "manage.py",
-                        "shell",
                         "-c",
-                        (
-                            "from django.urls import resolve; "
-                            "print(resolve('/api/clients/me/').func.view_class.__name__)"
-                        ),
+                        DJANGO_BOOTSTRAP
+                        + "from django.urls import resolve; "
+                        "print(resolve('/api/clients/me/').func.view_class.__name__)",
                     ).strip()
                     if route != "MeView":
                         raise ReleaseError(

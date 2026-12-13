@@ -191,6 +191,9 @@ class FakeDocker:
                     return Result(0, applied_migrations())
                 return Result(0, b"")
             if "-c" in args:
+                code = args[args.index("-c") + 1]
+                if "resolve(" in code:
+                    return Result(0, b"MeView\n")
                 url = args[-1]
                 return Result(0, self.probe_output(url))
             return Result(1, b"", b"unexpected api exec")
@@ -241,7 +244,12 @@ class FakeDocker:
         if not args:
             return Result(0, b"")
         if args[0] == "-c":
-            return Result(0, b"testdb\n")
+            code = args[1]
+            if "resolve(" in code:
+                return Result(0, b"MeView\n")
+            if "DATABASES" in code:
+                return Result(0, b"testdb\n")
+            return Result(0, b"")
         if args[0] == "manage.py":
             manage = args[1:]
             if "check" in manage:
@@ -257,6 +265,8 @@ class FakeDocker:
             if "showmigrations" in manage:
                 return Result(0, applied_migrations())
             if "shell" in manage:
+                if any("DATABASES" in arg for arg in manage):
+                    return Result(0, b"testdb\n")
                 return Result(0, b"MeView\n")
         return Result(1, b"", b"unexpected api run")
 
