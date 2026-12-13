@@ -697,11 +697,14 @@ export function AddressBook({
   const [mode, setMode] = useState(null)
   const [recovery, setRecovery] = useState(null)
   const [endedWarning, setEndedWarning] = useState('')
+  const [editFailure, setEditFailure] = useState(null)
+  const [editRetry, setEditRetry] = useState(0)
   const returnFocus = useRef(false)
   const recoveryToken = useRef(0)
   const recoveryReading = useRef(false)
   const recoveryRequest = useRef(null)
-  const editRequestNonce = useRef(null)
+  const editRequestHandled = useRef(null)
+  const editRequestAttempt = useRef(0)
   const editRequestController = useRef(null)
   const [list, setList] = useState({
     phase: 'loading',
@@ -777,9 +780,16 @@ export function AddressBook({
     setListRevision(current => current + 1)
   }
 
+  function retryEditRequest() {
+    if (!editFailure) return
+    setEditFailure(null)
+    setEditRetry(current => current + 1)
+  }
+
   useEffect(() => () => {
     recoveryToken.current += 1
     recoveryRequest.current?.abort()
+    editRequestAttempt.current += 1
     editRequestController.current?.abort()
   }, [])
 
@@ -792,15 +802,22 @@ export function AddressBook({
   }, [onNotice])
 
   useEffect(() => {
-    if (!editRequest?.id) return undefined
+    if (!editRequest?.id) {
+      editRequestHandled.current = null
+      editRequestAttempt.current += 1
+      return undefined
+    }
     const nonce = editRequest.nonce ?? editRequest.id
-    if (editRequestNonce.current === nonce) return undefined
-    editRequestNonce.current = nonce
+    const requestKey = `${editRequest.id}:${nonce}`
+    if (editRequestHandled.current === requestKey) return undefined
 
+    const attempt = ++editRequestAttempt.current
     const local = listResultsRef.current.find(
       address => address.id === editRequest.id,
     )
     if (local) {
+      editRequestHandled.current = requestKey
+      setEditFailure(null)
       onEditingChange?.(true)
       setMode({ edit: local })
       return undefined
@@ -809,31 +826,40 @@ export function AddressBook({
     editRequestController.current?.abort()
     const controller = new AbortController()
     editRequestController.current = controller
+    setEditFailure(null)
     fetchAddress(editRequest.id, { signal: controller.signal }).then(result => {
-      if (controller.signal.aborted) return
+      if (attempt !== editRequestAttempt.current || controller.signal.aborted) return
       if (result.kind === 'ok') {
+        editRequestHandled.current = requestKey
+        setEditFailure(null)
         onEditingChange?.(true)
         setMode({ edit: result.address })
         return
       }
       if (result.kind === 'aborted') return
       if (result.kind === 'not_found') {
+        editRequestHandled.current = requestKey
+        setEditFailure(null)
         noticeRef.current('Endereço não encontrado. A lista foi atualizada.')
         reloadList()
         return
       }
-      if (['anonymous', 'verification_required', 'inactive', 'disabled'].includes(result.kind)) {
+      if (['anonymous', 'verification_required', 'inactive'].includes(result.kind)) {
+        editRequestHandled.current = requestKey
+        setEditFailure(null)
         onReload()
         return
       }
-      noticeRef.current('Não foi possível abrir o endereço agora. Tente novamente.')
+      noticeRef.current('')
+      setEditFailure({ id: editRequest.id, nonce })
     })
     return () => controller.abort()
-  }, [editRequest?.id, editRequest?.nonce])
+  }, [editRequest?.id, editRequest?.nonce, editRetry])
 
   function openCreate() {
     onNotice('')
     setEndedWarning('')
+    setEditFailure(null)
     onEditingChange?.(true)
     setMode('create')
   }
@@ -841,6 +867,7 @@ export function AddressBook({
   function openEdit(address) {
     onNotice('')
     setEndedWarning('')
+    setEditFailure(null)
     onEditingChange?.(true)
     setMode({ edit: address })
   }
@@ -848,6 +875,7 @@ export function AddressBook({
   function handleSaved(address, message) {
     const editedId = mode?.edit?.id ?? null
     setMode(null)
+    setEditFailure(null)
     onEditingChange?.(false)
     onNotice(message)
     onAddressSaved?.(address, editedId)
@@ -857,6 +885,7 @@ export function AddressBook({
 
   function handleRefresh(message) {
     setMode(null)
+    setEditFailure(null)
     onEditingChange?.(false)
     onNotice(message)
     reloadList()
@@ -1052,6 +1081,17 @@ export function AddressBook({
       </div>
 
       {endedWarning && <AuthAlert tone="error" autoFocus>{endedWarning}</AuthAlert>}
+
+      {editFailure
+        && editRequest?.id === editFailure.id
+        && (editRequest.nonce ?? editRequest.id) === editFailure.nonce && (
+        <AuthAlert tone="error">
+          Não foi possível abrir o endereço agora. Tente novamente.{' '}
+          <button className="account-inline" type="button" onClick={retryEditRequest}>
+            Tentar abrir novamente
+          </button>
+        </AuthAlert>
+      )}
 
       {recovery && (
         <section className="account-section" aria-labelledby="address-recovery-title">

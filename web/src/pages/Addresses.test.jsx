@@ -71,6 +71,17 @@ const WORK = {
   city: 'Campinas',
 }
 
+const OTHER = {
+  ...HOME,
+  id: 9,
+  label: 'Outro',
+  street: 'Rua B',
+  number: '900',
+  no_number: false,
+  district: 'Bairro B',
+  city: 'Santos',
+}
+
 function listResponse(results, page = 1, hasMore = false) {
   return {
     kind: 'ok',
@@ -1466,5 +1477,264 @@ describe('AddressBook reusable contract', () => {
 
     expect(await screen.findByRole('heading', { name: 'Escolha o endereço' })).toBeInTheDocument()
     expect(fetchReadiness).not.toHaveBeenCalled()
+  })
+})
+
+describe('AddressBook edit request lifecycle', () => {
+  it('starts a replacement read after StrictMode aborts the first one', async () => {
+    fetchAddresses.mockResolvedValue(listResponse([HOME]))
+    const reads = []
+    fetchAddress.mockImplementation((id, { signal }) => new Promise(resolve => {
+      reads.push({ id, signal, resolve })
+      signal.addEventListener(
+        'abort',
+        () => resolve({ kind: 'aborted', status: 0 }),
+        { once: true },
+      )
+    }))
+    render(
+      <StrictMode>
+        <AddressBook
+          profile={PROFILE}
+          onNotice={noop}
+          onReload={noop}
+          editRequest={{ id: WORK.id, nonce: 1 }}
+        />
+      </StrictMode>,
+    )
+
+    await waitFor(() => expect(reads.length).toBeGreaterThanOrEqual(2))
+    expect(reads[0].id).toBe(WORK.id)
+    expect(reads[0].signal.aborted).toBe(true)
+    const active = reads[reads.length - 1]
+    expect(active.signal.aborted).toBe(false)
+    active.resolve({ kind: 'ok', status: 200, address: WORK })
+
+    expect(await screen.findByRole('heading', { name: 'Editar endereço' })).toBeInTheDocument()
+    expect(screen.getByDisplayValue('Rua Dois')).toBeInTheDocument()
+  })
+
+  it('uses the loaded list for a new request without a read', async () => {
+    fetchAddresses.mockResolvedValue(listResponse([HOME]))
+    const props = { profile: PROFILE, onNotice: noop, onReload: noop }
+    const view = render(<AddressBook {...props} />)
+    await screen.findByText(/Avenida Exemplo/)
+
+    view.rerender(<AddressBook {...props} editRequest={{ id: HOME.id, nonce: 1 }} />)
+
+    expect(await screen.findByRole('heading', { name: 'Editar endereço' })).toBeInTheDocument()
+    expect(screen.getByDisplayValue('Avenida Exemplo')).toBeInTheDocument()
+    expect(fetchAddress).not.toHaveBeenCalled()
+  })
+
+  it('keeps a typed draft across rerenders of the same request', async () => {
+    const user = userEvent.setup()
+    fetchAddresses.mockResolvedValue(listResponse([HOME]))
+    fetchAddress.mockResolvedValue({ kind: 'ok', status: 200, address: WORK })
+    const props = {
+      profile: PROFILE,
+      onNotice: noop,
+      onReload: noop,
+      editRequest: { id: WORK.id, nonce: 1 },
+    }
+    const view = render(<AddressBook {...props} />)
+    await screen.findByRole('heading', { name: 'Editar endereço' })
+
+    const street = screen.getByLabelText('Logradouro')
+    await user.clear(street)
+    await user.type(street, 'Rua Digitada')
+    view.rerender(<AddressBook {...props} />)
+
+    expect(screen.getByRole('heading', { name: 'Editar endereço' })).toBeInTheDocument()
+    expect(screen.getByLabelText('Logradouro')).toHaveValue('Rua Digitada')
+    expect(fetchAddress).toHaveBeenCalledTimes(1)
+  })
+
+  it('reopens on a new nonce after cancel and writes only on save', async () => {
+    const user = userEvent.setup()
+    fetchAddresses.mockResolvedValue(listResponse([HOME]))
+    fetchAddress.mockResolvedValue({ kind: 'ok', status: 200, address: WORK })
+    updateAddress.mockResolvedValue({
+      kind: 'ok',
+      status: 200,
+      address: { ...WORK, city: 'Santos' },
+    })
+    const props = {
+      profile: PROFILE,
+      onNotice: noop,
+      onReload: noop,
+      editRequest: { id: WORK.id, nonce: 1 },
+    }
+    const view = render(<AddressBook {...props} />)
+    await screen.findByRole('heading', { name: 'Editar endereço' })
+
+    await user.click(screen.getByRole('button', { name: 'Cancelar' }))
+    expect(screen.queryByRole('heading', { name: 'Editar endereço' })).not.toBeInTheDocument()
+
+    view.rerender(<AddressBook {...props} />)
+    expect(screen.queryByRole('heading', { name: 'Editar endereço' })).not.toBeInTheDocument()
+
+    view.rerender(<AddressBook {...props} editRequest={{ id: WORK.id, nonce: 2 }} />)
+    expect(await screen.findByRole('heading', { name: 'Editar endereço' })).toBeInTheDocument()
+
+    const city = screen.getByLabelText('Cidade')
+    await user.clear(city)
+    await user.type(city, 'Santos')
+    await user.click(screen.getByRole('button', { name: 'Salvar endereço' }))
+
+    await waitFor(() => expect(updateAddress).toHaveBeenCalledTimes(1))
+    expect(updateAddress).toHaveBeenCalledWith(
+      WORK.id,
+      { city: 'Santos' },
+      expect.anything(),
+    )
+    expect(fetchAddress).toHaveBeenCalledTimes(2)
+  })
+
+  it('ignores a late response from a superseded request', async () => {
+    fetchAddresses.mockResolvedValue(listResponse([HOME]))
+    const reads = new Map()
+    fetchAddress.mockImplementation((id, { signal }) => new Promise(resolve => {
+      reads.set(id, { signal, resolve })
+    }))
+    const props = {
+      profile: PROFILE,
+      onNotice: noop,
+      onReload: noop,
+      editRequest: { id: WORK.id, nonce: 1 },
+    }
+    const view = render(<AddressBook {...props} />)
+    await waitFor(() => expect(reads.has(WORK.id)).toBe(true))
+
+    view.rerender(<AddressBook {...props} editRequest={{ id: OTHER.id, nonce: 2 }} />)
+    await waitFor(() => expect(reads.has(OTHER.id)).toBe(true))
+    expect(reads.get(WORK.id).signal.aborted).toBe(true)
+
+    reads.get(OTHER.id).resolve({ kind: 'ok', status: 200, address: OTHER })
+    expect(await screen.findByDisplayValue('Rua B')).toBeInTheDocument()
+
+    reads.get(WORK.id).resolve({ kind: 'ok', status: 200, address: WORK })
+    await act(async () => {})
+
+    expect(screen.getByDisplayValue('Rua B')).toBeInTheDocument()
+    expect(screen.queryByDisplayValue('Rua Dois')).not.toBeInTheDocument()
+  })
+
+  it('ignores a pending read after unmount', async () => {
+    fetchAddresses.mockResolvedValue(listResponse([HOME]))
+    let resolveRead
+    fetchAddress.mockReturnValue(new Promise(resolve => { resolveRead = resolve }))
+    const onEditingChange = vi.fn()
+    const view = renderBook({
+      editRequest: { id: WORK.id, nonce: 1 },
+      onEditingChange,
+    })
+    await waitFor(() => expect(fetchAddress).toHaveBeenCalled())
+
+    view.unmount()
+    await act(async () => {
+      resolveRead({ kind: 'ok', status: 200, address: WORK })
+    })
+
+    expect(onEditingChange).not.toHaveBeenCalled()
+  })
+
+  it('offers an explicit retry after a failed off-page read', async () => {
+    const user = userEvent.setup()
+    fetchAddresses.mockResolvedValue(listResponse([HOME]))
+    const reads = []
+    fetchAddress.mockImplementation((id, { signal }) => new Promise(resolve => {
+      reads.push({ id, signal, resolve })
+      signal.addEventListener(
+        'abort',
+        () => resolve({ kind: 'aborted', status: 0 }),
+        { once: true },
+      )
+    }))
+    render(
+      <StrictMode>
+        <AddressBook
+          profile={PROFILE}
+          onNotice={noop}
+          onReload={noop}
+          editRequest={{ id: WORK.id, nonce: 1 }}
+        />
+      </StrictMode>,
+    )
+
+    await waitFor(() => expect(reads.length).toBeGreaterThanOrEqual(2))
+    reads[1].resolve({ kind: 'network', status: 0 })
+
+    expect(await screen.findByText(/Não foi possível abrir o endereço agora/i))
+      .toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Tentar abrir novamente' })).toBeInTheDocument()
+    expect(updateAddress).not.toHaveBeenCalled()
+    expect(createAddress).not.toHaveBeenCalled()
+
+    await user.click(screen.getByRole('button', { name: 'Tentar abrir novamente' }))
+
+    await waitFor(() => expect(reads.length).toBeGreaterThanOrEqual(3))
+    reads[2].resolve({ kind: 'ok', status: 200, address: WORK })
+
+    expect(await screen.findByRole('heading', { name: 'Editar endereço' })).toBeInTheDocument()
+    expect(screen.getByDisplayValue('Rua Dois')).toBeInTheDocument()
+    expect(updateAddress).not.toHaveBeenCalled()
+    expect(createAddress).not.toHaveBeenCalled()
+  })
+
+  it('does not retry a failed read on rerender', async () => {
+    fetchAddresses.mockResolvedValue(listResponse([HOME]))
+    fetchAddress.mockResolvedValue({ kind: 'network', status: 0 })
+    const props = {
+      profile: PROFILE,
+      onNotice: noop,
+      onReload: noop,
+      editRequest: { id: WORK.id, nonce: 1 },
+    }
+    const view = render(<AddressBook {...props} />)
+
+    expect(await screen.findByText(/Não foi possível abrir o endereço agora/i))
+      .toBeInTheDocument()
+    expect(fetchAddress).toHaveBeenCalledTimes(1)
+
+    view.rerender(<AddressBook {...props} />)
+
+    await waitFor(() => expect(fetchAddress).toHaveBeenCalledTimes(1))
+    expect(screen.getByText(/Não foi possível abrir o endereço agora/i)).toBeInTheDocument()
+  })
+
+  it('reports a missing address and reloads the list', async () => {
+    fetchAddresses.mockResolvedValue(listResponse([HOME]))
+    fetchAddress.mockResolvedValue({ kind: 'not_found', status: 404 })
+    const onEditingChange = vi.fn()
+    const view = renderBook({
+      editRequest: { id: WORK.id, nonce: 1 },
+      onEditingChange,
+    })
+
+    await waitFor(() => expect(view.onNotice).toHaveBeenCalledWith(
+      'Endereço não encontrado. A lista foi atualizada.',
+    ))
+    expect(screen.queryByRole('heading', { name: 'Editar endereço' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Tentar abrir novamente' }))
+      .not.toBeInTheDocument()
+    expect(onEditingChange).not.toHaveBeenCalled()
+    await waitFor(() => expect(fetchAddresses.mock.calls.length).toBeGreaterThan(1))
+  })
+
+  it('reloads the session on an invalid edit read without opening the editor', async () => {
+    fetchAddresses.mockResolvedValue(listResponse([HOME]))
+    fetchAddress.mockResolvedValue({ kind: 'anonymous', status: 401 })
+    const onEditingChange = vi.fn()
+    const view = renderBook({
+      editRequest: { id: WORK.id, nonce: 1 },
+      onEditingChange,
+    })
+
+    await waitFor(() => expect(view.onReload).toHaveBeenCalled())
+    expect(screen.queryByRole('heading', { name: 'Editar endereço' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Tentar abrir novamente' }))
+      .not.toBeInTheDocument()
+    expect(onEditingChange).not.toHaveBeenCalled()
   })
 })

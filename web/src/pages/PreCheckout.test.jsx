@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { StrictMode, useState } from 'react'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
@@ -178,6 +178,14 @@ function renderWithPanel() {
       </Routes>
       <PanelHarness />
     </MemoryRouter>,
+  )
+}
+
+function renderStrictPage(props = {}) {
+  return render(
+    <StrictMode>
+      {pageTree(props, vi.fn())}
+    </StrictMode>,
   )
 }
 
@@ -1203,5 +1211,46 @@ describe('PreCheckout profile synchronization', () => {
     await waitFor(() => expect(screen.queryByText('Ana Exemplo')).not.toBeInTheDocument())
     expect(screen.queryByText('***.***.***-25')).not.toBeInTheDocument()
     expect(screen.getByText('Bia Exemplo')).toBeInTheDocument()
+  })
+})
+
+describe('PreCheckout StrictMode edit request', () => {
+  it('opens the reviewed off-page address after the StrictMode abort', async () => {
+    const user = userEvent.setup()
+    fetchAddresses.mockImplementation(async ({ page }) => (
+      page === 1
+        ? listResponse([WORK], 1, true)
+        : listResponse([HOME], 2, false)
+    ))
+    const reads = []
+    fetchAddress.mockImplementation((id, { signal }) => new Promise(resolve => {
+      reads.push({ id, signal, resolve })
+      signal.addEventListener(
+        'abort',
+        () => resolve({ kind: 'aborted', status: 0 }),
+        { once: true },
+      )
+    }))
+    renderStrictPage()
+    await screen.findByRole('button', { name: 'Selecionar endereço Trabalho' })
+    await user.click(screen.getByRole('button', { name: 'Próxima' }))
+    await screen.findByRole('button', { name: 'Selecionar endereço Casa' })
+    await selectAddress(user)
+    await requestReview(user)
+    await screen.findByRole('heading', { name: 'Dados revisados' })
+
+    await user.click(screen.getByRole('button', { name: 'Editar endereço' }))
+
+    await waitFor(() => expect(reads.length).toBeGreaterThanOrEqual(2))
+    expect(reads[0].id).toBe(HOME.id)
+    expect(reads[0].signal.aborted).toBe(true)
+    const active = reads[reads.length - 1]
+    expect(active.id).toBe(HOME.id)
+    active.resolve({ kind: 'ok', status: 200, address: HOME })
+
+    expect(await screen.findByRole('heading', { name: 'Editar endereço' })).toBeInTheDocument()
+    expect(screen.getByDisplayValue('Avenida Exemplo')).toBeInTheDocument()
+    expect(screen.getByDisplayValue('1000')).toBeInTheDocument()
+    expect(fetchAddress).toHaveBeenCalledWith(HOME.id, expect.anything())
   })
 })
