@@ -149,6 +149,15 @@ describe('App routes', () => {
     expect(
       screen.getByRole('heading', { name: 'Administração' }),
     ).toBeInTheDocument()
+    expect(
+      screen.getByRole('navigation', { name: 'Seções administrativas' }),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByRole('searchbox', { name: 'Buscar produtos' }),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.getByRole('link', { name: 'Gerenciar categorias' }),
+    ).toHaveAttribute('href', '/management/categories')
   })
 
   it('opens Minha conta from the header without leaving the catalog', async () => {

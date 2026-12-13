@@ -88,8 +88,9 @@ describe('Management', () => {
   it('renders the authorized panel with user identification and navigation', async () => {
     renderPage()
 
+    expect(await screen.findByText('user@example.com')).toBeInTheDocument()
     expect(
-      await screen.findByRole('heading', { name: 'Administração' }),
+      screen.getByRole('heading', { name: 'Administração' }),
     ).toBeInTheDocument()
     expect(screen.getByText('User')).toBeInTheDocument()
     expect(screen.getByText('user@example.com')).toBeInTheDocument()
@@ -111,8 +112,9 @@ describe('Management', () => {
   it('keeps the access gate on the categories route and renders its section', async () => {
     renderPage('/management/categories')
 
+    expect(await screen.findByText('user@example.com')).toBeInTheDocument()
     expect(
-      await screen.findByRole('heading', { name: 'Administração' }),
+      screen.getByRole('heading', { name: 'Administração' }),
     ).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Categorias' })).toHaveAttribute(
       'aria-current',

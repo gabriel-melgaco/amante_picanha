@@ -3,6 +3,7 @@ import { Link, Navigate, useLocation } from 'react-router-dom'
 import { useAuth } from '../auth/useAuth.js'
 import { fetchAdminAccess } from '../api/accounts.js'
 import AccountLayout from '../components/AccountLayout.jsx'
+import AdminLayout from '../components/AdminLayout.jsx'
 import AuthAlert from '../components/AuthAlert.jsx'
 import ManagementCategories from './ManagementCategories.jsx'
 
@@ -206,39 +207,25 @@ export default function Management() {
   }
 
   return (
-    <AccountLayout
-      title="Administração"
-      intro="Área administrativa da Amante Picanha."
-      wide
-      footer={(
-        <p>
-          <Link className="account-link" to="/account">Minha conta</Link>
-          {' · '}
-          <Link className="account-link" to="/">Voltar ao catálogo</Link>
-        </p>
-      )}
+    <AdminLayout
+      user={user}
+      section={showCategories ? 'categories' : 'overview'}
     >
-      <div className="account-meta">
-        <p><strong>{user?.display_name}</strong></p>
-        {user?.display_name !== user?.email && <p>{user?.email}</p>}
-      </div>
-      <nav className="management-nav" aria-label="Seções administrativas">
-        <Link
-          className="account-link"
-          to="/management"
-          aria-current={showCategories ? undefined : 'page'}
-        >
-          Visão geral
-        </Link>
-        <Link
-          className="account-link"
-          to="/management/categories"
-          aria-current={showCategories ? 'page' : undefined}
-        >
-          Categorias
-        </Link>
-      </nav>
-      {showCategories && <ManagementCategories />}
-    </AccountLayout>
+      {showCategories ? (
+        <ManagementCategories />
+      ) : (
+        <section className="admin-overview" aria-labelledby="admin-overview-title">
+          <p className="eyebrow">Painel administrativo</p>
+          <h2 id="admin-overview-title">Visão geral</h2>
+          <p>
+            Administre a árvore de categorias do catálogo. Inativas continuam
+            disponíveis aqui, mesmo quando bloqueadas por uma categoria superior.
+          </p>
+          <Link className="account-submit account-submit--link" to="/management/categories">
+            Gerenciar categorias
+          </Link>
+        </section>
+      )}
+    </AdminLayout>
   )
 }

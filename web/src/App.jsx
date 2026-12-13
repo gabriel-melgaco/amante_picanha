@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Navigate, Route, Routes, useNavigate } from 'react-router-dom'
+import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import SvgDefs from './components/SvgDefs.jsx'
 import Nav from './components/Nav.jsx'
 import CartDialog from './components/CartDialog.jsx'
@@ -29,6 +29,12 @@ export default function App() {
   const [search, setSearch] = useState(null)
   const [accountOpen, setAccountOpen] = useState(false)
   const navigate = useNavigate()
+  const { pathname } = useLocation()
+  const normalizedPath = pathname.replace(/\/+$/, '')
+  const adminRoute = (
+    normalizedPath === '/management'
+    || normalizedPath.startsWith('/management/')
+  )
 
   function handleSearch(query) {
     if (!query.trim()) return
@@ -43,13 +49,15 @@ export default function App() {
     <CartProvider products={products} productsLoaded={status === 'success'}>
       <AuthProvider>
         <SvgDefs />
-        <Nav
-          onSearch={handleSearch}
-          search={search}
-          onOpenAccount={() => setAccountOpen(true)}
-          categories={categories}
-          categoriesStatus={categoriesStatus}
-        />
+        {!adminRoute && (
+          <Nav
+            onSearch={handleSearch}
+            search={search}
+            onOpenAccount={() => setAccountOpen(true)}
+            categories={categories}
+            categoriesStatus={categoriesStatus}
+          />
+        )}
         <Routes>
           <Route
             path="/"

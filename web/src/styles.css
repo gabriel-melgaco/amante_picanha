@@ -339,7 +339,31 @@ html:has(#account-panel[open]){overflow:hidden}
   nav .links{gap:.35rem;font-size:.64rem}
   .nav-search{flex-basis:100%}
 }
-.management-nav{position:static;inset:auto;z-index:auto;display:flex;flex-wrap:wrap;justify-content:flex-start;align-items:center;gap:.75rem 1.25rem;margin-top:1.1rem;padding:1rem 0 0;border-top:1px solid var(--line);background:none;font-size:.86rem;letter-spacing:normal;text-transform:none}
+.admin-shell{min-height:100dvh;width:100%;background:radial-gradient(ellipse at 82% 0,rgba(71,111,144,.22),transparent 46%),var(--bg)}
+.admin-topbar{position:sticky;top:0;z-index:6;display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:1rem 2rem;padding:calc(1rem + env(safe-area-inset-top,0px)) clamp(1rem,3vw,2.5rem) 1rem;border-bottom:1px solid var(--line);background:rgba(21,34,46,.94);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px)}
+.admin-brand .eyebrow{margin-bottom:.2rem}
+.admin-brand h1{font:500 clamp(1.7rem,3vw,2.35rem)/1.05 'Cormorant Garamond',Georgia,serif;letter-spacing:-.01em}
+.admin-nav{position:static;inset:auto;z-index:auto;display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:.35rem;padding:0;background:none;font-size:.72rem;letter-spacing:.1em;text-transform:uppercase}
+.admin-nav a{padding:.55rem .9rem;border:1px solid transparent;border-radius:999px;color:var(--mut);text-decoration:none}
+.admin-nav a:hover,.admin-nav a:focus-visible{border-color:var(--line);color:var(--fg)}
+.admin-nav a[aria-current='page']{border-color:var(--line);background:var(--surface);color:var(--fg)}
+.admin-account{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:.35rem .9rem;font-size:.78rem;color:var(--mut)}
+.admin-account-name{color:var(--fg);font-weight:500}
+.admin-account-email{font-size:.72rem}
+.admin-account a{color:var(--accent);text-underline-offset:.2em}
+.admin-account a:hover,.admin-account a:focus-visible{color:var(--fg)}
+.admin-main{width:100%;padding:clamp(1.25rem,2.5vw,2.5rem) clamp(1rem,3vw,2.5rem) clamp(2rem,4vw,3rem)}
+.admin-main .account-section{margin-top:0;padding-top:0;border-top:0}
+.admin-main .account-toolbar h2{font-size:clamp(1.8rem,3vw,2.6rem)}
+.admin-main .category-form{max-width:72rem}
+.admin-main .category-list{gap:1rem}
+.admin-main .category-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:1rem 2rem;align-items:start;padding:1.1rem 1.25rem}
+.admin-main .category-row-actions{justify-content:flex-end;margin-top:0;max-width:30rem}
+.admin-main .category-badges{justify-content:flex-end;max-width:26rem}
+.admin-overview{max-width:64rem;padding:clamp(1.5rem,3vw,2.5rem);border:1px solid var(--line);border-radius:.75rem;background:linear-gradient(160deg,rgba(34,53,68,.96),rgba(21,34,46,.98));box-shadow:0 18px 50px rgba(0,0,0,.22)}
+.admin-overview h2{font:500 clamp(1.8rem,3vw,2.5rem)/1.1 'Cormorant Garamond',Georgia,serif}
+.admin-overview p{margin-top:.7rem;max-width:52rem;color:var(--mut);line-height:1.65}
+.admin-overview .account-submit{margin-top:1.4rem}
 .management-nav a[aria-current='page']{color:var(--fg);text-decoration:none}
 .category-toolbar{display:flex;flex-wrap:wrap;align-items:flex-end;gap:1rem;margin-top:1.4rem}
 .category-toolbar .field{flex:1 1 16rem}
@@ -364,4 +388,14 @@ html:has(#account-panel[open]){overflow:hidden}
   .category-row-main{flex-direction:column}
   .category-badges{max-width:none}
   .category-toolbar .field-hint{margin:0}
+}
+@media(max-width:900px){
+  .admin-topbar{grid-template-columns:1fr}
+  .admin-nav{justify-content:flex-start}
+  .admin-account{justify-content:flex-start}
+}
+@media(max-width:560px){
+  .admin-main .category-row{grid-template-columns:1fr}
+  .admin-main .category-row-actions,.admin-main .category-badges{justify-content:flex-start;max-width:none}
+  .admin-account{font-size:.74rem}
 }

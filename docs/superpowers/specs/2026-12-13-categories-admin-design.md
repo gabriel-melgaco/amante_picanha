@@ -128,6 +128,9 @@ no-op; nenhuma execução apaga dados administrativos.
 
 ## Administração React
 
+- As rotas `/management*` usam um shell administrativo de largura total, com
+  menu superior próprio (Visão geral, Categorias, Minha conta e Voltar ao
+  catálogo). O menu público do catálogo não é renderizado nessas rotas.
 - `Management` mantém o gate de `/api/accounts/admin/access/` em acesso
   direto e ganha navegação “Visão geral” / “Categorias”.
 - `/management/categories` usa o mesmo gate e lista a árvore com caminho,
