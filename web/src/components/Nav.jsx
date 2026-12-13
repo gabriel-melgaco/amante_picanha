@@ -23,7 +23,7 @@ export default function Nav({ onSearch, search, onOpenAccount }) {
   }
 
   return (
-    <nav><Link className="logo" to="/"><img src={logo} alt="Amante da Picanha — início" width="744" height="272" /></Link><span className="links"><Link to="/#facas">Facas</Link><Link to="/#tabuas">Tábuas</Link><Link to="/#diversos">Diversos</Link>
+    <nav><Link className="logo" to="/"><img src={logo} alt="Amante da Picanha — início" width="744" height="272" /></Link><span className="links"><Link to="/" onClick={() => window.scrollTo({ top: 0 })}>Home</Link><Link to="/#facas">Facas</Link><Link to="/#tabuas">Tábuas</Link><Link to="/#diversos">Diversos</Link>
       <form className="nav-search" role="search" onSubmit={handleSubmit}>
         <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
           <circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" />

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import BackToTop from '../components/BackToTop.jsx'
 import Backdrop from '../components/Backdrop.jsx'
 import Catalog from '../components/Catalog.jsx'
 import Chapters from '../components/Chapters.jsx'
@@ -27,6 +28,7 @@ export default function HomePage({ products, status, retry, search }) {
       <HashScroller ready={status === 'success'} />
       <main id="story" />
       <Catalog products={products} status={status} retry={retry} searchHit={search?.result} />
+      <BackToTop />
     </>
   )
 }

@@ -52,6 +52,7 @@ describe('Nav', () => {
 
     expect(screen.getByRole('searchbox', { name: 'Buscar produtos' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /Abrir carrinho, 2 itens/ })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Home' })).toHaveAttribute('href', '/')
     expect(screen.getByRole('link', { name: 'Facas' })).toHaveAttribute('href', '/#facas')
     expect(screen.getByRole('link', { name: 'Tábuas' })).toHaveAttribute('href', '/#tabuas')
     expect(screen.getByRole('link', { name: 'Diversos' })).toHaveAttribute('href', '/#diversos')
