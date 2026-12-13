@@ -105,6 +105,7 @@ jobs:
         with:
           # A guarda de revisão compara ancestrais com o SHA já publicado.
           fetch-depth: 0
+          persist-credentials: false
       - name: Confirm exact checkout
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
@@ -115,7 +116,8 @@ jobs:
           DEPLOY_ENV: production
           COMPOSE_PROJECT: amante_picanha
           GITHUB_RUN_ID: ${{ github.run_id }}
-          # Defaults: ~/amante_picanha, ~/backups/amante_picanha and
-          # ~/.local/state/amante_picanha-deploy. The operational checkout is
-          # never used to build or mutate; its .env is read in place.
+          OPS_DIR: /home/melgaserver/amante_picanha
+          ENV_FILE: /home/melgaserver/amante_picanha/.env
+          BACKUP_DIR: /home/melgaserver/backups/amante_picanha
+          STATE_DIR: /home/melgaserver/.local/state/amante_picanha-deploy
         run: python3 deploy/release.py
