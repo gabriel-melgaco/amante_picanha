@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
+import logo from '../../../assets/logo.png'
 
 function OverviewIcon() {
   return (
@@ -58,6 +59,14 @@ export default function AdminLayout({ user, section, children }) {
   return (
     <div className="admin-shell">
       <header className="admin-mobile-header">
+        <img
+          className="admin-logo admin-logo--mobile"
+          src={logo}
+          alt="Amante da Picanha"
+          width="744"
+          height="272"
+        />
+        <span>Administração</span>
         <button
           type="button"
           className="admin-menu-button"
@@ -68,7 +77,6 @@ export default function AdminLayout({ user, section, children }) {
         >
           {menuOpen ? <CloseIcon /> : <MenuIcon />}
         </button>
-        <span>Administração</span>
       </header>
 
       <div className={menuOpen ? 'admin-layout is-menu-open' : 'admin-layout'}>
@@ -83,7 +91,13 @@ export default function AdminLayout({ user, section, children }) {
           aria-label="Menu administrativo"
         >
           <div className="admin-brand">
-            <p className="eyebrow">Amante Picanha</p>
+            <img
+              className="admin-logo"
+              src={logo}
+              alt="Amante da Picanha"
+              width="744"
+              height="272"
+            />
             <h1>Administração</h1>
             <span>Painel de categorias</span>
           </div>
