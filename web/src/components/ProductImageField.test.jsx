@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, expect, it, vi } from 'vitest'
 import ProductImageField from './ProductImageField.jsx'
@@ -9,8 +9,19 @@ vi.mock('../api/managementProducts.js', () => ({
 
 import { newOperationId } from '../api/managementProducts.js'
 
+function deferred() {
+  let resolve
+  let reject
+  const promise = new Promise((resolveFn, rejectFn) => {
+    resolve = resolveFn
+    reject = rejectFn
+  })
+  return { promise, resolve, reject }
+}
+
 const uploadedImage = {
   id: 1,
+  operation_id: 'operation-1',
   url: '/api/management/products/1/image/?v=1',
   width: 10,
   height: 10,
@@ -21,6 +32,7 @@ const uploadedImage = {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  sessionStorage.clear()
   newOperationId.mockReturnValueOnce('operation-1').mockReturnValue('operation-2')
 })
 
@@ -58,6 +70,162 @@ it('keeps the original operation and file while an upload is uncertain', async (
   expect(onUpload).toHaveBeenNthCalledWith(1, original, 'operation-1')
   expect(onUpload).toHaveBeenNthCalledWith(2, original, 'operation-1')
   expect(await screen.findByText('Imagem enviada.')).toBeInTheDocument()
+})
+
+it('treats an unconfirmable positive response as uncertain and preserves the operation', async () => {
+  const onUpload = vi
+    .fn()
+    .mockResolvedValueOnce({ kind: 'invalid_response', status: 200 })
+    .mockResolvedValueOnce({ kind: 'ok', image: uploadedImage })
+  const user = userEvent.setup()
+  render(
+    <ProductImageField
+      id="product-image"
+      label="Imagem do produto"
+      image={null}
+      recoveryKey="image-recovery-test"
+      onUpload={onUpload}
+      onRefresh={vi.fn()}
+    />,
+  )
+
+  const original = new File(['original'], 'original.png', {
+    type: 'image/png',
+  })
+  await user.upload(screen.getByLabelText('Escolher arquivo'), original)
+  await user.click(screen.getByRole('button', { name: 'Enviar imagem' }))
+
+  expect(
+    await screen.findByText(/Não foi possível confirmar o envio/),
+  ).toBeInTheDocument()
+  expect(screen.getByLabelText('Escolher arquivo')).toBeDisabled()
+  expect(screen.queryByText('Imagem enviada.')).not.toBeInTheDocument()
+
+  await user.click(screen.getByRole('button', { name: 'Verificar envio' }))
+  expect(onUpload).toHaveBeenNthCalledWith(1, original, 'operation-1')
+  expect(onUpload).toHaveBeenNthCalledWith(2, original, 'operation-1')
+  expect(await screen.findByText('Imagem enviada.')).toBeInTheDocument()
+})
+
+it('does not release a new upload while the state refresh is pending or failed', async () => {
+  const refresh = deferred()
+  const onRefresh = vi.fn(() => refresh.promise)
+  const onUpload = vi
+    .fn()
+    .mockResolvedValueOnce({ kind: 'uncertain', status: 0 })
+  const user = userEvent.setup()
+  render(
+    <ProductImageField
+      id="product-image"
+      label="Imagem do produto"
+      image={null}
+      recoveryKey="image-refresh-test"
+      onUpload={onUpload}
+      onRefresh={onRefresh}
+    />,
+  )
+
+  await user.upload(
+    screen.getByLabelText('Escolher arquivo'),
+    new File(['x'], 'x.png', { type: 'image/png' }),
+  )
+  await user.click(screen.getByRole('button', { name: 'Enviar imagem' }))
+  await screen.findByText(/Não foi possível confirmar o envio/)
+  expect(
+    screen.getByRole('button', { name: 'Iniciar novo envio' }),
+  ).toBeDisabled()
+
+  await user.click(screen.getByRole('button', { name: 'Consultar estado' }))
+  expect(
+    screen.getByRole('button', { name: 'Iniciar novo envio' }),
+  ).toBeDisabled()
+  expect(screen.queryByText(/Envio confirmado/)).not.toBeInTheDocument()
+
+  refresh.resolve({ kind: 'server', status: 500 })
+  await waitFor(() => {
+    expect(
+      screen.getByRole('button', { name: 'Iniciar novo envio' }),
+    ).toBeDisabled()
+  })
+  expect(screen.queryByText(/Envio confirmado/)).not.toBeInTheDocument()
+})
+
+it('restores an uncertain image marker after remount without pretending the file exists', async () => {
+  const onUpload = vi.fn().mockResolvedValueOnce({ kind: 'uncertain', status: 0 })
+  const onRefresh = vi.fn()
+  const user = userEvent.setup()
+  const view = render(
+    <ProductImageField
+      id="product-image"
+      label="Imagem do produto"
+      image={null}
+      recoveryKey="image-reload-test"
+      onUpload={onUpload}
+      onRefresh={onRefresh}
+    />,
+  )
+
+  await user.upload(
+    screen.getByLabelText('Escolher arquivo'),
+    new File(['x'], 'x.png', { type: 'image/png' }),
+  )
+  await user.click(screen.getByRole('button', { name: 'Enviar imagem' }))
+  await screen.findByText(/Não foi possível confirmar o envio/)
+  view.unmount()
+
+  render(
+    <ProductImageField
+      id="product-image"
+      label="Imagem do produto"
+      image={null}
+      recoveryKey="image-reload-test"
+      onUpload={vi.fn()}
+      onRefresh={onRefresh}
+    />,
+  )
+
+  expect(
+    screen.getByText(/arquivo original não está mais disponível/i),
+  ).toBeInTheDocument()
+  expect(
+    screen.queryByRole('button', { name: 'Verificar envio' }),
+  ).not.toBeInTheDocument()
+  expect(
+    screen.getByRole('button', { name: 'Iniciar novo envio' }),
+  ).toBeDisabled()
+  expect(onUpload).toHaveBeenCalledTimes(1)
+})
+
+it('confirms an operation only when the refreshed image carries its operation id', async () => {
+  const onUpload = vi.fn().mockResolvedValueOnce({ kind: 'uncertain', status: 0 })
+  const onRefresh = vi.fn().mockResolvedValue({
+    kind: 'ok',
+    image: uploadedImage,
+  })
+  const user = userEvent.setup()
+  render(
+    <ProductImageField
+      id="product-image"
+      label="Imagem do produto"
+      image={null}
+      recoveryKey="image-confirm-test"
+      onUpload={onUpload}
+      onRefresh={onRefresh}
+    />,
+  )
+
+  await user.upload(
+    screen.getByLabelText('Escolher arquivo'),
+    new File(['x'], 'x.png', { type: 'image/png' }),
+  )
+  await user.click(screen.getByRole('button', { name: 'Enviar imagem' }))
+  await screen.findByText(/Não foi possível confirmar o envio/)
+  await user.click(screen.getByRole('button', { name: 'Consultar estado' }))
+
+  expect(await screen.findByText(/Envio confirmado/)).toBeInTheDocument()
+  expect(
+    screen.queryByRole('button', { name: 'Iniciar novo envio' }),
+  ).not.toBeInTheDocument()
 })
 
 it('starts a new upload operation only after explicit confirmation', async () => {

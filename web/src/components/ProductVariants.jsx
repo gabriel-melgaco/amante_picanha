@@ -8,6 +8,7 @@ import FormField from './FormField.jsx'
 import ProductImageField from './ProductImageField.jsx'
 import StockMovementDialog from './StockMovementDialog.jsx'
 import { adminErrorMessage, fieldText } from './managementMessages.js'
+import { imageRecoveryKey } from '../lib/adminRecovery.js'
 
 function attributesToText(attributes) {
   return Object.entries(attributes || {})
@@ -33,9 +34,11 @@ function parseAttributes(text) {
 }
 
 export default function ProductVariants({
+  userId,
   product,
   disabled = false,
   onChanged,
+  refreshProduct,
   onMessage,
 }) {
   const [form, setForm] = useState(null)
@@ -43,6 +46,7 @@ export default function ProductVariants({
   const [pending, setPending] = useState(false)
   const [stock, setStock] = useState(null)
   const formToken = useRef(0)
+  const imageEpoch = useRef(0)
   const formRef = useRef(null)
   const focusErrors = useRef(false)
   const mounted = useRef(true)
@@ -75,6 +79,7 @@ export default function ProductVariants({
   function startCreate() {
     if (pending || disabled) return
     formToken.current += 1
+    imageEpoch.current += 1
     focusErrors.current = false
     setForm({
       token: formToken.current,
@@ -91,6 +96,7 @@ export default function ProductVariants({
   function startEdit(variant) {
     if (pending || disabled) return
     formToken.current += 1
+    imageEpoch.current += 1
     focusErrors.current = false
     setForm({
       token: formToken.current,
@@ -107,6 +113,7 @@ export default function ProductVariants({
   function closeForm() {
     if (pending) return
     formToken.current = 0
+    imageEpoch.current += 1
     focusErrors.current = false
     setForm(null)
     setFormErrors({})
@@ -202,20 +209,39 @@ export default function ProductVariants({
     const requestedProductId = product.id
     const requestedVariantId = form.id
     const requestedToken = form.token
+    const epoch = imageEpoch.current + 1
+    imageEpoch.current = epoch
     const result = await uploadVariantImage(
       requestedProductId, requestedVariantId, file, operationId,
     )
-    if (result.kind === 'ok' && mounted.current) {
+    if (
+      result.kind === 'ok'
+      && mounted.current
+      && imageEpoch.current === epoch
+      && formToken.current === requestedToken
+    ) {
       setForm(current => (
         current
         && current.id === requestedVariantId
-        && formToken.current === requestedToken
           ? { ...current, image: result.image }
           : current
       ))
       onChanged()
     }
     return result
+  }
+
+  async function refreshVariantImage() {
+    if (!refreshProduct || !form?.id) return { kind: 'idle', status: 0 }
+    const requestedId = form.id
+    const requestedToken = form.token
+    const result = await refreshProduct()
+    if (!mounted.current || formToken.current !== requestedToken) {
+      return { kind: 'aborted', status: 0 }
+    }
+    if (result.kind !== 'ok') return result
+    const variant = result.product.variants.find(item => item.id === requestedId)
+    return { kind: 'ok', image: variant?.image ?? null }
   }
 
   function openStock(variant, tab = 'move') {
@@ -303,8 +329,9 @@ export default function ProductVariants({
               label={`Imagem da variante ${form.sku}`}
               image={form.image}
               disabled={pending}
+              recoveryKey={imageRecoveryKey(userId, product.id, form.id)}
               onUpload={uploadImage}
-              onRefresh={onChanged}
+              onRefresh={refreshProduct ? refreshVariantImage : undefined}
             />
           )}
 
@@ -406,6 +433,7 @@ export default function ProductVariants({
 
       {stock && stockVariant && (
         <StockMovementDialog
+          userId={userId}
           productId={product.id}
           variant={stockVariant}
           initialTab={stock.tab}

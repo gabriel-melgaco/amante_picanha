@@ -1,23 +1,52 @@
 import { useEffect, useRef, useState } from 'react'
 import { newOperationId } from '../api/managementProducts.js'
+import {
+  clearRecovery,
+  readRecovery,
+  writeRecovery,
+} from '../lib/adminRecovery.js'
 import AuthAlert from './AuthAlert.jsx'
-import { fieldText } from './managementMessages.js'
+import { adminErrorMessage, fieldText } from './managementMessages.js'
+
+function restoredMessage() {
+  return (
+    'Há um envio anterior não confirmado para este item. Após recarregar, '
+    + 'o arquivo original não está mais disponível. Consulte a imagem atual '
+    + 'e só inicie outro envio explicitamente depois de conferir o estado.'
+  )
+}
+
+function validStoredRecovery(value) {
+  if (!value || typeof value !== 'object') return null
+  if (typeof value.operationId !== 'string') return null
+  return value
+}
 
 export default function ProductImageField({
   id,
   label,
   image,
   disabled = false,
+  recoveryKey,
   onUpload,
   onRefresh,
 }) {
+  const [storedRecovery] = useState(
+    () => validStoredRecovery(readRecovery(recoveryKey)),
+  )
   const [file, setFile] = useState(null)
   const [pending, setPending] = useState(false)
-  const [error, setError] = useState(null)
+  const [error, setError] = useState(
+    () => (storedRecovery ? restoredMessage() : null),
+  )
   const [success, setSuccess] = useState(null)
-  const [recovery, setRecovery] = useState(null)
+  const [recovery, setRecovery] = useState(
+    () => (storedRecovery ? 'restored' : null),
+  )
   const [confirmNew, setConfirmNew] = useState(false)
-  const operation = useRef(null)
+  const [stateChecked, setStateChecked] = useState(false)
+  const [refreshing, setRefreshing] = useState(false)
+  const operation = useRef(storedRecovery?.operationId ?? null)
   const submittedFile = useRef(null)
   const input = useRef(null)
   const mounted = useRef(true)
@@ -28,6 +57,7 @@ export default function ProductImageField({
   }, [])
 
   const frozen = recovery !== null
+  const restored = recovery === 'restored'
 
   function choose(event) {
     if (disabled || pending || frozen) return
@@ -38,24 +68,55 @@ export default function ProductImageField({
     setSuccess(null)
   }
 
-  function resetOperation() {
+  function finishOperation() {
+    clearRecovery(recoveryKey)
     operation.current = null
     submittedFile.current = null
     setFile(null)
     setRecovery(null)
     setConfirmNew(false)
+    setStateChecked(false)
     setError(null)
     setSuccess(null)
     if (input.current) input.current.value = ''
   }
 
   async function refreshState() {
-    if (!onRefresh) return
-    await onRefresh()
+    if (!onRefresh || refreshing) return
+    setRefreshing(true)
+    setError(null)
+    setSuccess(null)
+    let result
+    try {
+      result = await onRefresh()
+    } catch {
+      result = { kind: 'network', status: 0 }
+    }
     if (!mounted.current) return
-    setSuccess(
-      'Consulta solicitada. Aguarde a atualização da imagem atual '
-      + 'antes de iniciar outro envio.',
+    setRefreshing(false)
+
+    if (result?.kind !== 'ok') {
+      setStateChecked(false)
+      setError(
+        result?.kind === 'aborted'
+          ? 'A consulta não foi concluída. Nenhum novo envio foi liberado.'
+          : adminErrorMessage(result?.kind),
+      )
+      return
+    }
+
+    setStateChecked(true)
+    if (result.image?.operation_id === operation.current) {
+      finishOperation()
+      setSuccess(
+        'Envio confirmado: a imagem atual corresponde à operação pendente.',
+      )
+      return
+    }
+    setError(
+      'A imagem atual não corresponde à operação pendente. Se o envio '
+      + 'original ainda estiver em andamento, aguarde e consulte novamente. '
+      + 'Só inicie outro envio após confirmar explicitamente o estado.',
     )
   }
 
@@ -65,6 +126,10 @@ export default function ProductImageField({
     operation.current ||= newOperationId()
     submittedFile.current ||= file
     const uploadFile = submittedFile.current
+    writeRecovery(recoveryKey, {
+      operationId: operation.current,
+      fileName: uploadFile.name,
+    })
     setPending(true)
     setError(null)
     setSuccess(null)
@@ -79,7 +144,7 @@ export default function ProductImageField({
     setPending(false)
 
     if (result.kind === 'ok') {
-      resetOperation()
+      finishOperation()
       setSuccess('Imagem enviada.')
       return
     }
@@ -88,8 +153,10 @@ export default function ProductImageField({
       result.kind === 'uncertain'
       || result.kind === 'network'
       || result.kind === 'timeout'
+      || result.kind === 'invalid_response'
     ) {
       setRecovery('uncertain')
+      setStateChecked(false)
       setError(
         'Não foi possível confirmar o envio. A imagem pode ter sido salva. '
         + 'O arquivo e a operação originais estão preservados; use '
@@ -99,6 +166,7 @@ export default function ProductImageField({
     }
     if (result.kind === 'operation_conflict') {
       setRecovery('conflict')
+      setStateChecked(false)
       setError(
         'Esta operação já foi usada com outra imagem. O envio não foi '
         + 'confirmado. Consulte a imagem atual e inicie um novo envio '
@@ -108,6 +176,7 @@ export default function ProductImageField({
     }
     if (result.kind === 'image_replaced') {
       setRecovery('replaced')
+      setStateChecked(false)
       setError(
         'A imagem anterior foi substituída por outra imagem. A imagem atual '
         + 'pode ser diferente deste arquivo. Consulte o estado atual e '
@@ -116,7 +185,7 @@ export default function ProductImageField({
       return
     }
 
-    resetOperation()
+    finishOperation()
     if (result.kind === 'validation') {
       setError(
         fieldText(result.fields?.image)
@@ -134,6 +203,13 @@ export default function ProductImageField({
     }
     setError('Não foi possível enviar a imagem.')
   }
+
+  const newDisabled = (
+    pending
+    || disabled
+    || refreshing
+    || (Boolean(onRefresh) && !stateChecked)
+  )
 
   return (
     <div className="product-image-field">
@@ -166,6 +242,11 @@ export default function ProductImageField({
           {file && (
             <p className="field-hint" aria-live="polite">{file.name}</p>
           )}
+          {restored && (
+            <p className="field-hint">
+              O arquivo original não pode ser recuperado após recarregar.
+            </p>
+          )}
           {!frozen && (
             <button
               className="account-secondary"
@@ -178,7 +259,7 @@ export default function ProductImageField({
           )}
           {frozen && (
             <>
-              {recovery === 'uncertain' && (
+              {recovery === 'uncertain' && file && (
                 <button
                   className="account-secondary"
                   type="button"
@@ -193,9 +274,9 @@ export default function ProductImageField({
                   className="account-secondary"
                   type="button"
                   onClick={refreshState}
-                  disabled={pending || disabled}
+                  disabled={pending || disabled || refreshing}
                 >
-                  Consultar estado
+                  {refreshing ? 'Consultando…' : 'Consultar estado'}
                 </button>
               )}
               <button
@@ -205,7 +286,7 @@ export default function ProductImageField({
                   setConfirmNew(true)
                   setError(null)
                 }}
-                disabled={pending || disabled}
+                disabled={newDisabled}
               >
                 Iniciar novo envio
               </button>
@@ -229,7 +310,7 @@ export default function ProductImageField({
                 <button
                   className="account-submit"
                   type="button"
-                  onClick={resetOperation}
+                  onClick={finishOperation}
                   disabled={pending}
                 >
                   Confirmar novo envio

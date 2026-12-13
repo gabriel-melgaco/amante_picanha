@@ -7,6 +7,7 @@ import {
 import AuthAlert from './AuthAlert.jsx'
 import FormField from './FormField.jsx'
 import { adminErrorMessage, fieldText } from './managementMessages.js'
+import { clearRecovery, readRecovery, stockRecoveryKey, writeRecovery } from '../lib/adminRecovery.js'
 
 const TYPE_LABELS = {
   in: 'Entrada',
@@ -18,7 +19,52 @@ function signed(value) {
   return value > 0 ? `+${value}` : String(value)
 }
 
+function validStoredRecovery(value) {
+  if (!value || typeof value !== 'object') return null
+  const payload = value.payload
+  if (!payload || typeof payload !== 'object') return null
+  if (typeof payload.operation_id !== 'string') return null
+  if (!['in', 'out', 'adjust'].includes(payload.type)) return null
+  if (typeof payload.reason !== 'string') return null
+  if (payload.type === 'adjust') {
+    if (!Number.isInteger(payload.target_balance) || payload.target_balance < 0) {
+      return null
+    }
+  } else if (!Number.isInteger(payload.quantity) || payload.quantity < 1) {
+    return null
+  }
+  if (
+    !Number.isInteger(value.previous)
+    || !Number.isInteger(value.delta)
+    || !Number.isInteger(value.estimated)
+  ) {
+    return null
+  }
+  return value
+}
+
+function restoredAlert(kind) {
+  if (kind === 'conflict') {
+    return {
+      tone: 'error',
+      text:
+        'Recuperação pendente restaurada: esta operação já foi usada com '
+        + 'outros dados e pode existir movimento registrado. Consulte o '
+        + 'histórico e o saldo atual. Nenhum novo movimento será iniciado '
+        + 'automaticamente.',
+    }
+  }
+  return {
+    tone: 'error',
+    text:
+      'Recuperação pendente restaurada: o movimento pode ter sido '
+      + 'registrado. O formulário está bloqueado. Verifique novamente ou '
+      + 'consulte o histórico e o saldo atual.',
+  }
+}
+
 export default function StockMovementDialog({
+  userId,
   productId,
   variant,
   initialTab = 'move',
@@ -26,17 +72,48 @@ export default function StockMovementDialog({
   onChanged,
   onMessage,
 }) {
+  const recoveryKey = stockRecoveryKey(userId, productId, variant.id)
+  const [storedRecovery] = useState(
+    () => validStoredRecovery(readRecovery(recoveryKey)),
+  )
   const [tab, setTab] = useState(initialTab)
-  const [type, setType] = useState('in')
-  const [quantity, setQuantity] = useState('1')
-  const [target, setTarget] = useState(String(variant.stock_quantity))
-  const [reason, setReason] = useState('')
+  const [type, setType] = useState(
+    () => storedRecovery?.payload.type ?? 'in',
+  )
+  const [quantity, setQuantity] = useState(() => (
+    storedRecovery && storedRecovery.payload.type !== 'adjust'
+      ? String(storedRecovery.payload.quantity)
+      : '1'
+  ))
+  const [target, setTarget] = useState(() => (
+    storedRecovery && storedRecovery.payload.type === 'adjust'
+      ? String(storedRecovery.payload.target_balance)
+      : String(variant.stock_quantity)
+  ))
+  const [reason, setReason] = useState(
+    () => storedRecovery?.payload.reason ?? '',
+  )
   const [errors, setErrors] = useState({})
   const [pending, setPending] = useState(false)
-  const [alert, setAlert] = useState(null)
-  const [recovery, setRecovery] = useState(null)
+  const [alert, setAlert] = useState(
+    () => (storedRecovery ? restoredAlert(storedRecovery.kind) : null),
+  )
+  const [recovery, setRecovery] = useState(() => (
+    storedRecovery
+      ? {
+        kind: storedRecovery.kind === 'conflict' ? 'conflict' : 'uncertain',
+        payload: storedRecovery.payload,
+        previous: storedRecovery.previous,
+        delta: storedRecovery.delta,
+        estimated: storedRecovery.estimated,
+        restored: true,
+      }
+      : null
+  ))
   const [confirmNew, setConfirmNew] = useState(false)
-  const operation = useRef(newOperationId())
+  const operation = useRef(
+    storedRecovery?.payload.operation_id ?? newOperationId(),
+  )
   const dialog = useRef(null)
   const mounted = useRef(true)
 
@@ -190,6 +267,13 @@ export default function StockMovementDialog({
     setPending(true)
     setErrors({})
     setAlert(null)
+    writeRecovery(recoveryKey, {
+      kind: recovery?.kind ?? 'pending',
+      payload,
+      previous: snapshot.previous,
+      delta: snapshot.delta,
+      estimated: snapshot.estimated,
+    })
     let result
     try {
       result = await recordMovement(productId, variant.id, payload)
@@ -200,6 +284,7 @@ export default function StockMovementDialog({
     setPending(false)
 
     if (result.kind === 'ok') {
+      clearRecovery(recoveryKey)
       setRecovery(null)
       setConfirmNew(false)
       onChanged()
@@ -214,6 +299,7 @@ export default function StockMovementDialog({
     }
     if (result.kind === 'aborted') return
     if (result.kind === 'validation') {
+      clearRecovery(recoveryKey)
       setRecovery(null)
       setErrors(result.fields ?? {})
       if (result.fields?.operation_id) operation.current = newOperationId()
@@ -221,6 +307,7 @@ export default function StockMovementDialog({
       return
     }
     if (result.kind === 'insufficient_stock') {
+      clearRecovery(recoveryKey)
       setRecovery(null)
       setErrors({
         quantity: `Saldo insuficiente (disponível: ${result.available ?? previous}).`,
@@ -232,11 +319,13 @@ export default function StockMovementDialog({
       return
     }
     if (result.kind === 'operation_conflict') {
-      setRecovery({
+      const nextRecovery = {
         kind: 'conflict',
         payload,
         ...snapshot,
-      })
+      }
+      setRecovery(nextRecovery)
+      writeRecovery(recoveryKey, nextRecovery)
       setConfirmNew(false)
       onChanged()
       setAlert({
@@ -252,12 +341,15 @@ export default function StockMovementDialog({
       result.kind === 'uncertain'
       || result.kind === 'network'
       || result.kind === 'timeout'
+      || result.kind === 'invalid_response'
     ) {
-      setRecovery({
+      const nextRecovery = {
         kind: 'uncertain',
         payload,
         ...snapshot,
-      })
+      }
+      setRecovery(nextRecovery)
+      writeRecovery(recoveryKey, nextRecovery)
       setConfirmNew(false)
       onChanged()
       setAlert({
@@ -277,6 +369,7 @@ export default function StockMovementDialog({
   }
 
   function startNewMovement() {
+    clearRecovery(recoveryKey)
     operation.current = newOperationId()
     setRecovery(null)
     setConfirmNew(false)

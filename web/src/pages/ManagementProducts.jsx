@@ -13,11 +13,12 @@ import FormField from '../components/FormField.jsx'
 import ProductImageField from '../components/ProductImageField.jsx'
 import ProductVariants from '../components/ProductVariants.jsx'
 import { adminErrorMessage, fieldText } from '../components/managementMessages.js'
+import { imageRecoveryKey } from '../lib/adminRecovery.js'
 
 const PAGE_SIZE = 20
 
 export default function ManagementProducts() {
-  const { refresh } = useAuth()
+  const { refresh, user } = useAuth()
   const [categories, setCategories] = useState([])
   const [categoriesStatus, setCategoriesStatus] = useState('loading')
   const [categoriesError, setCategoriesError] = useState(null)
@@ -39,9 +40,10 @@ export default function ManagementProducts() {
   const [selected, setSelected] = useState(null)
   const [selectedStatus, setSelectedStatus] = useState('idle')
   const [selectedError, setSelectedError] = useState(null)
-  const [selectedAttempt, setSelectedAttempt] = useState(0)
   const request = useRef(null)
   const detailRequest = useRef(null)
+  const selectedIdRef = useRef(null)
+  const imageEpoch = useRef(0)
   const formRef = useRef(null)
   const formToken = useRef(0)
   const focusErrors = useRef(false)
@@ -145,7 +147,7 @@ export default function ManagementProducts() {
       },
     )
     return () => controller.abort()
-  }, [selectedId, selectedAttempt, refresh])
+  }, [selectedId, refresh])
 
   useEffect(() => {
     if (!focusErrors.current || !Object.keys(formErrors).length) return
@@ -170,23 +172,64 @@ export default function ManagementProducts() {
     setAttempt(value => value + 1)
   }
 
+  async function refreshSelectedNow() {
+    const requestedId = selectedIdRef.current
+    if (!requestedId) return { kind: 'idle', status: 0 }
+    detailRequest.current?.abort()
+    const controller = new AbortController()
+    detailRequest.current = controller
+    let result
+    try {
+      result = await fetchProduct(requestedId, { signal: controller.signal })
+    } catch {
+      result = { kind: 'network', status: 0 }
+    }
+    if (
+      !mounted.current
+      || controller.signal.aborted
+      || selectedIdRef.current !== requestedId
+    ) {
+      return { kind: 'aborted', status: 0 }
+    }
+    if (result.kind === 'ok') {
+      setSelected(result.product)
+      setSelectedStatus('ready')
+      setSelectedError(null)
+      return { kind: 'ok', product: result.product }
+    }
+    setSelectedError(result)
+    setSelectedStatus(current => (current === 'ready' ? 'ready' : 'error'))
+    if (result.kind === 'anonymous') refresh({ quiet: true })
+    return result
+  }
+
   function reloadSelected() {
-    setSelectedAttempt(value => value + 1)
+    return refreshSelectedNow()
   }
 
   function handleChanged() {
     reload()
-    reloadSelected()
+    return refreshSelectedNow()
   }
 
   function selectProduct(product) {
+    imageEpoch.current += 1
+    selectedIdRef.current = product.id
     if (selectedId === product.id) {
-      reloadSelected()
+      refreshSelectedNow()
       return
     }
     setSelectedId(product.id)
     setSelected(null)
     setSelectedStatus('loading')
+  }
+
+  function closeSelected() {
+    imageEpoch.current += 1
+    selectedIdRef.current = null
+    setSelectedId(null)
+    setSelected(null)
+    setSelectedStatus('idle')
   }
 
   function startCreate() {
@@ -278,6 +321,8 @@ export default function ManagementProducts() {
       formToken.current = 0
       setForm(null)
       setFormErrors({})
+      imageEpoch.current += 1
+      selectedIdRef.current = result.product.id
       setSelected(result.product)
       setSelectedId(result.product.id)
       setSelectedStatus('ready')
@@ -322,10 +367,16 @@ export default function ManagementProducts() {
 
   async function uploadImage(file, operationId) {
     const requestedId = selected.id
+    const epoch = imageEpoch.current + 1
+    imageEpoch.current = epoch
     const result = await uploadProductImage(
       requestedId, file, operationId,
     )
-    if (result.kind === 'ok') {
+    if (
+      result.kind === 'ok'
+      && imageEpoch.current === epoch
+      && selectedIdRef.current === requestedId
+    ) {
       setSelected(current => (
         current && current.id === requestedId
           ? { ...current, image: result.image }
@@ -334,6 +385,12 @@ export default function ManagementProducts() {
       reload()
     }
     return result
+  }
+
+  async function refreshProductImage() {
+    const result = await refreshSelectedNow()
+    if (result.kind !== 'ok') return result
+    return { kind: 'ok', image: result.product.image }
   }
 
   return (
@@ -604,11 +661,7 @@ export default function ManagementProducts() {
                 <button
                   className="account-secondary"
                   type="button"
-                  onClick={() => {
-                    setSelectedId(null)
-                    setSelected(null)
-                    setSelectedStatus('idle')
-                  }}
+                  onClick={closeSelected}
                 >
                   Fechar
                 </button>
@@ -623,14 +676,17 @@ export default function ManagementProducts() {
                 label={`Imagem de ${selected.name}`}
                 image={selected.image}
                 disabled={pending}
+                recoveryKey={imageRecoveryKey(user?.id, selected.id)}
                 onUpload={uploadImage}
-                onRefresh={reloadSelected}
+                onRefresh={refreshProductImage}
               />
               <ProductVariants
                 key={selected.id}
+                userId={user?.id}
                 product={selected}
                 disabled={pending}
                 onChanged={handleChanged}
+                refreshProduct={refreshSelectedNow}
                 onMessage={setAlert}
               />
             </>

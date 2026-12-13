@@ -29,6 +29,7 @@ const category = {
 
 const image = {
   id: 7,
+  operation_id: 'operation-1',
   url: '/api/management/products/1/image/?v=7',
   width: 10,
   height: 10,

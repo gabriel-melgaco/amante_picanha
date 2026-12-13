@@ -317,6 +317,7 @@ def image_payload(asset, url):
         return None
     return {
         "id": asset.pk,
+        "operation_id": str(asset.operation_id),
         "url": url,
         "width": asset.width,
         "height": asset.height,

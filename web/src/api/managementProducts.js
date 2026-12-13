@@ -167,6 +167,7 @@ function validImage(image) {
       image
       && typeof image === 'object'
       && Number.isInteger(image.id)
+      && typeof image.operation_id === 'string'
       && typeof image.url === 'string'
       && Number.isInteger(image.width)
       && Number.isInteger(image.height)

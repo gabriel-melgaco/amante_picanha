@@ -80,6 +80,19 @@ bloqueia a troca de arquivo e só inicia um novo envio após consultar o estado
 atual e confirmar explicitamente. Uploads de produto e variante associam a
 resposta ao ID solicitado; resposta atrasada de outro item é ignorada.
 
+A recuperação de imagem usa um marcador em `sessionStorage` com escopo de
+usuário, produto e variante. O arquivo não é persistido: após reload, a UI diz
+isso explicitamente, exige uma leitura autorizada do detalhe e só libera outro
+upload depois que a consulta termina com sucesso. O payload da imagem inclui
+`operation_id`; se a imagem vigente tiver o mesmo ID, o envio é confirmado. Se
+não tiver, o operador precisa decidir explicitamente por um novo envio.
+
+O estoque usa o mesmo escopo de sessão para guardar `operation_id` e payload.
+Após reload ou fechar/reabrir, o diálogo restaura a operação bloqueada, sem
+reenvio automático. A recuperação é um novo POST idempotente do payload
+original; o servidor é a autoridade e responde replay, conflito ou criação
+única. Respostas 2xx sem payload válido são tratadas como incertas.
+
 Falha de storage vira 503 previsível. Escrita no storage não entra no
 rollback do banco: se o banco falhar depois do save, o arquivo pode ficar
 órfão. O cliente não reenvia sozinho após timeout; reusa o `operation_id`.

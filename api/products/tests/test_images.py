@@ -51,10 +51,14 @@ class ImageApiTests(ProductsAPITestCase):
         )
 
     def test_valid_upload_and_private_serving(self):
-        response = self.upload(self.image_url(self.product.pk))
+        operation = str(uuid.uuid4())
+        response = self.upload(
+            self.image_url(self.product.pk), operation=operation
+        )
         self.assertEqual(response.status_code, 200)
         self.assert_private(response)
         image = response.json()["image"]
+        self.assertEqual(image["operation_id"], operation)
         self.assertEqual(image["content_type"], "image/png")
         self.assertEqual((image["width"], image["height"]), (10, 10))
 
