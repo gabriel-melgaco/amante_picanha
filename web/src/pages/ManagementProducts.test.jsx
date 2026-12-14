@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -280,6 +280,45 @@ describe('ManagementProducts', () => {
     const otherRow = screen.getByText('Produto B').closest('.product-row')
     expect(within(otherRow).getByText('Sem foto')).toBeInTheDocument()
     expect(otherRow.querySelector('img')).not.toBeInTheDocument()
+  })
+
+  it('shows a loading animation on the product thumbnail until the image loads', async () => {
+    fetchProducts.mockResolvedValueOnce({
+      kind: 'ok',
+      products: [{ ...product, image: uploadedImage }],
+      count: 1,
+      page: 1,
+      pages: 1,
+    })
+    renderPage()
+
+    const row = (await screen.findByText('Faca Heineken')).closest('.product-row')
+    const thumb = row.querySelector('.product-thumb')
+    const img = thumb.querySelector('img')
+    expect(img).toHaveAttribute('src', uploadedImage.url)
+    expect(thumb.querySelector('.product-thumb__loading')).toBeInTheDocument()
+
+    fireEvent.load(img)
+    expect(thumb.querySelector('.product-thumb__loading')).not.toBeInTheDocument()
+  })
+
+  it('stops the thumbnail loading state and shows the fallback when the image fails', async () => {
+    fetchProducts.mockResolvedValueOnce({
+      kind: 'ok',
+      products: [{ ...product, image: uploadedImage }],
+      count: 1,
+      page: 1,
+      pages: 1,
+    })
+    renderPage()
+
+    const row = (await screen.findByText('Faca Heineken')).closest('.product-row')
+    const thumb = row.querySelector('.product-thumb')
+    fireEvent.error(thumb.querySelector('img'))
+
+    expect(thumb.querySelector('.product-thumb__loading')).not.toBeInTheDocument()
+    expect(within(thumb).getByText('Sem foto')).toBeInTheDocument()
+    expect(thumb.querySelector('img')).not.toBeInTheDocument()
   })
 
   it('opens product create and edit in a tabbed modal and preserves drafts across tabs', async () => {

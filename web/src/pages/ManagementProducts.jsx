@@ -18,6 +18,30 @@ import { imageRecoveryKey } from '../lib/adminRecovery.js'
 
 const PAGE_SIZE = 20
 
+function ProductThumb({ image }) {
+  const [state, setState] = useState('loading')
+  if (!image || state === 'error') {
+    return (
+      <div className="product-thumb">
+        <span className="product-thumb__empty">Sem foto</span>
+      </div>
+    )
+  }
+  return (
+    <div className="product-thumb">
+      {state === 'loading' && (
+        <span className="product-thumb__loading" aria-hidden="true" />
+      )}
+      <img
+        src={image.url}
+        alt=""
+        onLoad={() => setState('ready')}
+        onError={() => setState('error')}
+      />
+    </div>
+  )
+}
+
 export default function ManagementProducts() {
   const { refresh, user } = useAuth()
   const [categories, setCategories] = useState([])
@@ -471,13 +495,10 @@ export default function ManagementProducts() {
             {products.map(product => (
               <div className="product-row" key={product.id}>
                 <div className="product-identity">
-                  <div className="product-thumb">
-                    {product.image ? (
-                      <img src={product.image.url} alt="" />
-                    ) : (
-                      <span className="product-thumb__empty">Sem foto</span>
-                    )}
-                  </div>
+                  <ProductThumb
+                    key={product.image?.url ?? 'empty'}
+                    image={product.image}
+                  />
                   <div className="product-identity__text">
                     <strong>{product.name}</strong>
                     {product.description && <span>{product.description}</span>}
