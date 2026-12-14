@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import ProductImageField from './ProductImageField.jsx'
 
 vi.mock('../api/managementProducts.js', () => ({
@@ -36,6 +36,10 @@ beforeEach(() => {
   newOperationId.mockReturnValueOnce('operation-1').mockReturnValue('operation-2')
 })
 
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
+
 it('keeps the original operation and file while an upload is uncertain', async () => {
   const onUpload = vi
     .fn()
@@ -47,6 +51,7 @@ it('keeps the original operation and file while an upload is uncertain', async (
       id="product-image"
       label="Imagem do produto"
       image={null}
+      recoveryKey="image-uncertain-test"
       onUpload={onUpload}
     />,
   )
@@ -70,6 +75,171 @@ it('keeps the original operation and file while an upload is uncertain', async (
   expect(onUpload).toHaveBeenNthCalledWith(1, original, 'operation-1')
   expect(onUpload).toHaveBeenNthCalledWith(2, original, 'operation-1')
   expect(await screen.findByText('Imagem enviada.')).toBeInTheDocument()
+})
+
+it('does not upload without a recovery identity', async () => {
+  const onUpload = vi.fn()
+  const user = userEvent.setup()
+  render(
+    <ProductImageField
+      id="product-image"
+      label="Imagem do produto"
+      image={null}
+      onUpload={onUpload}
+    />,
+  )
+
+  await user.upload(
+    screen.getByLabelText('Escolher arquivo'),
+    new File(['x'], 'x.png', { type: 'image/png' }),
+  )
+  await user.click(screen.getByRole('button', { name: 'Enviar imagem' }))
+
+  expect(
+    await screen.findByText(/Não foi possível salvar o recibo de recuperação/),
+  ).toBeInTheDocument()
+  expect(onUpload).not.toHaveBeenCalled()
+})
+
+it('does not upload when the recovery marker cannot be persisted', async () => {
+  const area = {
+    getItem: vi.fn(() => null),
+    setItem: vi.fn(() => { throw new Error('quota exceeded') }),
+    removeItem: vi.fn(),
+  }
+  vi.stubGlobal('sessionStorage', area)
+  const onUpload = vi
+    .fn()
+    .mockResolvedValueOnce({ kind: 'uncertain', status: 0 })
+  const user = userEvent.setup()
+  render(
+    <ProductImageField
+      id="product-image"
+      label="Imagem do produto"
+      image={null}
+      recoveryKey="image-preflight-test"
+      onUpload={onUpload}
+    />,
+  )
+
+  const original = new File(['original'], 'original.png', {
+    type: 'image/png',
+  })
+  await user.upload(screen.getByLabelText('Escolher arquivo'), original)
+  await user.click(screen.getByRole('button', { name: 'Enviar imagem' }))
+
+  expect(
+    await screen.findByText(/Não foi possível salvar o recibo de recuperação/),
+  ).toBeInTheDocument()
+  expect(onUpload).not.toHaveBeenCalled()
+  expect(screen.getByText('original.png')).toBeInTheDocument()
+
+  vi.unstubAllGlobals()
+  sessionStorage.clear()
+  await user.click(screen.getByRole('button', { name: 'Enviar imagem' }))
+
+  expect(onUpload).toHaveBeenCalledTimes(1)
+  expect(onUpload).toHaveBeenCalledWith(original, 'operation-1')
+  expect(
+    await screen.findByText(/Não foi possível confirmar o envio/),
+  ).toBeInTheDocument()
+  expect(
+    JSON.parse(sessionStorage.getItem('image-preflight-test')),
+  ).toMatchObject({ operationId: 'operation-1', fileName: 'original.png' })
+})
+
+it('keeps an uncertain operation when storage fails on the retry', async () => {
+  const onUpload = vi
+    .fn()
+    .mockResolvedValueOnce({ kind: 'uncertain', status: 0 })
+    .mockResolvedValueOnce({ kind: 'ok', image: uploadedImage })
+  const user = userEvent.setup()
+  render(
+    <ProductImageField
+      id="product-image"
+      label="Imagem do produto"
+      image={null}
+      recoveryKey="image-retry-storage-test"
+      onUpload={onUpload}
+    />,
+  )
+
+  const original = new File(['original'], 'original.png', {
+    type: 'image/png',
+  })
+  await user.upload(screen.getByLabelText('Escolher arquivo'), original)
+  await user.click(screen.getByRole('button', { name: 'Enviar imagem' }))
+  await screen.findByText(/Não foi possível confirmar o envio/)
+
+  vi.stubGlobal('sessionStorage', {
+    getItem: vi.fn(() => null),
+    setItem: vi.fn(() => { throw new Error('quota exceeded') }),
+    removeItem: vi.fn(),
+  })
+  await user.click(screen.getByRole('button', { name: 'Verificar envio' }))
+
+  expect(
+    await screen.findByText(/Não foi possível salvar o recibo de recuperação/),
+  ).toBeInTheDocument()
+  expect(onUpload).toHaveBeenCalledTimes(1)
+  expect(
+    screen.getByRole('button', { name: 'Verificar envio' }),
+  ).toBeInTheDocument()
+
+  vi.unstubAllGlobals()
+  await user.click(screen.getByRole('button', { name: 'Verificar envio' }))
+
+  expect(onUpload).toHaveBeenCalledTimes(2)
+  expect(onUpload).toHaveBeenNthCalledWith(2, original, 'operation-1')
+  expect(await screen.findByText('Imagem enviada.')).toBeInTheDocument()
+  expect(sessionStorage.getItem('image-retry-storage-test')).toBeNull()
+})
+
+it('keeps the marker when a confirmed upload cannot be cleaned up', async () => {
+  const data = new Map()
+  const area = {
+    getItem: vi.fn(key => (data.has(key) ? data.get(key) : null)),
+    setItem: vi.fn((key, value) => { data.set(key, String(value)) }),
+    removeItem: vi.fn(() => { throw new Error('denied') }),
+  }
+  vi.stubGlobal('sessionStorage', area)
+  const onUpload = vi
+    .fn()
+    .mockResolvedValueOnce({ kind: 'ok', image: uploadedImage })
+    .mockResolvedValueOnce({ kind: 'ok', image: uploadedImage })
+  const user = userEvent.setup()
+  render(
+    <ProductImageField
+      id="product-image"
+      label="Imagem do produto"
+      image={null}
+      recoveryKey="image-clear-test"
+      onUpload={onUpload}
+    />,
+  )
+
+  const original = new File(['original'], 'original.png', {
+    type: 'image/png',
+  })
+  await user.upload(screen.getByLabelText('Escolher arquivo'), original)
+  await user.click(screen.getByRole('button', { name: 'Enviar imagem' }))
+
+  expect(
+    await screen.findByText(/marcador local de recuperação não pôde ser removido/i),
+  ).toBeInTheDocument()
+  expect(onUpload).toHaveBeenCalledTimes(1)
+  expect(
+    screen.getByRole('button', { name: 'Verificar envio' }),
+  ).toBeInTheDocument()
+  expect(data.has('image-clear-test')).toBe(true)
+
+  vi.unstubAllGlobals()
+  await user.click(screen.getByRole('button', { name: 'Verificar envio' }))
+
+  expect(onUpload).toHaveBeenCalledTimes(2)
+  expect(onUpload).toHaveBeenNthCalledWith(2, original, 'operation-1')
+  expect(await screen.findByText('Imagem enviada.')).toBeInTheDocument()
+  expect(sessionStorage.getItem('image-clear-test')).toBeNull()
 })
 
 it('treats an unconfirmable positive response as uncertain and preserves the operation', async () => {
@@ -278,6 +448,7 @@ it('starts a new upload operation only after explicit confirmation', async () =>
       id="product-image"
       label="Imagem do produto"
       image={null}
+      recoveryKey="image-new-operation-test"
       onUpload={onUpload}
     />,
   )
@@ -313,6 +484,7 @@ it('does not claim success when the server reports a replaced operation', async 
       id="product-image"
       label="Imagem do produto"
       image={null}
+      recoveryKey="image-replaced-test"
       onUpload={onUpload}
     />,
   )

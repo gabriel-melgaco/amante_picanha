@@ -32,24 +32,38 @@ export function readRecovery(key) {
   }
 }
 
+function failure(reason) {
+  return { ok: false, reason }
+}
+
 export function writeRecovery(key, value) {
-  if (!key) return
+  if (!key) return failure('missing_key')
   const area = storage()
-  if (!area) return
+  if (!area) return failure('unavailable')
+  let raw
   try {
-    area.setItem(key, JSON.stringify(value))
+    raw = JSON.stringify(value)
   } catch {
-    // A full or disabled sessionStorage must not break the operation.
+    return failure('serialize')
+  }
+  try {
+    area.setItem(key, raw)
+    if (area.getItem(key) !== raw) return failure('verify')
+    return { ok: true }
+  } catch {
+    return failure('storage')
   }
 }
 
 export function clearRecovery(key) {
-  if (!key) return
+  if (!key) return failure('missing_key')
   const area = storage()
-  if (!area) return
+  if (!area) return failure('unavailable')
   try {
     area.removeItem(key)
+    if (area.getItem(key) !== null) return failure('verify')
+    return { ok: true }
   } catch {
-    // Ignore storage failures; the in-memory state still guards this view.
+    return failure('storage')
   }
 }

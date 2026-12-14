@@ -69,7 +69,7 @@ export default function ProductImageField({
   }
 
   function finishOperation() {
-    clearRecovery(recoveryKey)
+    if (!clearRecovery(recoveryKey).ok) return false
     operation.current = null
     submittedFile.current = null
     setFile(null)
@@ -79,7 +79,18 @@ export default function ProductImageField({
     setError(null)
     setSuccess(null)
     if (input.current) input.current.value = ''
+    return true
   }
+
+  const storageError = (
+    'Não foi possível salvar o recibo de recuperação no armazenamento '
+    + 'desta sessão. Nada foi enviado nesta tentativa. Libere o '
+    + 'armazenamento e tente novamente.'
+  )
+  const cleanupError = (
+    'O marcador local de recuperação não pôde ser removido. Use '
+    + '“Verificar envio” para tentar novamente.'
+  )
 
   async function refreshState() {
     if (!onRefresh || refreshing) return
@@ -107,10 +118,17 @@ export default function ProductImageField({
 
     setStateChecked(true)
     if (result.image?.operation_id === operation.current) {
-      finishOperation()
-      setSuccess(
-        'Envio confirmado: a imagem atual corresponde à operação pendente.',
-      )
+      if (finishOperation()) {
+        setSuccess(
+          'Envio confirmado: a imagem atual corresponde à operação pendente.',
+        )
+      } else {
+        setRecovery('uncertain')
+        setSuccess(
+          'Envio confirmado: a imagem atual corresponde à operação pendente.',
+        )
+        setError(cleanupError)
+      }
       return
     }
     setError(
@@ -127,10 +145,15 @@ export default function ProductImageField({
     operation.current ||= newOperationId()
     submittedFile.current ||= file
     const uploadFile = submittedFile.current
-    writeRecovery(recoveryKey, {
+    const persisted = writeRecovery(recoveryKey, {
       operationId: operation.current,
       fileName: uploadFile.name,
     })
+    if (!persisted.ok) {
+      setError(storageError)
+      setSuccess(null)
+      return
+    }
     setPending(true)
     setError(null)
     setSuccess(null)
@@ -145,8 +168,13 @@ export default function ProductImageField({
     setPending(false)
 
     if (result.kind === 'ok') {
-      finishOperation()
-      setSuccess('Imagem enviada.')
+      if (finishOperation()) {
+        setSuccess('Imagem enviada.')
+      } else {
+        setRecovery('uncertain')
+        setSuccess('Imagem confirmada.')
+        setError(cleanupError)
+      }
       return
     }
     if (result.kind === 'aborted') return
@@ -186,23 +214,30 @@ export default function ProductImageField({
       return
     }
 
-    if (!wasRecovery) finishOperation()
+    const fail = message => {
+      if (wasRecovery || finishOperation()) {
+        setError(message)
+        return
+      }
+      setRecovery('uncertain')
+      setError(`${message} ${cleanupError}`)
+    }
     if (result.kind === 'validation') {
-      setError(
+      fail(
         fieldText(result.fields?.image)
         || 'Envie uma imagem JPEG, PNG ou WebP válida.',
       )
       return
     }
     if (result.kind === 'storage_unavailable') {
-      setError('O armazenamento de imagens está indisponível. Tente de novo.')
+      fail('O armazenamento de imagens está indisponível. Tente de novo.')
       return
     }
     if (result.kind === 'payload_too_large') {
-      setError('A imagem deve ter no máximo 5 MB.')
+      fail('A imagem deve ter no máximo 5 MB.')
       return
     }
-    setError('Não foi possível enviar a imagem.')
+    fail('Não foi possível enviar a imagem.')
   }
 
   const newDisabled = (
@@ -311,7 +346,11 @@ export default function ProductImageField({
                 <button
                   className="account-submit"
                   type="button"
-                  onClick={finishOperation}
+                  onClick={() => {
+                    if (finishOperation()) return
+                    setSuccess(null)
+                    setError(cleanupError)
+                  }}
                   disabled={pending}
                 >
                   Confirmar novo envio

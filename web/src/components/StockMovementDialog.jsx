@@ -264,16 +264,26 @@ export default function StockMovementDialog({
       snapshot = { previous, delta, estimated }
     }
 
-    setPending(true)
-    setErrors({})
-    setAlert(null)
-    writeRecovery(recoveryKey, {
+    const persisted = writeRecovery(recoveryKey, {
       kind: recovery?.kind ?? 'pending',
       payload,
       previous: snapshot.previous,
       delta: snapshot.delta,
       estimated: snapshot.estimated,
     })
+    if (!persisted.ok) {
+      setAlert({
+        tone: 'error',
+        text:
+          'Não foi possível salvar o recibo de recuperação no armazenamento '
+          + 'desta sessão. Nada foi enviado nesta tentativa. Libere o '
+          + 'armazenamento e tente novamente.',
+      })
+      return
+    }
+    setPending(true)
+    setErrors({})
+    setAlert(null)
     let result
     try {
       result = await recordMovement(productId, variant.id, payload)
@@ -284,9 +294,6 @@ export default function StockMovementDialog({
     setPending(false)
 
     if (result.kind === 'ok') {
-      clearRecovery(recoveryKey)
-      setRecovery(null)
-      setConfirmNew(false)
       onChanged()
       onMessage({
         tone: 'success',
@@ -294,27 +301,57 @@ export default function StockMovementDialog({
           ? 'Movimento confirmado: a operação já havia sido registrada.'
           : 'Movimento de estoque registrado.',
       })
-      onClose()
+      if (clearRecovery(recoveryKey).ok) {
+        setRecovery(null)
+        setConfirmNew(false)
+        onClose()
+      } else {
+        setRecovery({ kind: 'uncertain', payload, ...snapshot })
+        setConfirmNew(false)
+        setAlert({
+          tone: 'error',
+          text:
+            'Movimento confirmado, mas o recibo local de recuperação não '
+            + 'pôde ser removido. Nada mais será enviado automaticamente; '
+            + 'use “Verificar novamente” para tentar limpar o recibo.',
+        })
+      }
       return
     }
     if (result.kind === 'aborted') return
     if (result.kind === 'validation') {
-      clearRecovery(recoveryKey)
-      setRecovery(null)
+      const cleared = clearRecovery(recoveryKey)
+      setRecovery(
+        cleared.ok ? null : { kind: 'uncertain', payload, ...snapshot },
+      )
       setErrors(result.fields ?? {})
-      if (result.fields?.operation_id) operation.current = newOperationId()
-      setAlert({ tone: 'error', text: result.detail || 'Dados inválidos.' })
+      if (result.fields?.operation_id && cleared.ok) {
+        operation.current = newOperationId()
+      }
+      setAlert({
+        tone: 'error',
+        text: cleared.ok
+          ? (result.detail || 'Dados inválidos.')
+          : `${result.detail || 'Dados inválidos.'} O recibo local não pôde `
+            + 'ser removido; use “Verificar novamente” para tentar limpar.',
+      })
       return
     }
     if (result.kind === 'insufficient_stock') {
-      clearRecovery(recoveryKey)
-      setRecovery(null)
+      const cleared = clearRecovery(recoveryKey)
+      setRecovery(
+        cleared.ok ? null : { kind: 'uncertain', payload, ...snapshot },
+      )
       setErrors({
         quantity: `Saldo insuficiente (disponível: ${result.available ?? previous}).`,
       })
       setAlert({
         tone: 'error',
-        text: result.detail || 'Saldo insuficiente para esta saída.',
+        text: cleared.ok
+          ? (result.detail || 'Saldo insuficiente para esta saída.')
+          : `${result.detail || 'Saldo insuficiente para esta saída.'} `
+            + 'O recibo local não pôde ser removido; use “Verificar '
+            + 'novamente” para tentar limpar.',
       })
       return
     }
@@ -325,7 +362,7 @@ export default function StockMovementDialog({
         ...snapshot,
       }
       setRecovery(nextRecovery)
-      writeRecovery(recoveryKey, nextRecovery)
+      const persisted = writeRecovery(recoveryKey, nextRecovery)
       setConfirmNew(false)
       onChanged()
       setAlert({
@@ -333,7 +370,11 @@ export default function StockMovementDialog({
         text:
           'Esta operação já foi usada com outros dados e pode existir um '
           + 'movimento registrado. Consulte o histórico e o saldo atual. '
-          + 'Nenhum novo movimento será iniciado automaticamente.',
+          + 'Nenhum novo movimento será iniciado automaticamente.'
+          + (persisted.ok
+            ? ''
+            : ' O recibo local não pôde ser atualizado; mantenha esta aba '
+              + 'aberta e verifique o histórico antes de recarregar.'),
       })
       return
     }
@@ -349,7 +390,7 @@ export default function StockMovementDialog({
         ...snapshot,
       }
       setRecovery(nextRecovery)
-      writeRecovery(recoveryKey, nextRecovery)
+      const persisted = writeRecovery(recoveryKey, nextRecovery)
       setConfirmNew(false)
       onChanged()
       setAlert({
@@ -358,12 +399,26 @@ export default function StockMovementDialog({
           'Não foi possível confirmar o movimento. Ele pode ter sido '
           + 'registrado. O formulário está bloqueado para preservar a '
           + 'operação original. Use “Verificar novamente” ou consulte o '
-          + 'histórico e o saldo atual.',
+          + 'histórico e o saldo atual.'
+          + (persisted.ok
+            ? ''
+            : ' O recibo local não pôde ser atualizado; mantenha esta aba '
+              + 'aberta e verifique o histórico antes de recarregar.'),
       })
       return
     }
     if (!recovery) {
-      clearRecovery(recoveryKey)
+      const cleared = clearRecovery(recoveryKey)
+      if (!cleared.ok) {
+        setRecovery({ kind: 'uncertain', payload, ...snapshot })
+        setAlert({
+          tone: 'error',
+          text:
+            `${adminErrorMessage(result.kind)} O recibo local não pôde ser `
+            + 'removido; use “Verificar novamente” para tentar limpar.',
+        })
+        return
+      }
       setRecovery(null)
     }
     setAlert({
@@ -373,7 +428,16 @@ export default function StockMovementDialog({
   }
 
   function startNewMovement() {
-    clearRecovery(recoveryKey)
+    if (!clearRecovery(recoveryKey).ok) {
+      setConfirmNew(false)
+      setAlert({
+        tone: 'error',
+        text:
+          'Não foi possível remover o recibo local de recuperação. Nenhum '
+          + 'novo movimento foi iniciado.',
+      })
+      return
+    }
     operation.current = newOperationId()
     setRecovery(null)
     setConfirmNew(false)

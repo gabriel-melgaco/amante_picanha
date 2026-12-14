@@ -1,8 +1,9 @@
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ManagementProducts from './ManagementProducts.jsx'
+import { imageRecoveryKey, stockRecoveryKey } from '../lib/adminRecovery.js'
 
 let auth
 
@@ -212,6 +213,10 @@ beforeEach(() => {
   newOperationId
     .mockReturnValueOnce('11111111-1111-4111-8111-111111111111')
     .mockReturnValue('22222222-2222-4222-8222-222222222222')
+})
+
+afterEach(() => {
+  vi.unstubAllGlobals()
 })
 
 describe('ManagementProducts', () => {
@@ -466,6 +471,150 @@ describe('ManagementProducts', () => {
     ).toBeInTheDocument()
   })
 
+  it('does not post a stock movement when the recovery receipt cannot be stored', async () => {
+    vi.stubGlobal('sessionStorage', {
+      getItem: vi.fn(() => null),
+      setItem: vi.fn(() => { throw new Error('quota exceeded') }),
+      removeItem: vi.fn(),
+    })
+    recordMovement.mockResolvedValueOnce({ kind: 'uncertain', status: 0 })
+    const user = userEvent.setup()
+    renderPage()
+    await openDetail(user)
+
+    await user.click(screen.getAllByRole('button', { name: 'Movimentar' })[0])
+    const dialog = await screen.findByRole('dialog')
+    await user.type(within(dialog).getByLabelText('Motivo'), 'Carga')
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Registrar movimento' }),
+    )
+
+    expect(
+      await within(dialog).findByText(/Não foi possível salvar o recibo de recuperação/),
+    ).toBeInTheDocument()
+    expect(recordMovement).not.toHaveBeenCalled()
+    expect(within(dialog).getByLabelText('Motivo')).toHaveValue('Carga')
+
+    vi.unstubAllGlobals()
+    sessionStorage.clear()
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Registrar movimento' }),
+    )
+    await waitFor(() => expect(recordMovement).toHaveBeenCalledTimes(1))
+    const payload = recordMovement.mock.calls[0][2]
+    expect(
+      await within(dialog).findByText(/Não foi possível confirmar o movimento/),
+    ).toBeInTheDocument()
+    const stored = JSON.parse(
+      sessionStorage.getItem(stockRecoveryKey(1, 1, 11)),
+    )
+    expect(stored.payload).toEqual(payload)
+  })
+
+  it('does not post stock without a recovery identity', async () => {
+    auth = { ...auth, user: null }
+    const user = userEvent.setup()
+    renderPage()
+    await openDetail(user)
+
+    await user.click(screen.getAllByRole('button', { name: 'Movimentar' })[0])
+    const dialog = await screen.findByRole('dialog')
+    await user.type(within(dialog).getByLabelText('Motivo'), 'Carga')
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Registrar movimento' }),
+    )
+
+    expect(
+      await within(dialog).findByText(/Não foi possível salvar o recibo de recuperação/),
+    ).toBeInTheDocument()
+    expect(recordMovement).not.toHaveBeenCalled()
+  })
+
+  it('keeps the same stock operation when storage fails on verification', async () => {
+    recordMovement
+      .mockResolvedValueOnce({ kind: 'uncertain', status: 0 })
+      .mockResolvedValueOnce({ kind: 'ok', movement, replayed: true })
+    const user = userEvent.setup()
+    renderPage()
+    await openDetail(user)
+
+    await user.click(screen.getAllByRole('button', { name: 'Movimentar' })[0])
+    const dialog = await screen.findByRole('dialog')
+    await user.type(within(dialog).getByLabelText('Motivo'), 'Carga')
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Registrar movimento' }),
+    )
+    await within(dialog).findByText(/Não foi possível confirmar o movimento/)
+    const original = recordMovement.mock.calls[0][2]
+
+    vi.stubGlobal('sessionStorage', {
+      getItem: vi.fn(() => null),
+      setItem: vi.fn(() => { throw new Error('quota exceeded') }),
+      removeItem: vi.fn(),
+    })
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Verificar novamente' }),
+    )
+
+    expect(
+      await within(dialog).findByText(/Não foi possível salvar o recibo de recuperação/),
+    ).toBeInTheDocument()
+    expect(recordMovement).toHaveBeenCalledTimes(1)
+    expect(within(dialog).getByLabelText('Tipo')).toBeDisabled()
+
+    vi.unstubAllGlobals()
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Verificar novamente' }),
+    )
+    await waitFor(() => expect(recordMovement).toHaveBeenCalledTimes(2))
+    expect(recordMovement.mock.calls[1][2]).toEqual(original)
+    expect(
+      await screen.findByText(/Movimento confirmado: a operação já havia/),
+    ).toBeInTheDocument()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('keeps the stock receipt when cleanup fails after a confirmed movement', async () => {
+    const data = new Map()
+    vi.stubGlobal('sessionStorage', {
+      getItem: vi.fn(key => (data.has(key) ? data.get(key) : null)),
+      setItem: vi.fn((key, value) => { data.set(key, String(value)) }),
+      removeItem: vi.fn(() => { throw new Error('denied') }),
+    })
+    recordMovement
+      .mockResolvedValueOnce({ kind: 'ok', movement, replayed: false })
+      .mockResolvedValueOnce({ kind: 'ok', movement, replayed: true })
+    const user = userEvent.setup()
+    renderPage()
+    await openDetail(user)
+
+    await user.click(screen.getAllByRole('button', { name: 'Movimentar' })[0])
+    const dialog = await screen.findByRole('dialog')
+    await user.type(within(dialog).getByLabelText('Motivo'), 'Carga')
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Registrar movimento' }),
+    )
+
+    expect(
+      await within(dialog).findByText(/Movimento confirmado, mas o recibo local/),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    expect(within(dialog).getByLabelText('Tipo')).toBeDisabled()
+    expect(recordMovement).toHaveBeenCalledTimes(1)
+    const original = recordMovement.mock.calls[0][2]
+    expect(data.has(stockRecoveryKey(1, 1, 11))).toBe(true)
+
+    vi.unstubAllGlobals()
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Verificar novamente' }),
+    )
+    await waitFor(() => expect(recordMovement).toHaveBeenCalledTimes(2))
+    expect(recordMovement.mock.calls[1][2]).toEqual(original)
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+  })
+
   it('opens the ledger history', async () => {
     const user = userEvent.setup()
     renderPage()
@@ -475,6 +624,89 @@ describe('ManagementProducts', () => {
     const dialog = await screen.findByRole('dialog')
     expect(await within(dialog).findByText('Compra')).toBeInTheDocument()
     expect(within(dialog).getByText('1 movimento(s) · página 1 de 1')).toBeInTheDocument()
+  })
+
+  it('does not upload a product image when the receipt cannot be stored', async () => {
+    vi.stubGlobal('sessionStorage', {
+      getItem: vi.fn(() => null),
+      setItem: vi.fn(() => { throw new Error('quota exceeded') }),
+      removeItem: vi.fn(),
+    })
+    uploadProductImage.mockResolvedValueOnce({ kind: 'uncertain', status: 0 })
+    const user = userEvent.setup()
+    renderPage()
+    await openDetail(user)
+
+    await user.upload(
+      screen.getByLabelText('Escolher arquivo'),
+      new File(['x'], 'x.png', { type: 'image/png' }),
+    )
+    await user.click(screen.getByRole('button', { name: 'Enviar imagem' }))
+
+    expect(
+      await screen.findByText(/Não foi possível salvar o recibo de recuperação/),
+    ).toBeInTheDocument()
+    expect(uploadProductImage).not.toHaveBeenCalled()
+    expect(screen.getByText('x.png')).toBeInTheDocument()
+
+    vi.unstubAllGlobals()
+    sessionStorage.clear()
+    await user.click(screen.getByRole('button', { name: 'Enviar imagem' }))
+
+    await waitFor(() => expect(uploadProductImage).toHaveBeenCalledTimes(1))
+    expect(
+      await screen.findByText(/Não foi possível confirmar o envio/),
+    ).toBeInTheDocument()
+    expect(
+      JSON.parse(sessionStorage.getItem(imageRecoveryKey(1, 1))),
+    ).toMatchObject({
+      operationId: '11111111-1111-4111-8111-111111111111',
+      fileName: 'x.png',
+    })
+  })
+
+  it('does not upload a variant image when the receipt cannot be stored', async () => {
+    vi.stubGlobal('sessionStorage', {
+      getItem: vi.fn(() => null),
+      setItem: vi.fn(() => { throw new Error('quota exceeded') }),
+      removeItem: vi.fn(),
+    })
+    uploadVariantImage.mockResolvedValueOnce({ kind: 'uncertain', status: 0 })
+    const user = userEvent.setup()
+    renderPage()
+    await openDetail(user)
+
+    const variants = screen.getByRole('region', { name: 'Variantes' })
+    await user.click(within(variants).getAllByRole('button', { name: 'Editar' })[0])
+    const form = screen
+      .getByRole('button', { name: 'Salvar variante' })
+      .closest('form')
+    await user.upload(
+      within(form).getByLabelText('Escolher arquivo'),
+      new File(['x'], 'x.png', { type: 'image/png' }),
+    )
+    await user.click(within(form).getByRole('button', { name: 'Enviar imagem' }))
+
+    expect(
+      await within(form).findByText(/Não foi possível salvar o recibo de recuperação/),
+    ).toBeInTheDocument()
+    expect(uploadVariantImage).not.toHaveBeenCalled()
+    expect(within(form).getByText('x.png')).toBeInTheDocument()
+
+    vi.unstubAllGlobals()
+    sessionStorage.clear()
+    await user.click(within(form).getByRole('button', { name: 'Enviar imagem' }))
+
+    await waitFor(() => expect(uploadVariantImage).toHaveBeenCalledTimes(1))
+    expect(
+      await within(form).findByText(/Não foi possível confirmar o envio/),
+    ).toBeInTheDocument()
+    expect(
+      JSON.parse(sessionStorage.getItem(imageRecoveryKey(1, 1, 11))),
+    ).toMatchObject({
+      operationId: '11111111-1111-4111-8111-111111111111',
+      fileName: 'x.png',
+    })
   })
 
   it('uploads a product image and reports a storage failure', async () => {
