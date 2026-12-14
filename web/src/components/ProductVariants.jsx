@@ -241,7 +241,8 @@ export default function ProductVariants({
     }
     if (result.kind !== 'ok') return result
     const variant = result.product.variants.find(item => item.id === requestedId)
-    return { kind: 'ok', image: variant?.image ?? null }
+    if (!variant) return { kind: 'not_found', status: 404 }
+    return { kind: 'ok', image: variant.image }
   }
 
   function openStock(variant, tab = 'move') {

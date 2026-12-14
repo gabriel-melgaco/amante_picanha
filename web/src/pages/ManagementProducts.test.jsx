@@ -627,6 +627,41 @@ describe('ManagementProducts', () => {
     expect(recordMovement.mock.calls[2][2].operation_id).not.toBe(firstOperation)
   })
 
+  it('keeps a conflict recovery when the retry is rejected before writing', async () => {
+    recordMovement
+      .mockResolvedValueOnce({ kind: 'operation_conflict', status: 409 })
+      .mockResolvedValueOnce({ kind: 'denied', status: 403 })
+    const user = userEvent.setup()
+    renderPage()
+    await openDetail(user)
+
+    await user.click(screen.getAllByRole('button', { name: 'Movimentar' })[0])
+    let dialog = await screen.findByRole('dialog')
+    await user.type(within(dialog).getByLabelText('Motivo'), 'Carga')
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Registrar movimento' }),
+    )
+    await within(dialog).findByText(/pode existir um movimento registrado/)
+    const original = recordMovement.mock.calls[0][2]
+
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Verificar novamente' }),
+    )
+    await waitFor(() => expect(recordMovement).toHaveBeenCalledTimes(2))
+    await within(dialog).findByText(/Acesso administrativo negado/)
+    expect(within(dialog).getByLabelText('Tipo')).toBeDisabled()
+    expect(recordMovement.mock.calls[1][2]).toEqual(original)
+
+    await user.click(within(dialog).getByRole('button', { name: 'Cancelar' }))
+    await user.click(screen.getAllByRole('button', { name: 'Movimentar' })[0])
+    dialog = await screen.findByRole('dialog')
+    expect(
+      await within(dialog).findByText(/recuperação pendente restaurada/i),
+    ).toBeInTheDocument()
+    expect(within(dialog).getByLabelText('Tipo')).toBeDisabled()
+    expect(recordMovement).toHaveBeenCalledTimes(2)
+  })
+
   it('does not apply a delayed product image to another selection', async () => {
     const pending = deferred()
     uploadProductImage.mockReturnValueOnce(pending.promise)
@@ -829,7 +864,7 @@ describe('ManagementProducts', () => {
     await openDetail(user)
 
     await user.click(screen.getAllByRole('button', { name: 'Movimentar' })[0])
-    const dialog = await screen.findByRole('dialog')
+    let dialog = await screen.findByRole('dialog')
     await user.type(within(dialog).getByLabelText('Motivo'), 'Carga')
     await user.click(
       within(dialog).getByRole('button', { name: 'Registrar movimento' }),
@@ -840,11 +875,41 @@ describe('ManagementProducts', () => {
     ).toBeInTheDocument()
     expect(within(dialog).getByLabelText('Tipo')).toBeDisabled()
     const original = recordMovement.mock.calls[0][2]
+
+    await user.click(within(dialog).getByRole('button', { name: 'Cancelar' }))
+    await user.click(screen.getAllByRole('button', { name: 'Movimentar' })[0])
+    dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByLabelText('Motivo')).toHaveValue('Carga')
+    expect(within(dialog).getByLabelText('Tipo')).toBeDisabled()
+    expect(recordMovement).toHaveBeenCalledTimes(1)
+
     await user.click(
       within(dialog).getByRole('button', { name: 'Verificar novamente' }),
     )
     await waitFor(() => expect(recordMovement).toHaveBeenCalledTimes(2))
     expect(recordMovement.mock.calls[1][2]).toEqual(original)
+  })
+
+  it('does not keep uncertainty after a deterministic stock rejection', async () => {
+    recordMovement.mockResolvedValueOnce({ kind: 'denied', status: 403 })
+    const user = userEvent.setup()
+    renderPage()
+    await openDetail(user)
+
+    await user.click(screen.getAllByRole('button', { name: 'Movimentar' })[0])
+    let dialog = await screen.findByRole('dialog')
+    await user.type(within(dialog).getByLabelText('Motivo'), 'Carga')
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Registrar movimento' }),
+    )
+    await within(dialog).findByText(/Acesso administrativo negado/)
+
+    await user.click(within(dialog).getByRole('button', { name: 'Cancelar' }))
+    await user.click(screen.getAllByRole('button', { name: 'Movimentar' })[0])
+    dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByLabelText('Tipo')).not.toBeDisabled()
+    expect(within(dialog).getByLabelText('Motivo')).toHaveValue('')
+    expect(recordMovement).toHaveBeenCalledTimes(1)
   })
 
   it('keeps the newest product image when A → B → A responses arrive out of order', async () => {
@@ -1049,6 +1114,89 @@ describe('ManagementProducts', () => {
       screen.getByRole('button', { name: 'Iniciar novo envio' }),
     ).toBeDisabled()
     expect(screen.queryByText(/Envio confirmado/)).not.toBeInTheDocument()
+  })
+
+  it('does not confirm a variant image while the detail refresh is pending or failed', async () => {
+    const refresh = deferred()
+    uploadVariantImage.mockResolvedValueOnce({ kind: 'uncertain', status: 0 })
+    fetchProduct
+      .mockResolvedValueOnce({ kind: 'ok', product: detail })
+      .mockReturnValueOnce(refresh.promise)
+    const user = userEvent.setup()
+    renderPage()
+    await openDetail(user)
+
+    const variants = screen.getByRole('region', { name: 'Variantes' })
+    await user.click(within(variants).getAllByRole('button', { name: 'Editar' })[0])
+    const form = screen
+      .getByRole('button', { name: 'Salvar variante' })
+      .closest('form')
+    await user.upload(
+      within(form).getByLabelText('Escolher arquivo'),
+      new File(['x'], 'x.png', { type: 'image/png' }),
+    )
+    await user.click(within(form).getByRole('button', { name: 'Enviar imagem' }))
+    await within(form).findByText(/Não foi possível confirmar o envio/)
+
+    await user.click(
+      within(form).getByRole('button', { name: 'Consultar estado' }),
+    )
+    expect(
+      within(form).getByRole('button', { name: 'Consultando…' }),
+    ).toBeDisabled()
+    expect(
+      within(form).getByRole('button', { name: 'Iniciar novo envio' }),
+    ).toBeDisabled()
+    expect(within(form).queryByText(/Envio confirmado/)).not.toBeInTheDocument()
+
+    refresh.resolve({ kind: 'network', status: 0 })
+    await waitFor(() => {
+      expect(
+        within(form).getByRole('button', { name: 'Consultar estado' }),
+      ).toBeInTheDocument()
+    })
+    expect(
+      within(form).getByRole('button', { name: 'Iniciar novo envio' }),
+    ).toBeDisabled()
+    expect(within(form).queryByText(/Envio confirmado/)).not.toBeInTheDocument()
+  })
+
+  it('does not release a variant upload when the refreshed product lost the variant', async () => {
+    uploadVariantImage.mockResolvedValueOnce({ kind: 'uncertain', status: 0 })
+    fetchProduct
+      .mockResolvedValueOnce({ kind: 'ok', product: detail })
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        product: { ...detail, variants: [variant10] },
+      })
+    const user = userEvent.setup()
+    renderPage()
+    await openDetail(user)
+
+    const variants = screen.getByRole('region', { name: 'Variantes' })
+    await user.click(within(variants).getAllByRole('button', { name: 'Editar' })[0])
+    const form = screen
+      .getByRole('button', { name: 'Salvar variante' })
+      .closest('form')
+    await user.upload(
+      within(form).getByLabelText('Escolher arquivo'),
+      new File(['x'], 'x.png', { type: 'image/png' }),
+    )
+    await user.click(within(form).getByRole('button', { name: 'Enviar imagem' }))
+    await within(form).findByText(/Não foi possível confirmar o envio/)
+
+    await user.click(
+      within(form).getByRole('button', { name: 'Consultar estado' }),
+    )
+    await waitFor(() => {
+      expect(
+        within(form).getByRole('button', { name: 'Consultar estado' }),
+      ).toBeInTheDocument()
+    })
+    expect(
+      within(form).getByRole('button', { name: 'Iniciar novo envio' }),
+    ).toBeDisabled()
+    expect(within(form).queryByText(/Envio confirmado/)).not.toBeInTheDocument()
   })
 
   it('closes the stock dialog with Escape', async () => {

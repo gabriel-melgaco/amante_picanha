@@ -414,11 +414,16 @@ export async function recordMovement(
   )
   if (result.kind) return result
   if (result.ok) {
-    if (validMovement(result.data?.movement)) {
+    const movement = result.data?.movement
+    if (
+      validMovement(movement)
+      && movement.operation_id === payload.operation_id
+      && movement.variant_id === variantId
+    ) {
       return {
         kind: 'ok',
         status: result.status,
-        movement: result.data.movement,
+        movement,
         replayed: result.data.replayed === true,
       }
     }
@@ -447,8 +452,9 @@ async function uploadImage(path, file, operationId, { signal } = {}) {
   const mapped = writeFailure(result)
   if (mapped.kind) return mapped
   if (result.ok) {
-    if (validImage(result.data?.image)) {
-      return { kind: 'ok', status: result.status, image: result.data.image }
+    const image = result.data?.image
+    if (image && validImage(image) && image.operation_id === operationId) {
+      return { kind: 'ok', status: result.status, image }
     }
     return { kind: 'invalid_response', status: result.status }
   }

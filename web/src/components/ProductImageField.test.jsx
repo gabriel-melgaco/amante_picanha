@@ -107,6 +107,45 @@ it('treats an unconfirmable positive response as uncertain and preserves the ope
   expect(await screen.findByText('Imagem enviada.')).toBeInTheDocument()
 })
 
+it('keeps the original operation when a verification retry is rejected', async () => {
+  const onUpload = vi
+    .fn()
+    .mockResolvedValueOnce({ kind: 'uncertain', status: 0 })
+    .mockResolvedValueOnce({ kind: 'storage_unavailable', status: 503 })
+    .mockResolvedValueOnce({ kind: 'ok', image: uploadedImage })
+  const user = userEvent.setup()
+  render(
+    <ProductImageField
+      id="product-image"
+      label="Imagem do produto"
+      image={null}
+      recoveryKey="image-retry-test"
+      onUpload={onUpload}
+    />,
+  )
+
+  const original = new File(['original'], 'original.png', {
+    type: 'image/png',
+  })
+  await user.upload(screen.getByLabelText('Escolher arquivo'), original)
+  await user.click(screen.getByRole('button', { name: 'Enviar imagem' }))
+  await screen.findByText(/Não foi possível confirmar o envio/)
+
+  await user.click(screen.getByRole('button', { name: 'Verificar envio' }))
+  expect(
+    await screen.findByText(/armazenamento de imagens está indisponível/i),
+  ).toBeInTheDocument()
+  expect(
+    screen.getByRole('button', { name: 'Verificar envio' }),
+  ).toBeInTheDocument()
+  expect(screen.queryByText('Imagem enviada.')).not.toBeInTheDocument()
+
+  await user.click(screen.getByRole('button', { name: 'Verificar envio' }))
+  expect(onUpload).toHaveBeenNthCalledWith(2, original, 'operation-1')
+  expect(onUpload).toHaveBeenNthCalledWith(3, original, 'operation-1')
+  expect(await screen.findByText('Imagem enviada.')).toBeInTheDocument()
+})
+
 it('does not release a new upload while the state refresh is pending or failed', async () => {
   const refresh = deferred()
   const onRefresh = vi.fn(() => refresh.promise)

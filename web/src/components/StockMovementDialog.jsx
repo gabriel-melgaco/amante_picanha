@@ -362,6 +362,10 @@ export default function StockMovementDialog({
       })
       return
     }
+    if (!recovery) {
+      clearRecovery(recoveryKey)
+      setRecovery(null)
+    }
     setAlert({
       tone: 'error',
       text: adminErrorMessage(result.kind),

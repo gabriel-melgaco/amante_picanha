@@ -123,6 +123,7 @@ export default function ProductImageField({
   async function submit() {
     if (!file || pending || disabled) return
     if (recovery === 'conflict' || recovery === 'replaced') return
+    const wasRecovery = recovery !== null
     operation.current ||= newOperationId()
     submittedFile.current ||= file
     const uploadFile = submittedFile.current
@@ -185,7 +186,7 @@ export default function ProductImageField({
       return
     }
 
-    finishOperation()
+    if (!wasRecovery) finishOperation()
     if (result.kind === 'validation') {
       setError(
         fieldText(result.fields?.image)

@@ -8,6 +8,7 @@ import {
   newOperationId,
   recordMovement,
   uploadProductImage,
+  uploadVariantImage,
 } from './managementProducts.js'
 
 function jsonResponse(body, status = 200) {
@@ -189,9 +190,82 @@ describe('managementProducts API', () => {
     })
   })
 
+  it('confirms a movement only when it echoes the submitted operation', async () => {
+    queueCsrf()
+    fetchMock.mockResolvedValueOnce(jsonResponse({ movement, replayed: true }))
+
+    const result = await recordMovement(1, 3, {
+      type: 'in',
+      quantity: 5,
+      reason: 'Compra',
+      operation_id: movement.operation_id,
+    })
+
+    expect(result).toMatchObject({ kind: 'ok', replayed: true })
+    expect(result.movement.id).toBe(9)
+  })
+
+  it('rejects a 2xx movement for another operation', async () => {
+    queueCsrf()
+    fetchMock.mockResolvedValueOnce(jsonResponse({
+      movement: {
+        ...movement,
+        operation_id: '22222222-2222-4222-8222-222222222222',
+      },
+    }))
+
+    await expect(recordMovement(1, 3, {
+      type: 'in',
+      quantity: 5,
+      reason: 'Compra',
+      operation_id: movement.operation_id,
+    })).resolves.toEqual({ kind: 'invalid_response', status: 200 })
+  })
+
+  it('rejects a 2xx movement for another variant', async () => {
+    queueCsrf()
+    fetchMock.mockResolvedValueOnce(jsonResponse({
+      movement: { ...movement, variant_id: 999 },
+    }))
+
+    await expect(recordMovement(1, 3, {
+      type: 'in',
+      quantity: 5,
+      reason: 'Compra',
+      operation_id: movement.operation_id,
+    })).resolves.toEqual({ kind: 'invalid_response', status: 200 })
+  })
+
+  it('rejects a successful image response without an image', async () => {
+    queueCsrf()
+    fetchMock.mockResolvedValueOnce(jsonResponse({ image: null }))
+    const file = new File(['x'], 'x.png', { type: 'image/png' })
+
+    await expect(
+      uploadProductImage(1, file, 'operation-1'),
+    ).resolves.toEqual({ kind: 'invalid_response', status: 200 })
+  })
+
+  it('rejects a 2xx image for another operation', async () => {
+    queueCsrf()
+    fetchMock.mockResolvedValueOnce(jsonResponse({
+      image: { ...image, operation_id: 'operation-2' },
+    }))
+    const file = new File(['x'], 'x.png', { type: 'image/png' })
+
+    await expect(
+      uploadVariantImage(1, 3, file, 'operation-1'),
+    ).resolves.toEqual({ kind: 'invalid_response', status: 200 })
+  })
+
   it('sends the image and operation id as multipart', async () => {
     queueCsrf()
-    fetchMock.mockResolvedValueOnce(jsonResponse({ image }))
+    fetchMock.mockResolvedValueOnce(jsonResponse({
+      image: {
+        ...image,
+        operation_id: '11111111-1111-4111-8111-111111111111',
+      },
+    }))
     const file = new File(['x'], 'x.png', { type: 'image/png' })
 
     const result = await uploadProductImage(
