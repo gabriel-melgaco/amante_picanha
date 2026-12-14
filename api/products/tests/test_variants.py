@@ -1,11 +1,16 @@
-from products.models import Variant
+import json
+import uuid
+from decimal import Decimal
+
+from products.models import ImageAsset, StockMovement, Variant
+from products.services import record_movement
 from products.tests.utils import ProductsAPITestCase
 
 
 class VariantApiTests(ProductsAPITestCase):
     def setUp(self):
         super().setUp()
-        self.make_admin()
+        self.admin = self.make_admin()
         self.category = self.make_category()
         self.product = self.make_product(category=self.category)
         self.other = self.make_product(category=self.category, name="Outro")
@@ -129,3 +134,215 @@ class VariantApiTests(ProductsAPITestCase):
         self.assertEqual(response.status_code, 403)
         self.assertEqual(response.json()["code"], "csrf_failed")
         self.assertEqual(Variant.objects.count(), 0)
+
+    def test_create_without_base_price_keeps_a_null_draft(self):
+        response = self.create()
+        self.assertEqual(response.status_code, 201)
+        variant = response.json()["variant"]
+        self.assertIsNone(variant["base_price"])
+        self.assertIsNone(Variant.objects.get(pk=variant["id"]).base_price)
+
+    def test_create_edit_clear_and_serialize_base_price(self):
+        created = self.create(sku="HEI-9", base_price="189.90")
+        self.assertEqual(created.status_code, 201)
+        self.assertEqual(created.json()["variant"]["base_price"], "189.90")
+        variant_id = created.json()["variant"]["id"]
+        variant = Variant.objects.get(pk=variant_id)
+        self.assertEqual(variant.base_price, Decimal("189.90"))
+
+        detail = self.client.get(
+            self.variant_url(self.product.pk, variant_id)
+        )
+        self.assertEqual(detail.json()["variant"]["base_price"], "189.90")
+        product_detail = self.client.get(self.product_url(self.product.pk))
+        self.assertEqual(
+            product_detail.json()["product"]["variants"][0]["base_price"],
+            "189.90",
+        )
+
+        updated = self.patch_json(
+            self.variant_url(self.product.pk, variant_id),
+            {"base_price": "199.99"},
+        )
+        self.assertEqual(updated.status_code, 200)
+        self.assertEqual(updated.json()["variant"]["base_price"], "199.99")
+
+        preserved = self.patch_json(
+            self.variant_url(self.product.pk, variant_id),
+            {"label": "Novo rótulo"},
+        )
+        self.assertEqual(preserved.status_code, 200)
+        self.assertEqual(preserved.json()["variant"]["base_price"], "199.99")
+
+        cleared = self.patch_json(
+            self.variant_url(self.product.pk, variant_id),
+            {"base_price": None},
+        )
+        self.assertEqual(cleared.status_code, 200)
+        self.assertIsNone(cleared.json()["variant"]["base_price"])
+        variant.refresh_from_db()
+        self.assertIsNone(variant.base_price)
+
+        maximum = self.patch_json(
+            self.variant_url(self.product.pk, variant_id),
+            {"base_price": "9999999999.99"},
+        )
+        self.assertEqual(maximum.status_code, 200)
+        self.assertEqual(
+            maximum.json()["variant"]["base_price"], "9999999999.99"
+        )
+
+    def test_multiple_variants_keep_independent_base_prices(self):
+        first = self.create(
+            sku="HEI-9", base_price="189.90"
+        ).json()["variant"]
+        second = self.create(
+            sku="HEI-10", base_price="219.50"
+        ).json()["variant"]
+        draft = self.create(sku="HEI-12").json()["variant"]
+
+        self.patch_json(
+            self.variant_url(self.product.pk, first["id"]),
+            {"base_price": "179.90"},
+        )
+        detail = self.client.get(self.product_url(self.product.pk))
+        by_sku = {
+            item["sku"]: item["base_price"]
+            for item in detail.json()["product"]["variants"]
+        }
+        self.assertEqual(
+            by_sku,
+            {"HEI-9": "179.90", "HEI-10": "219.50", "HEI-12": None},
+        )
+        self.assertEqual(second["base_price"], "219.50")
+        self.assertIsNone(draft["base_price"])
+
+    def test_invalid_base_price_is_a_field_error(self):
+        cases = (
+            ("0", "maior que zero"),
+            ("0.00", "maior que zero"),
+            ("-0.01", "maior que zero"),
+            ("-189.90", "maior que zero"),
+            (0, "texto"),
+            (189.9, "texto"),
+            (True, "texto"),
+            (False, "texto"),
+            ([], "texto"),
+            ({}, "texto"),
+            (float("nan"), "texto"),
+            (float("inf"), "texto"),
+            ("NaN", "decimal"),
+            ("Infinity", "decimal"),
+            ("-Infinity", "decimal"),
+            ("abc", "decimal"),
+            ("", "decimal"),
+            ("1,90", "decimal"),
+            (" 189.90", "decimal"),
+            ("189.90 ", "decimal"),
+            ("+189.90", "decimal"),
+            ("1e2", "decimal"),
+            ("189.9", "decimal"),
+            ("189.900", "casas"),
+            ("10.123", "casas"),
+            ("10000000000.00", "limite"),
+            ("99999999999.99", "limite"),
+        )
+        for value, expected in cases:
+            with self.subTest(value=value):
+                response = self.create(sku="INVALID", base_price=value)
+                self.assertEqual(response.status_code, 400)
+                messages = response.json()["fields"]["base_price"]
+                self.assertTrue(
+                    any(expected in message.lower() for message in messages),
+                    messages,
+                )
+        self.assertEqual(Variant.objects.count(), 0)
+
+        variant = self.create(sku="VALID", base_price="189.90").json()["variant"]
+        for value, expected in cases:
+            with self.subTest(patch=value):
+                response = self.patch_json(
+                    self.variant_url(self.product.pk, variant["id"]),
+                    {"base_price": value},
+                )
+                self.assertEqual(response.status_code, 400)
+                messages = response.json()["fields"]["base_price"]
+                self.assertTrue(
+                    any(expected in message.lower() for message in messages),
+                    messages,
+                )
+        self.assertEqual(
+            Variant.objects.get(pk=variant["id"]).base_price,
+            Decimal("189.90"),
+        )
+
+    def test_base_price_edit_keeps_stock_and_image_untouched(self):
+        variant = self.create(sku="HEI-9").json()["variant"]
+        record_movement(
+            product_id=self.product.pk,
+            variant_id=variant["id"],
+            movement_type="in",
+            quantity=5,
+            reason="Carga",
+            operator=self.admin,
+            operation_id=str(uuid.uuid4()),
+        )
+        asset = ImageAsset.objects.create(
+            operation_id=uuid.uuid4(),
+            variant_id=variant["id"],
+            storage_key="products/price-test.png",
+            content_type="image/png",
+            byte_size=10,
+            width=1,
+            height=1,
+            sha256="3" * 64,
+        )
+        Variant.objects.filter(pk=variant["id"]).update(image=asset)
+
+        response = self.patch_json(
+            self.variant_url(self.product.pk, variant["id"]),
+            {"base_price": "189.90"},
+        )
+        self.assertEqual(response.status_code, 200)
+        data = response.json()["variant"]
+        self.assertEqual(data["base_price"], "189.90")
+        self.assertEqual(data["stock_quantity"], 5)
+        self.assertEqual(data["image"]["id"], asset.pk)
+        stored = Variant.objects.get(pk=variant["id"])
+        self.assertEqual(stored.stock_quantity, 5)
+        self.assertEqual(stored.image_id, asset.pk)
+        self.assertEqual(
+            StockMovement.objects.filter(variant_id=variant["id"]).count(), 1
+        )
+
+    def test_base_price_preserves_admin_authorization_csrf_and_scope(self):
+        variant = self.create(sku="HEI-9", base_price="189.90").json()["variant"]
+        url = self.variant_url(self.product.pk, variant["id"])
+
+        response = self.client.patch(
+            url,
+            data=json.dumps({"base_price": "199.90"}),
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.json()["code"], "csrf_failed")
+
+        self.client.logout()
+        response = self.patch_json(url, {"base_price": "199.90"})
+        self.assertEqual(response.status_code, 401)
+        self.make_admin("common-price@example.com", grant=False)
+        response = self.patch_json(url, {"base_price": "199.90"})
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.json()["code"], "admin_access_denied")
+
+        self.make_admin("restored-price@example.com")
+        response = self.patch_json(
+            self.variant_url(self.other.pk, variant["id"]),
+            {"base_price": "199.90"},
+        )
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.json()["code"], "variant_not_found")
+        self.assertEqual(
+            Variant.objects.get(pk=variant["id"]).base_price,
+            Decimal("189.90"),
+        )

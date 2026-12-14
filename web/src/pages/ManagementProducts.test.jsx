@@ -68,6 +68,7 @@ const variant9 = {
   sku: 'HEI-9',
   label: '9 polegadas',
   attributes: { aco: 'carbono' },
+  base_price: null,
   is_active: true,
   stock_quantity: 5,
   image: null,
@@ -80,6 +81,7 @@ const variant10 = {
   id: 12,
   sku: 'HEI-10',
   label: '10 polegadas',
+  base_price: '189.90',
   stock_quantity: 2,
 }
 
@@ -192,10 +194,15 @@ beforeEach(() => {
     kind: 'ok',
     variant: { ...variant10, id: 13, sku: 'HEI-12' },
   })
-  updateVariant.mockResolvedValue({
+  updateVariant.mockImplementation(async (productId, variantId, payload) => ({
     kind: 'ok',
-    variant: { ...variant9, sku: 'HEI-9X' },
-  })
+    variant: {
+      ...(variantId === 12 ? variant10 : variant9),
+      ...payload,
+      id: variantId,
+      product_id: productId,
+    },
+  }))
   updateProduct.mockResolvedValue({ kind: 'ok', product: detail })
   fetchMovements.mockResolvedValue({
     kind: 'ok',
@@ -374,6 +381,322 @@ describe('ManagementProducts', () => {
       )
     })
     expect(await screen.findByText('Variante atualizada.')).toBeInTheDocument()
+  })
+
+  it('shows each variant base price in BRL and drafts as not defined', async () => {
+    const user = userEvent.setup()
+    renderPage()
+    await openDetail(user)
+
+    const variants = screen.getByRole('region', { name: 'Variantes' })
+    expect(within(variants).getByText('Não definido')).toBeInTheDocument()
+    expect(within(variants).getByText('R$ 189,90')).toBeInTheDocument()
+  })
+
+  it('creates a variant with a Brazilian base price normalized without floats', async () => {
+    createVariant.mockResolvedValueOnce({
+      kind: 'ok',
+      variant: {
+        ...variant10,
+        id: 13,
+        sku: 'HEI-12',
+        base_price: '1234.56',
+      },
+    })
+    const user = userEvent.setup()
+    renderPage()
+    await openDetail(user)
+
+    await user.click(screen.getByRole('button', { name: 'Adicionar variante' }))
+    await user.type(screen.getByLabelText('SKU'), 'HEI-12')
+    await user.type(screen.getByLabelText('Rótulo'), '12 polegadas')
+    await user.type(screen.getByLabelText('Preço-base (BRL)'), '1.234,56')
+    await user.click(screen.getByRole('button', { name: 'Criar variante' }))
+
+    await waitFor(() => {
+      expect(createVariant).toHaveBeenCalledWith(1, {
+        sku: 'HEI-12',
+        label: '12 polegadas',
+        attributes: {},
+        is_active: true,
+        base_price: '1234.56',
+      })
+    })
+    expect(await screen.findByText('Variante criada.')).toBeInTheDocument()
+  })
+
+  it('edits only a changed base price and leaves drafts untouched', async () => {
+    const user = userEvent.setup()
+    renderPage()
+    await openDetail(user)
+    const variants = screen.getByRole('region', { name: 'Variantes' })
+
+    await user.click(within(variants).getAllByRole('button', { name: 'Editar' })[1])
+    const input = screen.getByLabelText('Preço-base (BRL)')
+    expect(input).toHaveValue('189,90')
+    await user.clear(input)
+    await user.type(input, '199,90')
+    await user.click(screen.getByRole('button', { name: 'Salvar variante' }))
+
+    await waitFor(() => {
+      expect(updateVariant).toHaveBeenCalledWith(
+        1,
+        12,
+        expect.objectContaining({ base_price: '199.90' }),
+      )
+    })
+    const payload = updateVariant.mock.calls[0][2]
+    expect(payload).not.toHaveProperty('stock_quantity')
+    expect(payload).not.toHaveProperty('image')
+    expect(payload).not.toHaveProperty('foo')
+
+    updateVariant.mockClear()
+    await user.click(within(variants).getAllByRole('button', { name: 'Editar' })[1])
+    await user.clear(screen.getByLabelText('SKU'))
+    await user.type(screen.getByLabelText('SKU'), 'HEI-10X')
+    await user.click(screen.getByRole('button', { name: 'Salvar variante' }))
+
+    await waitFor(() => expect(updateVariant).toHaveBeenCalledTimes(1))
+    expect(updateVariant.mock.calls[0][2]).not.toHaveProperty('base_price')
+  })
+
+  it('clears a base price explicitly to return to draft', async () => {
+    const user = userEvent.setup()
+    renderPage()
+    await openDetail(user)
+    const variants = screen.getByRole('region', { name: 'Variantes' })
+
+    await user.click(within(variants).getAllByRole('button', { name: 'Editar' })[1])
+    await user.click(screen.getByRole('button', { name: 'Limpar preço' }))
+    expect(screen.getByLabelText('Preço-base (BRL)')).toHaveValue('')
+    await user.click(screen.getByRole('button', { name: 'Salvar variante' }))
+
+    await waitFor(() => {
+      expect(updateVariant).toHaveBeenCalledWith(
+        1,
+        12,
+        expect.objectContaining({ base_price: null }),
+      )
+    })
+  })
+
+  it('rejects malformed, excessive or zero base prices before saving', async () => {
+    const user = userEvent.setup()
+    renderPage()
+    await openDetail(user)
+    const variants = screen.getByRole('region', { name: 'Variantes' })
+
+    await user.click(within(variants).getAllByRole('button', { name: 'Editar' })[1])
+    const input = screen.getByLabelText('Preço-base (BRL)')
+
+    await user.clear(input)
+    await user.type(input, '12,345')
+    await user.click(screen.getByRole('button', { name: 'Salvar variante' }))
+    expect(await screen.findByText(/duas casas decimais/)).toBeInTheDocument()
+    expect(updateVariant).not.toHaveBeenCalled()
+
+    await user.clear(input)
+    await user.type(input, '0,00')
+    await user.click(screen.getByRole('button', { name: 'Salvar variante' }))
+    expect(await screen.findByText(/maior que zero/)).toBeInTheDocument()
+    expect(updateVariant).not.toHaveBeenCalled()
+
+    await user.clear(input)
+    await user.type(input, '10000000000,00')
+    await user.click(screen.getByRole('button', { name: 'Salvar variante' }))
+    expect(await screen.findByText(/limite/)).toBeInTheDocument()
+    expect(updateVariant).not.toHaveBeenCalled()
+  })
+
+  it('shows a server base-price field error inside the same form', async () => {
+    updateVariant.mockResolvedValueOnce({
+      kind: 'validation',
+      status: 400,
+      fields: { base_price: ['O preço-base excede o limite permitido.'] },
+    })
+    const user = userEvent.setup()
+    renderPage()
+    await openDetail(user)
+    const variants = screen.getByRole('region', { name: 'Variantes' })
+
+    await user.click(within(variants).getAllByRole('button', { name: 'Editar' })[1])
+    const input = screen.getByLabelText('Preço-base (BRL)')
+    await user.clear(input)
+    await user.type(input, '199,90')
+    await user.click(screen.getByRole('button', { name: 'Salvar variante' }))
+
+    expect(
+      await screen.findByText('O preço-base excede o limite permitido.'),
+    ).toBeInTheDocument()
+    expect(screen.getByLabelText('Preço-base (BRL)')).toHaveValue('199,90')
+    expect(screen.getByLabelText('SKU')).toHaveValue('HEI-10')
+  })
+
+  it('confirms an uncertain price edit by reading the persisted variant', async () => {
+    updateVariant.mockResolvedValueOnce({ kind: 'uncertain', status: 0 })
+    fetchProduct
+      .mockResolvedValueOnce({ kind: 'ok', product: detail })
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        product: {
+          ...detail,
+          variants: [
+            variant9,
+            { ...variant10, base_price: '199.90' },
+          ],
+        },
+      })
+    const user = userEvent.setup()
+    renderPage()
+    await openDetail(user)
+    const variants = screen.getByRole('region', { name: 'Variantes' })
+
+    await user.click(within(variants).getAllByRole('button', { name: 'Editar' })[1])
+    const input = screen.getByLabelText('Preço-base (BRL)')
+    await user.clear(input)
+    await user.type(input, '199,90')
+    await user.click(screen.getByRole('button', { name: 'Salvar variante' }))
+
+    expect(await screen.findByText('Variante atualizada.')).toBeInTheDocument()
+    expect(updateVariant).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('button', { name: 'Salvar variante' })).not.toBeInTheDocument()
+    expect(within(variants).getByText('R$ 199,90')).toBeInTheDocument()
+  })
+
+  it('does not release an uncertain price edit until a successful read confirms it', async () => {
+    updateVariant.mockResolvedValueOnce({ kind: 'uncertain', status: 0 })
+    fetchProduct
+      .mockResolvedValueOnce({ kind: 'ok', product: detail })
+      .mockResolvedValueOnce({ kind: 'network', status: 0 })
+      .mockResolvedValueOnce({ kind: 'ok', product: detail })
+    const user = userEvent.setup()
+    renderPage()
+    await openDetail(user)
+    const variants = screen.getByRole('region', { name: 'Variantes' })
+
+    await user.click(within(variants).getAllByRole('button', { name: 'Editar' })[1])
+    const input = screen.getByLabelText('Preço-base (BRL)')
+    await user.clear(input)
+    await user.type(input, '199,90')
+    await user.click(screen.getByRole('button', { name: 'Salvar variante' }))
+
+    expect(
+      await screen.findByRole('button', { name: 'Verificar variante' }),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Salvar variante' })).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: 'Salvar variante' }))
+    expect(updateVariant).toHaveBeenCalledTimes(1)
+
+    await user.click(screen.getByRole('button', { name: 'Verificar variante' }))
+    expect(
+      await screen.findByRole('button', { name: 'Voltar a editar' }),
+    ).toBeInTheDocument()
+    expect(screen.getByText(/não confirmou os dados enviados/i)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Salvar variante' })).toBeDisabled()
+
+    await user.click(screen.getByRole('button', { name: 'Voltar a editar' }))
+    expect(screen.getByRole('button', { name: 'Salvar variante' })).not.toBeDisabled()
+    await user.click(screen.getByRole('button', { name: 'Salvar variante' }))
+    await waitFor(() => expect(updateVariant).toHaveBeenCalledTimes(2))
+  })
+
+  it('does not duplicate an uncertain variant creation without a successful read', async () => {
+    createVariant.mockResolvedValueOnce({ kind: 'uncertain', status: 0 })
+    fetchProduct
+      .mockResolvedValueOnce({ kind: 'ok', product: detail })
+      .mockResolvedValueOnce({ kind: 'network', status: 0 })
+      .mockResolvedValueOnce({ kind: 'ok', product: detail })
+    const user = userEvent.setup()
+    renderPage()
+    await openDetail(user)
+
+    await user.click(screen.getByRole('button', { name: 'Adicionar variante' }))
+    await user.type(screen.getByLabelText('SKU'), 'HEI-12')
+    await user.type(screen.getByLabelText('Rótulo'), '12 polegadas')
+    await user.type(screen.getByLabelText('Preço-base (BRL)'), '1234,56')
+    await user.click(screen.getByRole('button', { name: 'Criar variante' }))
+
+    expect(
+      await screen.findByRole('button', { name: 'Verificar variante' }),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Criar variante' })).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: 'Criar variante' }))
+    expect(createVariant).toHaveBeenCalledTimes(1)
+
+    await user.click(screen.getByRole('button', { name: 'Verificar variante' }))
+    expect(
+      await screen.findByRole('button', { name: 'Voltar a editar' }),
+    ).toBeInTheDocument()
+    expect(screen.getByText(/não confirmou os dados enviados/i)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Criar variante' })).toBeDisabled()
+    expect(createVariant).toHaveBeenCalledTimes(1)
+
+    await user.click(screen.getByRole('button', { name: 'Voltar a editar' }))
+    expect(screen.getByRole('button', { name: 'Criar variante' })).not.toBeDisabled()
+    await user.click(screen.getByRole('button', { name: 'Criar variante' }))
+    await waitFor(() => expect(createVariant).toHaveBeenCalledTimes(2))
+  })
+
+  it('confirms an uncertain variant creation by reading the saved SKU', async () => {
+    createVariant.mockResolvedValueOnce({ kind: 'uncertain', status: 0 })
+    fetchProduct
+      .mockResolvedValueOnce({ kind: 'ok', product: detail })
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        product: {
+          ...detail,
+          variants: [
+            variant9,
+            variant10,
+            {
+              ...variant10,
+              id: 13,
+              sku: 'HEI-12',
+              label: '12 polegadas',
+              attributes: {},
+              base_price: '1234.56',
+            },
+          ],
+        },
+      })
+    const user = userEvent.setup()
+    renderPage()
+    await openDetail(user)
+
+    await user.click(screen.getByRole('button', { name: 'Adicionar variante' }))
+    await user.type(screen.getByLabelText('SKU'), 'HEI-12')
+    await user.type(screen.getByLabelText('Rótulo'), '12 polegadas')
+    await user.type(screen.getByLabelText('Preço-base (BRL)'), '1234,56')
+    await user.click(screen.getByRole('button', { name: 'Criar variante' }))
+
+    expect(await screen.findByText('Variante criada.')).toBeInTheDocument()
+    expect(createVariant).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('button', { name: 'Criar variante' })).not.toBeInTheDocument()
+  })
+
+  it('does not report success for a delayed result from another variant', async () => {
+    updateVariant.mockResolvedValueOnce({
+      kind: 'ok',
+      variant: { ...variant10, id: 99, base_price: '199.90' },
+    })
+    fetchProduct
+      .mockResolvedValueOnce({ kind: 'ok', product: detail })
+      .mockResolvedValueOnce({ kind: 'ok', product: detail })
+    const user = userEvent.setup()
+    renderPage()
+    await openDetail(user)
+    const variants = screen.getByRole('region', { name: 'Variantes' })
+
+    await user.click(within(variants).getAllByRole('button', { name: 'Editar' })[1])
+    const input = screen.getByLabelText('Preço-base (BRL)')
+    await user.clear(input)
+    await user.type(input, '199,90')
+    await user.click(screen.getByRole('button', { name: 'Salvar variante' }))
+
+    await waitFor(() => expect(updateVariant).toHaveBeenCalledTimes(1))
+    expect(screen.queryByText('Variante atualizada.')).not.toBeInTheDocument()
+    expect(await screen.findByText(/não confirmou os dados enviados/i)).toBeInTheDocument()
+    expect(screen.getByLabelText('Preço-base (BRL)')).toHaveValue('199,90')
   })
 
   it('previews and records a stock exit', async () => {

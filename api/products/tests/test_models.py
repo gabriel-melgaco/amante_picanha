@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from django.db import IntegrityError, transaction
 from django.test import TestCase
 
@@ -15,6 +17,31 @@ class ProductModelTests(ProductsAPITestCase):
     def test_variant_starts_with_zero_stock(self):
         variant = self.make_variant(self.product)
         self.assertEqual(variant.stock_quantity, 0)
+        self.assertIsNone(variant.base_price)
+
+    def test_variant_base_price_is_nullable_positive_and_decimal(self):
+        field = Variant._meta.get_field("base_price")
+        self.assertTrue(field.null)
+        self.assertEqual((field.max_digits, field.decimal_places), (12, 2))
+
+        variant = Variant.objects.create(
+            product=self.product,
+            sku="PRICE-1",
+            label="Com preço",
+            base_price=Decimal("189.90"),
+        )
+        variant.refresh_from_db()
+        self.assertEqual(variant.base_price, Decimal("189.90"))
+
+        for invalid in (Decimal("0.00"), Decimal("-0.01")):
+            with self.assertRaises(IntegrityError):
+                with transaction.atomic():
+                    Variant.objects.create(
+                        product=self.product,
+                        sku=f"BAD-{invalid}",
+                        label="Inválida",
+                        base_price=invalid,
+                    )
 
     def test_negative_stock_is_rejected_by_the_database(self):
         with self.assertRaises(IntegrityError):

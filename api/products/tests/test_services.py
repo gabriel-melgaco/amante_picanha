@@ -3,6 +3,8 @@ import uuid
 from django.test import TestCase
 
 from categories.services import create_category
+from decimal import Decimal
+
 from products.models import StockMovement
 from products.services import (
     InsufficientStock,
@@ -95,6 +97,72 @@ class ProductServiceTests(ProductsAPITestCase):
     def test_sku_rejects_accents_and_symbols(self):
         with self.assertRaises(ProductValidationError):
             normalize_sku("faca-ç")
+
+    def test_variant_base_price_create_omit_edit_and_clear(self):
+        product = create_product(name="Faca", category=self.category.pk)
+        draft = create_variant(product.pk, sku="DRAFT-1", label="Rascunho")
+        self.assertIsNone(draft.base_price)
+
+        priced = create_variant(
+            product.pk,
+            sku="PRICE-1",
+            label="Com preço",
+            base_price="189.90",
+        )
+        self.assertEqual(priced.base_price, Decimal("189.90"))
+
+        updated = update_variant(
+            product.pk, priced.pk, {"base_price": "199.99"}
+        )
+        self.assertEqual(updated.base_price, Decimal("199.99"))
+        self.assertEqual(
+            update_variant(product.pk, priced.pk, {"label": "Novo rótulo"})
+            .base_price,
+            Decimal("199.99"),
+        )
+        cleared = update_variant(product.pk, priced.pk, {"base_price": None})
+        self.assertIsNone(cleared.base_price)
+        cleared.refresh_from_db()
+        self.assertIsNone(cleared.base_price)
+
+    def test_variant_base_price_invalid_values_are_refused_by_service(self):
+        product = create_product(name="Faca", category=self.category.pk)
+        variant = create_variant(product.pk, sku="SKU-1", label="9")
+        for invalid in (
+            "0.00",
+            "-1.00",
+            "10.123",
+            "10000000000.00",
+            "1,90",
+            189.9,
+            True,
+            "NaN",
+        ):
+            with self.assertRaises(ProductValidationError) as caught:
+                update_variant(product.pk, variant.pk, {"base_price": invalid})
+            self.assertIn("base_price", caught.exception.fields)
+        variant.refresh_from_db()
+        self.assertIsNone(variant.base_price)
+
+    def test_price_edit_does_not_change_stock_or_create_movement(self):
+        product = create_product(name="Faca", category=self.category.pk)
+        variant = create_variant(product.pk, sku="SKU-1", label="9")
+        entry, _ = record_movement(
+            product_id=product.pk,
+            variant_id=variant.pk,
+            movement_type="in",
+            quantity=5,
+            reason="Carga",
+            operator=self.user,
+            operation_id=str(uuid.uuid4()),
+        )
+        update_variant(product.pk, variant.pk, {"base_price": "189.90"})
+        variant.refresh_from_db()
+        self.assertEqual(variant.stock_quantity, 5)
+        self.assertEqual(variant.base_price, Decimal("189.90"))
+        self.assertEqual(
+            list(StockMovement.objects.filter(variant=variant)), [entry]
+        )
 
     def test_inactive_variant_keeps_its_sku_unavailable(self):
         product = create_product(name="Faca", category=self.category.pk)

@@ -1,6 +1,10 @@
 from django.conf import settings
 from django.db import models
 
+# Base price contract: up to R$ 9.999.999.999,99 (12 digits, 2 decimals).
+BASE_PRICE_MAX_DIGITS = 12
+BASE_PRICE_DECIMAL_PLACES = 2
+
 
 class Product(models.Model):
     name = models.CharField(max_length=120)
@@ -47,6 +51,13 @@ class Variant(models.Model):
     sku = models.CharField(max_length=64, unique=True)
     label = models.CharField(max_length=80)
     attributes = models.JSONField(default=dict, blank=True)
+    # Nullable on purpose: existing rows and new drafts have no invented price.
+    base_price = models.DecimalField(
+        max_digits=BASE_PRICE_MAX_DIGITS,
+        decimal_places=BASE_PRICE_DECIMAL_PLACES,
+        null=True,
+        blank=True,
+    )
     image = models.ForeignKey(
         "products.ImageAsset",
         null=True,
@@ -65,6 +76,13 @@ class Variant(models.Model):
             models.CheckConstraint(
                 condition=models.Q(stock_quantity__gte=0),
                 name="products_variant_stock_nonnegative",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(base_price__isnull=True)
+                    | models.Q(base_price__gt=0)
+                ),
+                name="products_variant_base_price_positive",
             ),
         ]
         indexes = [

@@ -197,6 +197,17 @@ function validCategory(category) {
   )
 }
 
+const BASE_PRICE_MAX = '9999999999.99'
+
+function validBasePrice(value) {
+  if (value === null) return true
+  if (typeof value !== 'string') return false
+  if (!/^(?:0|[1-9]\d*)\.\d{2}$/.test(value)) return false
+  if (value === '0.00') return false
+  if (value.length > BASE_PRICE_MAX.length) return false
+  return value.length < BASE_PRICE_MAX.length || value <= BASE_PRICE_MAX
+}
+
 function validVariant(variant) {
   return Boolean(
     variant
@@ -208,6 +219,7 @@ function validVariant(variant) {
     && variant.attributes
     && typeof variant.attributes === 'object'
     && !Array.isArray(variant.attributes)
+    && validBasePrice(variant.base_price)
     && typeof variant.is_active === 'boolean'
     && Number.isInteger(variant.stock_quantity)
     && variant.stock_quantity >= 0
@@ -354,8 +366,9 @@ export async function createVariant(productId, payload, { signal } = {}) {
   )
   if (result.kind) return result
   if (result.ok) {
-    if (validVariant(result.data?.variant)) {
-      return { kind: 'ok', status: result.status, variant: result.data.variant }
+    const variant = result.data?.variant
+    if (validVariant(variant) && variant.product_id === productId) {
+      return { kind: 'ok', status: result.status, variant }
     }
     return { kind: 'invalid_response', status: result.status }
   }
@@ -370,8 +383,13 @@ export async function updateVariant(
   )
   if (result.kind) return result
   if (result.ok) {
-    if (validVariant(result.data?.variant)) {
-      return { kind: 'ok', status: result.status, variant: result.data.variant }
+    const variant = result.data?.variant
+    if (
+      validVariant(variant)
+      && variant.id === variantId
+      && variant.product_id === productId
+    ) {
+      return { kind: 'ok', status: result.status, variant }
     }
     return { kind: 'invalid_response', status: result.status }
   }

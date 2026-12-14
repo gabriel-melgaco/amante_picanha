@@ -8,13 +8,14 @@ from django.urls import reverse
 from accounts.views import private_json
 
 from .selectors import product_category_node
+from .services import ProductValidationError, normalize_base_price
 
 PRODUCT_CREATE_FIELDS = frozenset(
     {"name", "description", "category", "is_active"}
 )
 PRODUCT_PATCH_FIELDS = PRODUCT_CREATE_FIELDS
 VARIANT_CREATE_FIELDS = frozenset(
-    {"sku", "label", "attributes", "is_active"}
+    {"sku", "label", "attributes", "is_active", "base_price"}
 )
 VARIANT_PATCH_FIELDS = VARIANT_CREATE_FIELDS
 MOVEMENT_FIELDS = frozenset(
@@ -29,6 +30,7 @@ KNOWN_ERROR_FIELDS = frozenset(
         "sku",
         "label",
         "attributes",
+        "base_price",
         "type",
         "quantity",
         "target_balance",
@@ -200,6 +202,11 @@ def validate_variant_payload(data, *, create):
                 if "\x00" in key or "\x00" in item:
                     errors["attributes"] = ["Texto inválido."]
                     break
+    if "base_price" in data:
+        try:
+            normalize_base_price(data["base_price"])
+        except ProductValidationError as exc:
+            errors.update(exc.fields)
     if "is_active" in data and not isinstance(data["is_active"], bool):
         errors["is_active"] = ["Deve ser verdadeiro ou falso."]
     return errors
@@ -349,6 +356,11 @@ def serialize_variant(variant):
         "sku": variant.sku,
         "label": variant.label,
         "attributes": variant.attributes or {},
+        "base_price": (
+            format(variant.base_price, ".2f")
+            if variant.base_price is not None
+            else None
+        ),
         "is_active": variant.is_active,
         "stock_quantity": variant.stock_quantity,
         "image": image_payload(

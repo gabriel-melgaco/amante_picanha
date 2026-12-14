@@ -10,6 +10,129 @@ import StockMovementDialog from './StockMovementDialog.jsx'
 import { adminErrorMessage, fieldText } from './managementMessages.js'
 import { imageRecoveryKey } from '../lib/adminRecovery.js'
 
+const BASE_PRICE_MAX = '9999999999.99'
+
+function normalizeSku(value) {
+  return value.normalize('NFKC').replace(/\s+/g, '').toUpperCase()
+}
+
+function basePriceToInput(value) {
+  return value === null || value === undefined ? '' : String(value).replace('.', ',')
+}
+
+function formatBasePrice(value) {
+  if (value === null || value === undefined) return 'Não definido'
+  const [whole, fraction = '00'] = String(value).split('.')
+  return `R$ ${whole.replace(/\B(?=(\d{3})+(?!\d))/g, '.')},${fraction}`
+}
+
+function parseBasePriceInput(raw) {
+  let text = String(raw ?? '').trim()
+  if (!text) return null
+  if (text.startsWith('R$')) text = text.slice(2).trim()
+  if (!text) throw new Error('Informe o preço-base no formato 189,90.')
+  if (text.startsWith('-')) {
+    throw new Error('O preço-base deve ser maior que zero.')
+  }
+  if (text.startsWith('+')) {
+    throw new Error('Informe o preço-base sem sinal, no formato 189,90.')
+  }
+
+  let whole
+  let fraction
+  if (text.includes(',')) {
+    const parts = text.split(',')
+    if (parts.length !== 2) {
+      throw new Error('Informe o preço-base no formato 189,90.')
+    }
+    const [rawWhole, rawFraction] = parts
+    if (!/^(?:\d+|\d{1,3}(?:\.\d{3})+)$/.test(rawWhole)) {
+      throw new Error('Informe o preço-base no formato 189,90.')
+    }
+    if (!/^\d{1,2}$/.test(rawFraction)) {
+      if (/^\d{3,}$/.test(rawFraction)) {
+        throw new Error('Use no máximo duas casas decimais.')
+      }
+      throw new Error('Informe o preço-base no formato 189,90.')
+    }
+    whole = rawWhole.replace(/\./g, '')
+    fraction = rawFraction
+  } else {
+    if (!/^\d+(?:\.\d+)?$/.test(text)) {
+      throw new Error('Informe o preço-base no formato 189,90.')
+    }
+    const parts = text.split('.')
+    if (parts.length > 2) {
+      throw new Error('Informe o preço-base no formato 189,90.')
+    }
+    whole = parts[0]
+    fraction = parts[1] ?? ''
+    if (fraction.length > 2) {
+      throw new Error('Use no máximo duas casas decimais.')
+    }
+  }
+
+  whole = whole.replace(/^0+(?=\d)/, '') || '0'
+  fraction = (fraction + '00').slice(0, 2)
+  const canonical = `${whole}.${fraction}`
+  if (canonical === '0.00') {
+    throw new Error('O preço-base deve ser maior que zero.')
+  }
+  if (
+    canonical.length > BASE_PRICE_MAX.length
+    || (
+      canonical.length === BASE_PRICE_MAX.length
+      && canonical > BASE_PRICE_MAX
+    )
+  ) {
+    throw new Error('O preço-base excede o limite de R$ 9.999.999.999,99.')
+  }
+  return canonical
+}
+
+function sameAttributes(left, right) {
+  const leftEntries = Object.entries(left || {})
+    .sort(([a], [b]) => a.localeCompare(b))
+  const rightEntries = Object.entries(right || {})
+    .sort(([a], [b]) => a.localeCompare(b))
+  return (
+    leftEntries.length === rightEntries.length
+    && leftEntries.every(([key, value], index) => (
+      key === rightEntries[index][0]
+      && value === rightEntries[index][1]
+    ))
+  )
+}
+
+function matchesPersistedVariant(variant, payload) {
+  if (!variant) return false
+  if (payload.sku !== undefined && variant.sku !== normalizeSku(payload.sku)) {
+    return false
+  }
+  if (payload.label !== undefined && variant.label !== payload.label) {
+    return false
+  }
+  if (
+    payload.attributes !== undefined
+    && !sameAttributes(variant.attributes, payload.attributes)
+  ) {
+    return false
+  }
+  if (
+    payload.is_active !== undefined
+    && variant.is_active !== payload.is_active
+  ) {
+    return false
+  }
+  if (
+    payload.base_price !== undefined
+    && variant.base_price !== payload.base_price
+  ) {
+    return false
+  }
+  return true
+}
+
 function attributesToText(attributes) {
   return Object.entries(attributes || {})
     .map(([key, value]) => `${key}: ${value}`)
@@ -44,6 +167,8 @@ export default function ProductVariants({
   const [form, setForm] = useState(null)
   const [formErrors, setFormErrors] = useState({})
   const [pending, setPending] = useState(false)
+  const [verifying, setVerifying] = useState(false)
+  const [uncertain, setUncertain] = useState(null)
   const [stock, setStock] = useState(null)
   const formToken = useRef(0)
   const imageEpoch = useRef(0)
@@ -77,7 +202,7 @@ export default function ProductVariants({
 
 
   function startCreate() {
-    if (pending || disabled) return
+    if (pending || verifying || uncertain || disabled) return
     formToken.current += 1
     imageEpoch.current += 1
     focusErrors.current = false
@@ -87,6 +212,8 @@ export default function ProductVariants({
       sku: '',
       label: '',
       attributes: '',
+      base_price: '',
+      base_price_original: null,
       is_active: true,
       image: null,
     })
@@ -94,7 +221,7 @@ export default function ProductVariants({
   }
 
   function startEdit(variant) {
-    if (pending || disabled) return
+    if (pending || verifying || uncertain || disabled) return
     formToken.current += 1
     imageEpoch.current += 1
     focusErrors.current = false
@@ -104,6 +231,8 @@ export default function ProductVariants({
       sku: variant.sku,
       label: variant.label,
       attributes: attributesToText(variant.attributes),
+      base_price: basePriceToInput(variant.base_price),
+      base_price_original: variant.base_price ?? null,
       is_active: variant.is_active,
       image: variant.image,
     })
@@ -111,7 +240,7 @@ export default function ProductVariants({
   }
 
   function closeForm() {
-    if (pending) return
+    if (pending || verifying || uncertain) return
     formToken.current = 0
     imageEpoch.current += 1
     focusErrors.current = false
@@ -129,9 +258,80 @@ export default function ProductVariants({
     })
   }
 
+  async function readCurrentVariantState() {
+    try {
+      if (typeof onChanged === 'function') {
+        const result = await onChanged()
+        if (result && typeof result.kind === 'string') return result
+      }
+      if (typeof refreshProduct === 'function') {
+        return await refreshProduct()
+      }
+    } catch {
+      return { kind: 'network', status: 0 }
+    }
+    return { kind: 'unavailable', status: 0 }
+  }
+
+  async function verifyUncertain(uncertainState, token) {
+    if (!uncertainState || verifying) return
+    setVerifying(true)
+    const result = await readCurrentVariantState()
+    if (!mounted.current || token !== formToken.current) return
+    setVerifying(false)
+
+    if (result.kind !== 'ok') {
+      onMessage({
+        tone: 'error',
+        text:
+          'Não foi possível conferir a variante. Use “Verificar variante” '
+          + 'para tentar novamente.',
+      })
+      return
+    }
+
+    const variants = Array.isArray(result.product?.variants)
+      ? result.product.variants
+      : []
+    const persisted = uncertainState.action === 'create'
+      ? variants.find(
+        item => item.sku === normalizeSku(uncertainState.payload.sku),
+      )
+      : variants.find(item => item.id === uncertainState.variantId)
+
+    if (persisted && matchesPersistedVariant(persisted, uncertainState.payload)) {
+      formToken.current = 0
+      setUncertain(null)
+      setForm(null)
+      setFormErrors({})
+      onMessage({
+        tone: 'success',
+        text:
+          uncertainState.action === 'create'
+            ? 'Variante criada.'
+            : 'Variante atualizada.',
+      })
+      return
+    }
+
+    setUncertain(current => (
+      current
+      && current.action === uncertainState.action
+      && current.variantId === uncertainState.variantId
+        ? { ...current, checkedAbsent: true }
+        : current
+    ))
+  }
+
+  function resumeEditing() {
+    if (pending || verifying) return
+    setUncertain(null)
+    setFormErrors({})
+  }
+
   async function handleSubmit(event) {
     event.preventDefault()
-    if (!form || pending || disabled) return
+    if (!form || pending || verifying || uncertain || disabled) return
 
     const errors = {}
     if (!form.sku.trim()) errors.sku = 'Informe o SKU.'
@@ -141,6 +341,12 @@ export default function ProductVariants({
       attributes = parseAttributes(form.attributes)
     } catch (error) {
       errors.attributes = error.message
+    }
+    let basePrice = null
+    try {
+      basePrice = parseBasePriceInput(form.base_price)
+    } catch (error) {
+      errors.base_price = error.message
     }
     if (Object.keys(errors).length) {
       focusErrors.current = true
@@ -154,7 +360,17 @@ export default function ProductVariants({
       attributes,
       is_active: form.is_active,
     }
+    if (form.id) {
+      if (basePrice !== (form.base_price_original ?? null)) {
+        payload.base_price = basePrice
+      }
+    } else if (basePrice !== null) {
+      payload.base_price = basePrice
+    }
+
     const token = form.token
+    const action = form.id ? 'update' : 'create'
+    const variantId = form.id
     setPending(true)
     setFormErrors({})
     let result
@@ -168,14 +384,30 @@ export default function ProductVariants({
     if (!mounted.current || token !== formToken.current) return
     setPending(false)
 
-    if (result.kind === 'ok') {
+    const returned = result.kind === 'ok' ? result.variant : null
+    const responseMatches = Boolean(
+      result.kind === 'ok'
+      && (
+        action === 'create'
+          ? (
+            returned?.product_id === product.id
+            && returned?.sku === normalizeSku(payload.sku)
+          )
+          : (
+            returned?.id === variantId
+            && returned?.product_id === product.id
+          )
+      ),
+    )
+
+    if (responseMatches) {
       formToken.current = 0
       setForm(null)
       setFormErrors({})
       onChanged()
       onMessage({
         tone: 'success',
-        text: form.id ? 'Variante atualizada.' : 'Variante criada.',
+        text: action === 'create' ? 'Variante criada.' : 'Variante atualizada.',
       })
       return
     }
@@ -191,15 +423,27 @@ export default function ProductVariants({
       })
       return
     }
-    if (result.kind === 'uncertain' || result.kind === 'network'
-      || result.kind === 'timeout') {
-      onChanged()
+    if (
+      result.kind === 'uncertain'
+      || result.kind === 'network'
+      || result.kind === 'timeout'
+      || result.kind === 'invalid_response'
+      || result.kind === 'ok'
+    ) {
+      const nextUncertain = {
+        action,
+        variantId,
+        payload,
+        checkedAbsent: false,
+      }
+      setUncertain(nextUncertain)
       onMessage({
         tone: 'error',
         text:
           'Não foi possível confirmar a variante. Ela pode ter sido salva. '
-          + 'Confira a lista antes de tentar de novo.',
+          + 'Confira o estado atual antes de tentar novamente.',
       })
+      await verifyUncertain(nextUncertain, token)
       return
     }
     onMessage({ tone: 'error', text: adminErrorMessage(result.kind) })
@@ -253,6 +497,7 @@ export default function ProductVariants({
   const stockVariant = stock
     ? product.variants.find(variant => variant.id === stock.variantId)
     : null
+  const formBusy = pending || verifying || Boolean(uncertain)
 
   return (
     <section className="variant-panel" aria-labelledby="variants-title">
@@ -289,7 +534,7 @@ export default function ProductVariants({
               error={fieldText(formErrors.sku)}
               hint="Único, sem espaços. Ex.: HEI-9."
               maxLength="64"
-              disabled={pending}
+              disabled={formBusy}
               autoComplete="off"
             />
             <FormField
@@ -300,9 +545,31 @@ export default function ProductVariants({
               error={fieldText(formErrors.label)}
               hint="Ex.: 9 polegadas."
               maxLength="80"
-              disabled={pending}
+              disabled={formBusy}
             />
           </div>
+          <FormField
+            id="variant-base-price"
+            label="Preço-base (BRL)"
+            inputMode="decimal"
+            value={form.base_price}
+            onChange={event => updateField('base_price', event.target.value)}
+            error={fieldText(formErrors.base_price)}
+            hint="Opcional. Ex.: 189,90. Vazio mantém a variante como rascunho sem preço."
+            maxLength="20"
+            disabled={formBusy}
+            autoComplete="off"
+          />
+          {form.base_price !== '' && !uncertain && (
+            <button
+              className="account-secondary variant-price-clear"
+              type="button"
+              onClick={() => updateField('base_price', '')}
+              disabled={formBusy}
+            >
+              Limpar preço
+            </button>
+          )}
           <FormField
             id="variant-attributes"
             label="Atributos"
@@ -312,14 +579,14 @@ export default function ProductVariants({
             onChange={event => updateField('attributes', event.target.value)}
             error={fieldText(formErrors.attributes)}
             hint="Opcional. Uma linha por atributo, no formato chave: valor."
-            disabled={pending}
+            disabled={formBusy}
           />
           <label className="field field--check">
             <input
               type="checkbox"
               checked={form.is_active}
               onChange={event => updateField('is_active', event.target.checked)}
-              disabled={pending}
+              disabled={formBusy}
             />
             Variante ativa
           </label>
@@ -329,11 +596,41 @@ export default function ProductVariants({
               id="variant-image"
               label={`Imagem da variante ${form.sku}`}
               image={form.image}
-              disabled={pending}
+              disabled={formBusy}
               recoveryKey={imageRecoveryKey(userId, product.id, form.id)}
               onUpload={uploadImage}
               onRefresh={refreshProduct ? refreshVariantImage : undefined}
             />
+          )}
+
+          {uncertain && (
+            <div className="variant-recovery" role="status">
+              <p>
+                {uncertain.checkedAbsent
+                  ? 'A leitura não confirmou os dados enviados. Nenhum '
+                    + 'reenvio automático foi feito.'
+                  : 'A gravação desta variante ainda não foi confirmada.'}
+              </p>
+              {uncertain.checkedAbsent ? (
+                <button
+                  className="account-secondary"
+                  type="button"
+                  onClick={resumeEditing}
+                  disabled={pending || verifying}
+                >
+                  Voltar a editar
+                </button>
+              ) : (
+                <button
+                  className="account-secondary"
+                  type="button"
+                  onClick={() => verifyUncertain(uncertain, form.token)}
+                  disabled={verifying}
+                >
+                  {verifying ? 'Verificando…' : 'Verificar variante'}
+                </button>
+              )}
+            </div>
           )}
 
           <div className="account-actions">
@@ -341,11 +638,15 @@ export default function ProductVariants({
               className="account-secondary"
               type="button"
               onClick={closeForm}
-              disabled={pending}
+              disabled={formBusy}
             >
               Cancelar
             </button>
-            <button className="account-submit" type="submit" disabled={pending}>
+            <button
+              className="account-submit"
+              type="submit"
+              disabled={formBusy}
+            >
               {pending ? 'Salvando…' : form.id ? 'Salvar variante' : 'Criar variante'}
             </button>
           </div>
@@ -363,6 +664,7 @@ export default function ProductVariants({
             <span>SKU / rótulo</span>
             <span>Atributos</span>
             <span>Saldo</span>
+            <span>Preço-base</span>
             <span>Situação</span>
             <span>Ações</span>
           </div>
@@ -391,6 +693,9 @@ export default function ProductVariants({
               <p className="variant-stock">
                 <strong>{variant.stock_quantity}</strong>
                 <span>un.</span>
+              </p>
+              <p className="variant-price">
+                {formatBasePrice(variant.base_price)}
               </p>
               <span
                 className={

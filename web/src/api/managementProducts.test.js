@@ -3,10 +3,12 @@ import { resetAuthApiForTests } from './accounts.js'
 import {
   ENDPOINTS,
   createProduct,
+  createVariant,
   fetchMovements,
   fetchProducts,
   newOperationId,
   recordMovement,
+  updateVariant,
   uploadProductImage,
   uploadVariantImage,
 } from './managementProducts.js'
@@ -45,6 +47,7 @@ const variant = {
   sku: 'HEI-9',
   label: '9 polegadas',
   attributes: { aco: 'carbono' },
+  base_price: null,
   is_active: true,
   stock_quantity: 5,
   image: null,
@@ -128,6 +131,111 @@ describe('managementProducts API', () => {
       kind: 'invalid_response',
       status: 200,
     })
+  })
+
+  it('accepts only canonical nullable variant base prices', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({
+      count: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+      results: [{
+        ...product,
+        variants: [{ ...variant, base_price: '189.90' }],
+      }],
+    }))
+
+    const result = await fetchProducts()
+
+    expect(result.kind).toBe('ok')
+    expect(result.products[0].variants[0].base_price).toBe('189.90')
+
+    for (const base_price of [0, '0.00', '189.9', 'NaN', undefined]) {
+      fetchMock.mockResolvedValueOnce(jsonResponse({
+        count: 1,
+        page: 1,
+        page_size: 20,
+        pages: 1,
+        results: [{
+          ...product,
+          variants: [{ ...variant, base_price }],
+        }],
+      }))
+      await expect(fetchProducts()).resolves.toEqual({
+        kind: 'invalid_response',
+        status: 200,
+      })
+    }
+  })
+
+  it('creates and updates a variant with a canonical base price', async () => {
+    queueCsrf()
+    fetchMock.mockResolvedValueOnce(jsonResponse({
+      variant: { ...variant, id: 4, base_price: '189.90' },
+    }, 201))
+    const created = await createVariant(1, {
+      sku: 'HEI-9',
+      label: '9 polegadas',
+      attributes: {},
+      is_active: true,
+      base_price: '189.90',
+    })
+    expect(created.kind).toBe('ok')
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({
+      sku: 'HEI-9',
+      label: '9 polegadas',
+      attributes: {},
+      is_active: true,
+      base_price: '189.90',
+    })
+
+    resetAuthApiForTests()
+    queueCsrf()
+    fetchMock.mockResolvedValueOnce(jsonResponse({
+      variant: { ...variant, id: 3, base_price: null },
+    }))
+    const cleared = await updateVariant(1, 3, { base_price: null })
+    expect(cleared.kind).toBe('ok')
+    expect(cleared.variant.base_price).toBeNull()
+    expect(fetchMock.mock.calls[3][0]).toBe(ENDPOINTS.variant(1, 3))
+    expect(fetchMock.mock.calls[3][1].method).toBe('PATCH')
+    expect(JSON.parse(fetchMock.mock.calls[3][1].body)).toEqual({
+      base_price: null,
+    })
+  })
+
+  it('rejects a variant response for another id or product', async () => {
+    queueCsrf()
+    fetchMock.mockResolvedValueOnce(jsonResponse({
+      variant: { ...variant, id: 99, base_price: '189.90' },
+    }))
+    await expect(
+      updateVariant(1, 3, { base_price: '189.90' }),
+    ).resolves.toEqual({ kind: 'invalid_response', status: 200 })
+
+    resetAuthApiForTests()
+    queueCsrf()
+    fetchMock.mockResolvedValueOnce(jsonResponse({
+      variant: { ...variant, product_id: 2, base_price: '189.90' },
+    }))
+    await expect(
+      updateVariant(1, 3, { base_price: '189.90' }),
+    ).resolves.toEqual({ kind: 'invalid_response', status: 200 })
+
+    resetAuthApiForTests()
+    queueCsrf()
+    fetchMock.mockResolvedValueOnce(jsonResponse({
+      variant: { ...variant, id: 4, product_id: 2, base_price: '189.90' },
+    }, 201))
+    await expect(
+      createVariant(1, {
+        sku: 'HEI-9',
+        label: '9 polegadas',
+        attributes: {},
+        is_active: true,
+        base_price: '189.90',
+      }),
+    ).resolves.toEqual({ kind: 'invalid_response', status: 201 })
   })
 
   it('creates a product with CSRF and parses the detail', async () => {

@@ -1,6 +1,7 @@
 import re
 import unicodedata
 import uuid
+from decimal import Decimal
 
 from django.db import IntegrityError, transaction
 
@@ -16,13 +17,17 @@ REASON_MAX_LENGTH = 500
 ATTRIBUTES_MAX = 12
 ATTRIBUTE_KEY_MAX = 40
 ATTRIBUTE_VALUE_MAX = 120
+BASE_PRICE_MAX = Decimal("9999999999.99")
 
 PRODUCT_FIELDS = frozenset({"name", "description", "category", "is_active"})
-VARIANT_FIELDS = frozenset({"sku", "label", "attributes", "is_active"})
+VARIANT_FIELDS = frozenset(
+    {"sku", "label", "attributes", "is_active", "base_price"}
+)
 MOVEMENT_FIELDS = frozenset(
     {"type", "quantity", "target_balance", "reason", "operation_id"}
 )
 SKU_PATTERN = re.compile(r"^[A-Z0-9][A-Z0-9._/-]*$")
+BASE_PRICE_PATTERN = re.compile(r"^([+-]?)([0-9]+)(?:\.([0-9]+))?$")
 
 
 class ProductError(Exception):
@@ -104,6 +109,51 @@ def normalize_sku(value):
             {"sku": ["Use letras, números, ponto, hífen, barra ou sublinhado."]}
         )
     return text
+
+
+def normalize_base_price(value):
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ProductValidationError(
+            {"base_price": ["Deve ser um texto decimal."]}
+        )
+    match = BASE_PRICE_PATTERN.fullmatch(value)
+    if match is None:
+        raise ProductValidationError(
+            {"base_price": ["Informe um decimal finito, como 189.90."]}
+        )
+
+    sign, whole, fraction = match.groups()
+    parsed = Decimal(
+        f"{sign}{whole}" + (f".{fraction}" if fraction is not None else "")
+    )
+    if parsed <= 0:
+        raise ProductValidationError(
+            {"base_price": ["O preço-base deve ser maior que zero."]}
+        )
+    if fraction is not None and len(fraction) > 2:
+        raise ProductValidationError(
+            {"base_price": ["Use no máximo duas casas decimais."]}
+        )
+    if (
+        sign == "+"
+        or fraction is None
+        or len(fraction) != 2
+        or (len(whole) > 1 and whole.startswith("0"))
+    ):
+        raise ProductValidationError(
+            {"base_price": ["Informe o decimal no formato 189.90, sem sinal."]}
+        )
+    if parsed > BASE_PRICE_MAX:
+        raise ProductValidationError(
+            {
+                "base_price": [
+                    "O preço-base excede o limite de R$ 9.999.999.999,99."
+                ]
+            }
+        )
+    return parsed
 
 
 def _attributes(value):
@@ -296,11 +346,13 @@ def create_variant(
     label,
     attributes=None,
     is_active=True,
+    base_price=None,
 ):
     sku = normalize_sku(sku)
     label = _text(label, "label", maximum=LABEL_MAX_LENGTH, required=True)
     attributes = _attributes(attributes)
     is_active = _boolean(is_active, "is_active")
+    base_price = normalize_base_price(base_price)
 
     with transaction.atomic():
         product = _locked_product(product_id)
@@ -315,6 +367,7 @@ def create_variant(
                     sku=sku,
                     label=label,
                     attributes=attributes,
+                    base_price=base_price,
                     is_active=is_active,
                 )
         except IntegrityError as exc:
@@ -361,6 +414,8 @@ def update_variant(product_id, variant_id, changes):
             )
         if "attributes" in changes:
             variant.attributes = _attributes(changes["attributes"])
+        if "base_price" in changes:
+            variant.base_price = normalize_base_price(changes["base_price"])
         if "is_active" in changes:
             variant.is_active = _boolean(changes["is_active"], "is_active")
         try:
