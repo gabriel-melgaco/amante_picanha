@@ -296,6 +296,7 @@ export async function fetchProducts({
   pageSize = 20,
   category = '',
   isActive = '',
+  ordering = '',
   signal,
 } = {}) {
   const query = new URLSearchParams()
@@ -304,6 +305,7 @@ export async function fetchProducts({
   if (pageSize) query.set('page_size', String(pageSize))
   if (category) query.set('category', String(category))
   if (isActive !== '') query.set('is_active', String(isActive))
+  if (ordering) query.set('ordering', ordering)
   const suffix = query.toString() ? `?${query}` : ''
   const result = await requestJson(`${ENDPOINTS.products}${suffix}`, { signal })
   if (result.ok) {

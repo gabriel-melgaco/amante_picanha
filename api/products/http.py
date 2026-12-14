@@ -40,6 +40,7 @@ KNOWN_ERROR_FIELDS = frozenset(
         "page",
         "page_size",
         "q",
+        "ordering",
         "non_field_errors",
     }
 )

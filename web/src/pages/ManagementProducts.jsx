@@ -51,8 +51,18 @@ export default function ManagementProducts() {
   const [products, setProducts] = useState([])
   const [list, setList] = useState({ count: 0, page: 1, pages: 0 })
   const [query, setQuery] = useState('')
-  const [appliedQuery, setAppliedQuery] = useState('')
+  const [filterCategory, setFilterCategory] = useState('')
+  const [filterActive, setFilterActive] = useState('')
+  const [ordering, setOrdering] = useState('name')
+  const [filters, setFilters] = useState({
+    q: '',
+    category: '',
+    isActive: '',
+    ordering: 'name',
+  })
   const [page, setPage] = useState(1)
+  const [selectedIds, setSelectedIds] = useState(() => new Set())
+  const [bulkPending, setBulkPending] = useState(false)
   const [status, setStatus] = useState('loading')
   const [loadError, setLoadError] = useState(null)
   const [refreshing, setRefreshing] = useState(false)
@@ -116,7 +126,10 @@ export default function ManagementProducts() {
     request.current = controller
     setRefreshing(true)
     fetchProducts({
-      q: appliedQuery,
+      q: filters.q,
+      category: filters.category,
+      isActive: filters.isActive,
+      ordering: filters.ordering,
       page,
       pageSize: PAGE_SIZE,
       signal: controller.signal,
@@ -144,7 +157,7 @@ export default function ManagementProducts() {
       },
     )
     return () => controller.abort()
-  }, [appliedQuery, page, attempt, refresh])
+  }, [filters, page, attempt, refresh])
 
   useEffect(() => {
     if (!selectedId) return undefined
@@ -381,14 +394,89 @@ export default function ManagementProducts() {
 
   function search(event) {
     event.preventDefault()
-    setAppliedQuery(query.trim())
+    setFilters({
+      q: query.trim(),
+      category: filterCategory,
+      isActive: filterActive,
+      ordering,
+    })
     setPage(1)
+    setSelectedIds(new Set())
   }
 
   function clearSearch() {
     setQuery('')
-    setAppliedQuery('')
+    setFilterCategory('')
+    setFilterActive('')
+    setOrdering('name')
+    setFilters({ q: '', category: '', isActive: '', ordering: 'name' })
     setPage(1)
+    setSelectedIds(new Set())
+  }
+
+  function changePage(next) {
+    setSelectedIds(new Set())
+    setPage(next)
+  }
+
+  function toggleSelected(id) {
+    setSelectedIds(current => {
+      const next = new Set(current)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+
+  const allOnPageSelected = (
+    products.length > 0 && products.every(item => selectedIds.has(item.id))
+  )
+
+  function toggleAllOnPage() {
+    setSelectedIds(current => {
+      const next = new Set(current)
+      if (allOnPageSelected) {
+        products.forEach(item => next.delete(item.id))
+      } else {
+        products.forEach(item => next.add(item.id))
+      }
+      return next
+    })
+  }
+
+  async function setSelectedActive(isActive) {
+    if (
+      bulkPending
+      || pending
+      || form
+      || selectedIds.size === 0
+    ) {
+      return
+    }
+    const ids = [...selectedIds]
+    setBulkPending(true)
+    let updated = 0
+    let failed = 0
+    for (const id of ids) {
+      try {
+        const result = await updateProduct(id, { is_active: isActive })
+        if (result.kind === 'ok') updated += 1
+        else failed += 1
+      } catch {
+        failed += 1
+      }
+    }
+    if (!mounted.current) return
+    setBulkPending(false)
+    setSelectedIds(new Set())
+    reload()
+    const action = isActive ? 'ativado(s)' : 'desativado(s)'
+    setAlert({
+      tone: failed ? 'error' : 'success',
+      text: failed
+        ? `${updated} produto(s) ${action}; ${failed} falharam. Confira a lista antes de tentar de novo.`
+        : `${updated} produto(s) ${action}.`,
+    })
   }
 
   async function uploadImage(file, operationId) {
@@ -452,9 +540,52 @@ export default function ManagementProducts() {
           hint="Nome, descrição, SKU ou rótulo da variante."
           autoComplete="off"
         />
+        <FormField
+          id="product-filter-category"
+          label="Filtrar por categoria"
+          as="select"
+          value={filterCategory}
+          onChange={event => setFilterCategory(event.target.value)}
+          disabled={categoriesStatus === 'loading'}
+        >
+          <option value="">Todas</option>
+          {categories.map(category => (
+            <option key={category.id} value={category.id}>
+              {category.path}
+            </option>
+          ))}
+        </FormField>
+        <FormField
+          id="product-filter-active"
+          label="Situação"
+          as="select"
+          value={filterActive}
+          onChange={event => setFilterActive(event.target.value)}
+        >
+          <option value="">Todas</option>
+          <option value="true">Ativos</option>
+          <option value="false">Inativos</option>
+        </FormField>
+        <FormField
+          id="product-ordering"
+          label="Ordenar por"
+          as="select"
+          value={ordering}
+          onChange={event => setOrdering(event.target.value)}
+        >
+          <option value="name">Nome A-Z</option>
+          <option value="-name">Nome Z-A</option>
+        </FormField>
         <div className="account-actions">
           <button className="account-secondary" type="submit">Buscar</button>
-          {(appliedQuery || query) && (
+          {(query
+            || filterCategory
+            || filterActive
+            || ordering !== 'name'
+            || filters.q
+            || filters.category
+            || filters.isActive
+            || filters.ordering !== 'name') && (
             <button className="account-secondary" type="button" onClick={clearSearch}>
               Limpar
             </button>
@@ -476,14 +607,56 @@ export default function ManagementProducts() {
 
       {status === 'ready' && products.length === 0 && (
         <p className="account-pending">
-          {appliedQuery
-            ? 'Nenhum produto encontrado para esta busca.'
+          {filters.q || filters.category || filters.isActive
+            ? 'Nenhum produto encontrado para estes filtros.'
             : 'Nenhum produto cadastrado ainda.'}
         </p>
       )}
 
       {status === 'ready' && products.length > 0 && (
         <>
+          <div className="product-bulk" role="group" aria-label="Seleção de produtos">
+            <label className="field field--check">
+              <input
+                type="checkbox"
+                checked={allOnPageSelected}
+                onChange={toggleAllOnPage}
+                disabled={pending || bulkPending || Boolean(form)}
+              />
+              Selecionar todos desta página
+            </label>
+            {selectedIds.size > 0 && (
+              <>
+                <span aria-live="polite">{selectedIds.size} selecionado(s)</span>
+                <div className="product-bulk__actions">
+                  <button
+                    className="account-secondary"
+                    type="button"
+                    onClick={() => setSelectedActive(true)}
+                    disabled={pending || bulkPending || Boolean(form)}
+                  >
+                    Ativar
+                  </button>
+                  <button
+                    className="account-secondary"
+                    type="button"
+                    onClick={() => setSelectedActive(false)}
+                    disabled={pending || bulkPending || Boolean(form)}
+                  >
+                    Desativar
+                  </button>
+                  <button
+                    className="account-secondary"
+                    type="button"
+                    onClick={() => setSelectedIds(new Set())}
+                    disabled={pending || bulkPending}
+                  >
+                    Limpar seleção
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
           <div className="product-table">
             <div className="product-table-header" aria-hidden="true">
               <span>Produto</span>
@@ -495,6 +668,14 @@ export default function ManagementProducts() {
             {products.map(product => (
               <div className="product-row" key={product.id}>
                 <div className="product-identity">
+                  <input
+                    className="product-select"
+                    type="checkbox"
+                    aria-label={`Selecionar ${product.name}`}
+                    checked={selectedIds.has(product.id)}
+                    onChange={() => toggleSelected(product.id)}
+                    disabled={pending || bulkPending || Boolean(form)}
+                  />
                   <ProductThumb
                     key={product.image?.url ?? 'empty'}
                     image={product.image}
@@ -553,7 +734,7 @@ export default function ManagementProducts() {
             <button
               className="account-secondary"
               type="button"
-              onClick={() => setPage(value => Math.max(1, value - 1))}
+              onClick={() => changePage(Math.max(1, page - 1))}
               disabled={page <= 1 || refreshing}
             >
               Anterior
@@ -564,7 +745,7 @@ export default function ManagementProducts() {
             <button
               className="account-secondary"
               type="button"
-              onClick={() => setPage(value => value + 1)}
+              onClick={() => changePage(page + 1)}
               disabled={page >= list.pages || refreshing}
             >
               Próxima

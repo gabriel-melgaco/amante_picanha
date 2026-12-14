@@ -497,6 +497,142 @@ describe('ManagementProducts', () => {
     expect(await screen.findByText('Produto criado.')).toBeInTheDocument()
   })
 
+  it('applies category, status and name ordering filters and clears them', async () => {
+    fetchProducts.mockResolvedValue({
+      kind: 'ok',
+      products: [product],
+      count: 3,
+      page: 1,
+      pages: 3,
+    })
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText('Faca Heineken')
+
+    await user.selectOptions(screen.getByLabelText('Filtrar por categoria'), '1')
+    await user.selectOptions(screen.getByLabelText('Situação'), 'false')
+    await user.selectOptions(screen.getByLabelText('Ordenar por'), '-name')
+    expect(fetchProducts).not.toHaveBeenCalledWith(
+      expect.objectContaining({ category: '1' }),
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Buscar' }))
+    await waitFor(() => {
+      expect(fetchProducts).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          q: '',
+          category: '1',
+          isActive: 'false',
+          ordering: '-name',
+          page: 1,
+        }),
+      )
+    })
+
+    await user.click(screen.getByRole('button', { name: 'Próxima' }))
+    await waitFor(() => {
+      expect(fetchProducts).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          category: '1',
+          isActive: 'false',
+          ordering: '-name',
+          page: 2,
+        }),
+      )
+    })
+
+    await user.click(screen.getByRole('button', { name: 'Limpar' }))
+    await waitFor(() => {
+      expect(fetchProducts).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          q: '',
+          category: '',
+          isActive: '',
+          ordering: 'name',
+          page: 1,
+        }),
+      )
+    })
+    expect(screen.getByLabelText('Filtrar por categoria')).toHaveValue('')
+    expect(screen.getByLabelText('Situação')).toHaveValue('')
+    expect(screen.getByLabelText('Ordenar por')).toHaveValue('name')
+  })
+
+  it('deactivates every selected product and clears the selection', async () => {
+    fetchProducts.mockResolvedValue({
+      kind: 'ok',
+      products: [product, productB],
+      count: 2,
+      page: 1,
+      pages: 1,
+    })
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText('Produto B')
+
+    await user.click(screen.getByLabelText('Selecionar Faca Heineken'))
+    await user.click(screen.getByLabelText('Selecionar Produto B'))
+    expect(screen.getByText('2 selecionado(s)')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Desativar' }))
+
+    await waitFor(() => expect(updateProduct).toHaveBeenCalledTimes(2))
+    expect(updateProduct).toHaveBeenNthCalledWith(1, 1, { is_active: false })
+    expect(updateProduct).toHaveBeenNthCalledWith(2, 2, { is_active: false })
+    expect(
+      await screen.findByText(/2 produto\(s\) desativado\(s\)/),
+    ).toBeInTheDocument()
+    expect(screen.queryByText('2 selecionado(s)')).not.toBeInTheDocument()
+  })
+
+  it('selects the whole page and reports a partial bulk failure', async () => {
+    fetchProducts.mockResolvedValue({
+      kind: 'ok',
+      products: [product, productB],
+      count: 2,
+      page: 1,
+      pages: 1,
+    })
+    updateProduct
+      .mockResolvedValueOnce({ kind: 'ok', product: detail })
+      .mockResolvedValueOnce({ kind: 'network', status: 0 })
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText('Produto B')
+
+    await user.click(screen.getByLabelText('Selecionar todos desta página'))
+    expect(screen.getByLabelText('Selecionar Faca Heineken')).toBeChecked()
+    expect(screen.getByLabelText('Selecionar Produto B')).toBeChecked()
+    await user.click(screen.getByRole('button', { name: 'Ativar' }))
+
+    expect(
+      await screen.findByText(/1 produto\(s\) ativado\(s\)/),
+    ).toBeInTheDocument()
+    expect(screen.getByText(/1 falharam/)).toBeInTheDocument()
+    expect(updateProduct).toHaveBeenNthCalledWith(1, 1, { is_active: true })
+    expect(updateProduct).toHaveBeenNthCalledWith(2, 2, { is_active: true })
+  })
+
+  it('drops the selection when the page changes', async () => {
+    fetchProducts.mockResolvedValue({
+      kind: 'ok',
+      products: [product],
+      count: 2,
+      page: 1,
+      pages: 2,
+    })
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText('Faca Heineken')
+
+    await user.click(screen.getByLabelText('Selecionar Faca Heineken'))
+    expect(screen.getByText('1 selecionado(s)')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Próxima' }))
+
+    await waitFor(() => {
+      expect(screen.queryByText('1 selecionado(s)')).not.toBeInTheDocument()
+    })
+  })
+
   it('shows a blocked category without hiding the historical product', async () => {
     fetchProducts.mockResolvedValueOnce({
       kind: 'ok',

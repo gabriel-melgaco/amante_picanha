@@ -153,6 +153,29 @@ class ProductCrudTests(ProductsAPITestCase):
         )
         self.assertEqual(category.json()["count"], 2)
 
+    def test_ordering_by_name_is_server_side_across_pages(self):
+        for name in ("Faca A", "Faca B", "Faca C"):
+            self.assertEqual(
+                self.post_json(self.list_url, self.payload(name=name)).status_code,
+                201,
+            )
+
+        def names(query):
+            response = self.client.get(f"{self.list_url}?{query}")
+            self.assertEqual(response.status_code, 200)
+            return [item["name"] for item in response.json()["results"]]
+
+        self.assertEqual(names("page_size=2"), ["Faca A", "Faca B"])
+        self.assertEqual(names("page_size=2&page=2"), ["Faca C"])
+        self.assertEqual(names("page_size=2&ordering=name"), ["Faca A", "Faca B"])
+        self.assertEqual(names("page_size=2&ordering=-name"), ["Faca C", "Faca B"])
+        self.assertEqual(names("page_size=2&ordering=-name&page=2"), ["Faca A"])
+
+    def test_invalid_ordering_is_a_field_error(self):
+        response = self.client.get(f"{self.list_url}?ordering=created")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("ordering", response.json()["fields"])
+
     def test_invalid_pagination_and_filters(self):
         self.assertEqual(
             self.client.get(f"{self.list_url}?page=0").status_code, 400

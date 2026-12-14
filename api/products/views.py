@@ -149,11 +149,17 @@ class ManagementProductListView(View):
                     {"category": ["ID de categoria inválido."]}
                 )
 
+        ordering = request.GET.get("ordering", "name")
+        if ordering not in {"name", "-name"}:
+            return field_error_response(
+                {"ordering": ["Use name ou -name."]}
+            )
+
         page, page_size, error = parse_pagination(request)
         if error is not None:
             return error
 
-        products = product_list_queryset()
+        products = product_list_queryset().order_by(ordering, "pk")
         if own_active is not None:
             products = products.filter(is_active=own_active)
         if category_id is not None:

@@ -118,6 +118,22 @@ describe('managementProducts API', () => {
     )
   })
 
+  it('sends category, status and ordering filters', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({
+      count: 0,
+      page: 1,
+      page_size: 20,
+      pages: 0,
+      results: [],
+    }))
+
+    await fetchProducts({ category: 2, isActive: 'false', ordering: '-name' })
+
+    expect(fetchMock.mock.calls[0][0]).toBe(
+      `${ENDPOINTS.products}?page=1&page_size=20&category=2&is_active=false&ordering=-name`,
+    )
+  })
+
   it('rejects an invalid product payload', async () => {
     fetchMock.mockResolvedValueOnce(jsonResponse({
       count: 1,
