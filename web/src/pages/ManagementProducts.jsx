@@ -213,12 +213,12 @@ export default function ManagementProducts() {
   }
 
   function selectProduct(product) {
-    imageEpoch.current += 1
-    selectedIdRef.current = product.id
     if (selectedId === product.id) {
       refreshSelectedNow()
       return
     }
+    imageEpoch.current += 1
+    selectedIdRef.current = product.id
     setSelectedId(product.id)
     setSelected(null)
     setSelectedStatus('loading')

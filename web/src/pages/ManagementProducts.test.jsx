@@ -662,6 +662,33 @@ describe('ManagementProducts', () => {
     expect(recordMovement).toHaveBeenCalledTimes(2)
   })
 
+  it('applies a pending image when the same product is reselected', async () => {
+    const pending = deferred()
+    uploadProductImage.mockReturnValueOnce(pending.promise)
+    const image = {
+      ...uploadedImage,
+      id: 72,
+      operation_id: 'operation-same-product',
+      url: '/api/management/products/1/image/?v=72',
+    }
+    const user = userEvent.setup()
+    renderPage()
+    await openDetail(user)
+
+    await user.upload(
+      screen.getByLabelText('Escolher arquivo'),
+      new File(['x'], 'x.png', { type: 'image/png' }),
+    )
+    await user.click(screen.getByRole('button', { name: 'Enviar imagem' }))
+    await screen.findByRole('button', { name: 'Enviando…' })
+
+    await user.click(screen.getAllByRole('button', { name: 'Variantes' })[0])
+    pending.resolve({ kind: 'ok', image })
+    expect(
+      await screen.findByAltText('Imagem de Faca Heineken'),
+    ).toHaveAttribute('src', image.url)
+  })
+
   it('does not apply a delayed product image to another selection', async () => {
     const pending = deferred()
     uploadProductImage.mockReturnValueOnce(pending.promise)
