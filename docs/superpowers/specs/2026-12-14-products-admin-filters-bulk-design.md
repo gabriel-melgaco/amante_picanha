@@ -10,10 +10,11 @@ filtros de busca e seleção múltipla para ativar/desativar vários produtos.
 
 ## Decisões aprovadas
 
-- Ações em massa: **somente ativar e desativar**. Sem duplicação e sem
-  exclusão.
+- Ações em massa: **ativar, desativar e duplicar**. Sem exclusão.
+- Duplicação copia apenas o produto pai: nome com “ (cópia)” ao final,
+  descrição, categoria e situação. Sem variantes, imagem ou estoque.
 - Sem alteração de dados destrutiva: ativar/desativar usam o `PATCH` de
-  produto que já existe.
+  produto que já existe; duplicar usa o `POST` existente.
 - Imagem, variantes, preço, estoque e histórico não são tocados pelas
   ações em massa.
 
@@ -42,7 +43,7 @@ busca atual; trocar página preserva os filtros aplicados.
 
 - Checkbox por linha e “selecionar todos desta página” no cabeçalho.
 - Barra de ações quando há seleção: `N selecionado(s)`, `Ativar`,
-  `Desativar`, `Limpar seleção`.
+  `Desativar`, `Duplicar selecionados`, `Limpar seleção`.
 - Cada ação chama `updateProduct(id, { is_active })` em sequência, com um
   único estado pendente.
 - Ao terminar: recarrega a lista, limpa a seleção e mostra um resumo. Se
@@ -51,11 +52,21 @@ busca atual; trocar página preserva os filtros aplicados.
 - Seleção é descartada ao mudar página ou filtros aplicados.
 - Linhas continuam editáveis pelo modal existente.
 
+### Duplicar
+
+- Botão `Duplicar` por linha e `Duplicar selecionados` na barra.
+- A cópia usa `createProduct` com o nome original acrescido de “ (cópia)”,
+  truncando a base para o nome caber em 120 caracteres.
+- Se a categoria não estiver disponível, nada é criado e o erro é informado.
+- Resposta incerta não é reenviada automaticamente: avisa que a cópia pode
+  existir e pede conferência da lista.
+- Falha parcial no lote é resumida como cópias criadas × falhas.
+
 ## Fora de escopo
 
-Duplicar produto, excluir produto, ações em variantes, edição em massa de
-nome/categoria, filtros por preço/foto/estoque, mudanças no catálogo
-público e no checkout.
+Excluir produto, copiar variantes/imagem/estoque, ações em variantes,
+edição em massa de nome/categoria, filtros por preço/foto/estoque,
+mudanças no catálogo público e no checkout.
 
 ## Testes
 
@@ -63,8 +74,9 @@ público e no checkout.
   ordenação inválida, filtros combinados e autorização/CSRF preservadas.
 - Frontend em `web/src/pages/ManagementProducts.test.jsx` e
   `web/src/api/managementProducts.test.js`: envio de filtros/ordenação,
-  limpar, seleção por linha e página, ativar/desativar em massa, falha
-  parcial, seleção limpa após sucesso e após troca de página, e nenhuma
-  alteração de variante/imagem/estoque.
+  limpar, seleção por linha e página, ativar/desativar em massa, duplicar
+  por linha e em lote com limite de 120 caracteres, falha parcial, seleção
+  limpa após sucesso e após troca de página, e nenhuma alteração de
+  variante/imagem/estoque.
 - Rodar testes focados, suíte backend de produtos, suíte frontend, lint,
   build, `check` e `makemigrations --check --dry-run` em ambiente isolado.

@@ -63,6 +63,7 @@ export default function ManagementProducts() {
   const [page, setPage] = useState(1)
   const [selectedIds, setSelectedIds] = useState(() => new Set())
   const [bulkPending, setBulkPending] = useState(false)
+  const [duplicating, setDuplicating] = useState(false)
   const [status, setStatus] = useState('loading')
   const [loadError, setLoadError] = useState(null)
   const [refreshing, setRefreshing] = useState(false)
@@ -444,9 +445,89 @@ export default function ManagementProducts() {
     })
   }
 
+  function copyPayload(item) {
+    const suffix = ' (cópia)'
+    const base = item.name.trim().slice(0, 120 - suffix.length).trimEnd()
+    return {
+      name: `${base || 'Produto'}${suffix}`,
+      description: item.description,
+      category: item.category.id,
+      is_active: item.is_active,
+    }
+  }
+
+  async function duplicateOne(item) {
+    if (duplicating || bulkPending || pending || form) return
+    if (item.category?.id == null) {
+      setAlert({
+        tone: 'error',
+        text: 'Não foi possível duplicar: categoria indisponível.',
+      })
+      return
+    }
+    setDuplicating(true)
+    let result
+    try {
+      result = await createProduct(copyPayload(item))
+    } catch {
+      result = { kind: 'uncertain', status: 0 }
+    }
+    if (!mounted.current) return
+    setDuplicating(false)
+    reload()
+    if (result.kind === 'ok') {
+      setAlert({
+        tone: 'success',
+        text: `Cópia criada: ${result.product.name}.`,
+      })
+      return
+    }
+    setAlert({
+      tone: 'error',
+      text:
+        result.kind === 'uncertain'
+          ? 'Não foi possível confirmar a cópia. Ela pode ter sido criada. Confira a lista antes de tentar de novo.'
+          : `Não foi possível duplicar ${item.name}.`,
+    })
+  }
+
+  async function duplicateSelected() {
+    if (duplicating || bulkPending || pending || form || selectedIds.size === 0) {
+      return
+    }
+    const items = products.filter(item => selectedIds.has(item.id))
+    setDuplicating(true)
+    let created = 0
+    let failed = 0
+    for (const item of items) {
+      if (item.category?.id == null) {
+        failed += 1
+        continue
+      }
+      try {
+        const result = await createProduct(copyPayload(item))
+        if (result.kind === 'ok') created += 1
+        else failed += 1
+      } catch {
+        failed += 1
+      }
+    }
+    if (!mounted.current) return
+    setDuplicating(false)
+    setSelectedIds(new Set())
+    reload()
+    setAlert({
+      tone: failed ? 'error' : 'success',
+      text: failed
+        ? `${created} cópia(s) criada(s); ${failed} falharam. Confira a lista antes de tentar de novo.`
+        : `${created} cópia(s) criada(s).`,
+    })
+  }
+
   async function setSelectedActive(isActive) {
     if (
       bulkPending
+      || duplicating
       || pending
       || form
       || selectedIds.size === 0
@@ -537,7 +618,7 @@ export default function ManagementProducts() {
           type="search"
           value={query}
           onChange={event => setQuery(event.target.value)}
-          hint="Nome, descrição, SKU ou rótulo da variante."
+          placeholder="Nome, descrição, SKU ou rótulo da variante"
           autoComplete="off"
         />
         <FormField
@@ -621,7 +702,7 @@ export default function ManagementProducts() {
                 type="checkbox"
                 checked={allOnPageSelected}
                 onChange={toggleAllOnPage}
-                disabled={pending || bulkPending || Boolean(form)}
+                disabled={pending || bulkPending || duplicating || Boolean(form)}
               />
               Selecionar todos desta página
             </label>
@@ -633,7 +714,7 @@ export default function ManagementProducts() {
                     className="account-secondary"
                     type="button"
                     onClick={() => setSelectedActive(true)}
-                    disabled={pending || bulkPending || Boolean(form)}
+                    disabled={pending || bulkPending || duplicating || Boolean(form)}
                   >
                     Ativar
                   </button>
@@ -641,15 +722,23 @@ export default function ManagementProducts() {
                     className="account-secondary"
                     type="button"
                     onClick={() => setSelectedActive(false)}
-                    disabled={pending || bulkPending || Boolean(form)}
+                    disabled={pending || bulkPending || duplicating || Boolean(form)}
                   >
                     Desativar
                   </button>
                   <button
                     className="account-secondary"
                     type="button"
+                    onClick={duplicateSelected}
+                    disabled={pending || bulkPending || duplicating || Boolean(form)}
+                  >
+                    Duplicar selecionados
+                  </button>
+                  <button
+                    className="account-secondary"
+                    type="button"
                     onClick={() => setSelectedIds(new Set())}
-                    disabled={pending || bulkPending}
+                    disabled={pending || bulkPending || duplicating}
                   >
                     Limpar seleção
                   </button>
@@ -674,7 +763,7 @@ export default function ManagementProducts() {
                     aria-label={`Selecionar ${product.name}`}
                     checked={selectedIds.has(product.id)}
                     onChange={() => toggleSelected(product.id)}
-                    disabled={pending || bulkPending || Boolean(form)}
+                    disabled={pending || bulkPending || duplicating || Boolean(form)}
                   />
                   <ProductThumb
                     key={product.image?.url ?? 'empty'}
@@ -714,7 +803,7 @@ export default function ManagementProducts() {
                     className="account-secondary"
                     type="button"
                     onClick={() => openProductModal(product, 'product')}
-                    disabled={pending || Boolean(form)}
+                    disabled={pending || duplicating || Boolean(form)}
                   >
                     Editar
                   </button>
@@ -722,9 +811,18 @@ export default function ManagementProducts() {
                     className="account-secondary"
                     type="button"
                     onClick={() => openProductModal(product, 'variants')}
-                    disabled={pending || Boolean(form)}
+                    disabled={pending || duplicating || Boolean(form)}
                   >
                     Variantes
+                  </button>
+                  <button
+                    className="account-secondary"
+                    type="button"
+                    aria-label={`Duplicar ${product.name}`}
+                    onClick={() => duplicateOne(product)}
+                    disabled={pending || bulkPending || duplicating || Boolean(form)}
+                  >
+                    Duplicar
                   </button>
                 </div>
               </div>

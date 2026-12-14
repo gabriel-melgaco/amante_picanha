@@ -612,6 +612,77 @@ describe('ManagementProducts', () => {
     expect(updateProduct).toHaveBeenNthCalledWith(2, 2, { is_active: true })
   })
 
+  it('duplicates a product with a copy suffix within the name limit', async () => {
+    const longName = 'F'.repeat(120)
+    fetchProducts.mockResolvedValue({
+      kind: 'ok',
+      products: [{ ...product, name: longName }],
+      count: 1,
+      page: 1,
+      pages: 1,
+    })
+    createProduct.mockResolvedValueOnce({
+      kind: 'ok',
+      product: { ...detail, id: 2, name: 'F'.repeat(112) + ' (cópia)' },
+    })
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText(longName)
+
+    await user.click(screen.getByRole('button', { name: `Duplicar ${longName}` }))
+
+    await waitFor(() => expect(createProduct).toHaveBeenCalledTimes(1))
+    const payload = createProduct.mock.calls[0][0]
+    expect(payload.name).toHaveLength(120)
+    expect(payload.name.endsWith(' (cópia)')).toBe(true)
+    expect(payload).toEqual({
+      name: payload.name,
+      description: 'Cabo de madeira',
+      category: 1,
+      is_active: true,
+    })
+    expect(await screen.findByText(/Cópia criada/)).toBeInTheDocument()
+  })
+
+  it('duplicates the selected products and reports partial failures', async () => {
+    fetchProducts.mockResolvedValue({
+      kind: 'ok',
+      products: [product, productB],
+      count: 2,
+      page: 1,
+      pages: 1,
+    })
+    createProduct
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        product: { ...detail, id: 2, name: 'Faca Heineken (cópia)' },
+      })
+      .mockResolvedValueOnce({ kind: 'network', status: 0 })
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText('Produto B')
+
+    await user.click(screen.getByLabelText('Selecionar Faca Heineken'))
+    await user.click(screen.getByLabelText('Selecionar Produto B'))
+    await user.click(screen.getByRole('button', { name: 'Duplicar selecionados' }))
+
+    await waitFor(() => expect(createProduct).toHaveBeenCalledTimes(2))
+    expect(createProduct.mock.calls[0][0]).toMatchObject({
+      name: 'Faca Heineken (cópia)',
+      category: 1,
+      is_active: true,
+    })
+    expect(createProduct.mock.calls[1][0]).toMatchObject({
+      name: 'Produto B (cópia)',
+      category: 1,
+      is_active: true,
+    })
+    expect(
+      await screen.findByText(/1 cópia\(s\) criada\(s\)/),
+    ).toBeInTheDocument()
+    expect(screen.getByText(/1 falharam/)).toBeInTheDocument()
+  })
+
   it('drops the selection when the page changes', async () => {
     fetchProducts.mockResolvedValue({
       kind: 'ok',

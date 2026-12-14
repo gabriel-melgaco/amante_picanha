@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Ordenar por nome, filtrar por categoria/situação e ativar/desativar produtos selecionados na página administrativa de Produtos.
+**Goal:** Ordenar por nome, filtrar por categoria/situação, ativar/desativar e duplicar produtos selecionados na página administrativa de Produtos.
 
 **Architecture:** O backend de listagem ganha o parâmetro validado `ordering`. A página passa a manter filtros aplicados (texto, categoria, situação, ordenação) e um conjunto de IDs selecionados; as ações em massa reutilizam `updateProduct` por item e resumem sucesso/falha.
 
@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- Ações em massa: somente ativar/desativar. Sem duplicar, excluir ou editar variantes/imagem/estoque.
+- Ações em massa: ativar, desativar e duplicar o produto pai (nome + “ (cópia)”, descrição, categoria, situação). Sem excluir, copiar variantes/imagem/estoque ou editar variantes.
 - Ordenação aceita apenas `name` (A-Z, padrão) e `-name` (Z-A); qualquer outro valor é `400` no campo `ordering`.
 - Filtros só são aplicados ao enviar; mudar de página preserva os filtros.
 - Seleção é descartada ao mudar página/filtros e ao terminar uma ação.
@@ -51,15 +51,15 @@
 - [ ] **Step 3: Implement** the extra filter fields and applied-filter state wired to the fetch effect.
 - [ ] **Step 4: Run focused Vitest to green.**
 
-### Task 3: Multi-selection and bulk activate/deactivate
+### Task 3: Multi-selection, bulk activate/deactivate and duplicate
 
 **Files:**
 - Modify: `web/src/pages/ManagementProducts.jsx`, `web/src/styles.css`
 - Test: `web/src/pages/ManagementProducts.test.jsx`
 
-- [ ] **Step 1: Write failing tests** for per-row selection, select-all page, bulk deactivate/activate calling `updateProduct` with only `{is_active}`, clearing selection and reloading, partial failure summary, and no selection leaking across pages.
+- [ ] **Step 1: Write failing tests** for per-row selection, select-all page, bulk deactivate/activate calling `updateProduct` with only `{is_active}`, clearing selection and reloading, partial failure summary, no selection leaking across pages, per-row duplicate and bulk duplicate calling `createProduct` with “ (cópia)” within 120 characters, and partial duplicate failure.
 - [ ] **Step 2: Run focused Vitest and verify failure.**
-- [ ] **Step 3: Implement** selection state, toolbar, sequential action loop and summary alert, disabled while modal/pending.
+- [ ] **Step 3: Implement** selection state, toolbar, sequential action loops, duplicate payload builder and summary alerts, disabled while modal/pending.
 - [ ] **Step 4: Run focused Vitest to green.**
 
 ### Task 4: Final verification and delivery
@@ -72,4 +72,4 @@
 
 - Spec coverage: ordering, filters, selection, bulk activate/deactivate, partial failure, clearing rules and backends are Tasks 1–3.
 - Interfaces: `fetchProducts({ ordering })` consumed by the page; backend `ordering` accepted by list GET.
-- No duplication/deletion endpoints included.
+- Duplication reuses `createProduct`; no new duplication or deletion endpoints are included.
