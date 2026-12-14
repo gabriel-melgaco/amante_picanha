@@ -135,7 +135,11 @@ export default function StockMovementDialog({
   useEffect(() => {
     dialog.current?.querySelector('input, select, textarea, button')?.focus()
     document.body.classList.add('dialog-open')
-    return () => { document.body.classList.remove('dialog-open') }
+    return () => {
+      if (!document.querySelector('.product-modal')) {
+        document.body.classList.remove('dialog-open')
+      }
+    }
   }, [])
 
   useEffect(() => {

@@ -164,6 +164,22 @@ async function openDetail(user) {
   await screen.findByText('HEI-9')
 }
 
+async function openProductImageTab(user) {
+  await openDetail(user)
+  const dialog = screen.getByRole('dialog', { name: 'Faca Heineken' })
+  await user.click(within(dialog).getByRole('tab', { name: 'Produto' }))
+  await within(dialog).findByLabelText('Escolher arquivo')
+  return dialog
+}
+
+function findStockDialog() {
+  return screen.findByRole('dialog', { name: /HEI-9 · 9 polegadas/ })
+}
+
+function queryStockDialog() {
+  return screen.queryByRole('dialog', { name: /HEI-9 · 9 polegadas/ })
+}
+
 beforeEach(() => {
   vi.resetAllMocks()
   sessionStorage.clear()
@@ -241,6 +257,133 @@ describe('ManagementProducts', () => {
         expect.objectContaining({ q: 'heineken', page: 1 }),
       )
     })
+  })
+
+  it('shows the main photo on the left of each product row with a fallback', async () => {
+    const productWithImage = { ...product, image: uploadedImage }
+    fetchProducts.mockResolvedValueOnce({
+      kind: 'ok',
+      products: [productWithImage, productB],
+      count: 2,
+      page: 1,
+      pages: 1,
+    })
+    renderPage()
+
+    const name = await screen.findByText('Faca Heineken')
+    const row = name.closest('.product-row')
+    const thumb = row.querySelector('.product-thumb')
+    expect(thumb).toBeInTheDocument()
+    expect(row.firstElementChild).toContainElement(thumb)
+    expect(thumb.querySelector('img')).toHaveAttribute('src', uploadedImage.url)
+
+    const otherRow = screen.getByText('Produto B').closest('.product-row')
+    expect(within(otherRow).getByText('Sem foto')).toBeInTheDocument()
+    expect(otherRow.querySelector('img')).not.toBeInTheDocument()
+  })
+
+  it('opens product create and edit in a tabbed modal and preserves drafts across tabs', async () => {
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText('Faca Heineken')
+
+    await user.click(screen.getByRole('button', { name: 'Novo produto' }))
+    let dialog = await screen.findByRole('dialog', { name: 'Novo produto' })
+    expect(within(dialog).getByLabelText('Nome')).toHaveValue('')
+    expect(within(dialog).queryByRole('tab', { name: 'Variantes' })).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Nome')).toBe(within(dialog).getByLabelText('Nome'))
+    await user.click(within(dialog).getByRole('button', { name: 'Fechar' }))
+    expect(screen.queryByRole('dialog', { name: 'Novo produto' })).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Editar' }))
+    dialog = await screen.findByRole('dialog', { name: 'Faca Heineken' })
+    expect(within(dialog).getByRole('tab', { name: 'Produto' })).toHaveAttribute('aria-selected', 'true')
+    const nameInput = within(dialog).getByLabelText('Nome')
+    await user.clear(nameInput)
+    await user.type(nameInput, 'Faca em rascunho')
+    await user.click(within(dialog).getByRole('tab', { name: 'Variantes' }))
+    expect(await within(dialog).findByText('HEI-9')).toBeInTheDocument()
+    await user.click(within(dialog).getByRole('tab', { name: 'Produto' }))
+    expect(within(dialog).getByLabelText('Nome')).toHaveValue('Faca em rascunho')
+  })
+
+  it('opens the variants tab from the table and closes with Escape or backdrop', async () => {
+    const user = userEvent.setup()
+    const view = renderPage()
+    await screen.findByText('Faca Heineken')
+
+    await user.click(screen.getByRole('button', { name: 'Variantes' }))
+    let dialog = await screen.findByRole('dialog', { name: 'Faca Heineken' })
+    expect(within(dialog).getByRole('tab', { name: 'Variantes' })).toHaveAttribute('aria-selected', 'true')
+    expect(await within(dialog).findByText('HEI-9')).toBeInTheDocument()
+
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('dialog', { name: 'Faca Heineken' })).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Editar' }))
+    dialog = await screen.findByRole('dialog', { name: 'Faca Heineken' })
+    await user.click(dialog.parentElement)
+    expect(screen.queryByRole('dialog', { name: 'Faca Heineken' })).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Editar' }))
+    dialog = await screen.findByRole('dialog', { name: 'Faca Heineken' })
+    expect(dialog).toBeInTheDocument()
+    expect(view.container.querySelectorAll('.product-form')).toHaveLength(1)
+    expect(dialog).toContainElement(view.container.querySelector('.product-form'))
+  })
+
+  it('focuses the modal and returns focus to the opener when it closes', async () => {
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText('Faca Heineken')
+
+    const editButton = screen.getByRole('button', { name: 'Editar' })
+    await user.click(editButton)
+    const dialog = await screen.findByRole('dialog', { name: 'Faca Heineken' })
+    expect(within(dialog).getByRole('heading', { name: 'Faca Heineken' })).toHaveFocus()
+
+    await user.click(within(dialog).getByRole('button', { name: 'Fechar' }))
+    expect(editButton).toHaveFocus()
+  })
+
+  it('does not close the product modal while saving', async () => {
+    const pendingSave = deferred()
+    updateProduct.mockReturnValueOnce(pendingSave.promise)
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText('Faca Heineken')
+
+    await user.click(screen.getByRole('button', { name: 'Editar' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Faca Heineken' })
+    await user.click(within(dialog).getByRole('button', { name: 'Salvar produto' }))
+    await user.click(within(dialog).getByRole('button', { name: 'Fechar' }))
+    await user.keyboard('{Escape}')
+    expect(screen.getByRole('dialog', { name: 'Faca Heineken' })).toBeInTheDocument()
+
+    await act(async () => {
+      pendingSave.resolve({ kind: 'ok', product: detail })
+    })
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: 'Faca Heineken' })).not.toBeInTheDocument()
+    })
+  })
+
+  it('shows a detail load error inside the modal and retries', async () => {
+    fetchProduct
+      .mockResolvedValueOnce({ kind: 'network', status: 0 })
+      .mockResolvedValueOnce({ kind: 'ok', product: detail })
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText('Faca Heineken')
+
+    await user.click(screen.getByRole('button', { name: 'Variantes' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Faca Heineken' })
+    expect(
+      await within(dialog).findByRole('alert'),
+    ).toHaveTextContent(/Não foi possível conectar/)
+
+    await user.click(within(dialog).getByRole('button', { name: 'Tentar de novo' }))
+    expect(await within(dialog).findByText('HEI-9')).toBeInTheDocument()
   })
 
   it('creates a product and shows validation errors first', async () => {
@@ -359,6 +502,10 @@ describe('ManagementProducts', () => {
       })
     })
     expect(await screen.findByText('Variante criada.')).toBeInTheDocument()
+    expect(
+      within(screen.getByRole('dialog', { name: 'Faca Heineken' }))
+        .getByText('Variante criada.'),
+    ).toBeInTheDocument()
   })
 
   it('edits a variant', async () => {
@@ -705,7 +852,7 @@ describe('ManagementProducts', () => {
     await openDetail(user)
 
     await user.click(screen.getAllByRole('button', { name: 'Movimentar' })[0])
-    const dialog = await screen.findByRole('dialog')
+    const dialog = await findStockDialog()
     expect(within(dialog).getByText(/Saldo atual:/)).toBeInTheDocument()
 
     await user.selectOptions(within(dialog).getByLabelText('Tipo'), 'out')
@@ -734,7 +881,8 @@ describe('ManagementProducts', () => {
     expect(
       await screen.findByText('Movimento de estoque registrado.'),
     ).toBeInTheDocument()
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(queryStockDialog()).not.toBeInTheDocument()
+    expect(screen.getByRole('dialog', { name: 'Faca Heineken' })).toBeInTheDocument()
   })
 
   it('shows insufficient stock returned by the server', async () => {
@@ -749,7 +897,7 @@ describe('ManagementProducts', () => {
     await openDetail(user)
 
     await user.click(screen.getAllByRole('button', { name: 'Movimentar' })[0])
-    const dialog = await screen.findByRole('dialog')
+    const dialog = await findStockDialog()
     await user.selectOptions(within(dialog).getByLabelText('Tipo'), 'out')
     await user.clear(within(dialog).getByLabelText('Quantidade'))
     await user.type(within(dialog).getByLabelText('Quantidade'), '2')
@@ -761,7 +909,7 @@ describe('ManagementProducts', () => {
     expect(
       await within(dialog).findByText('Saldo insuficiente (disponível: 2).'),
     ).toBeInTheDocument()
-    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    expect(await findStockDialog()).toBeInTheDocument()
   })
 
   it('retries an uncertain movement with the same operation id', async () => {
@@ -773,7 +921,7 @@ describe('ManagementProducts', () => {
     await openDetail(user)
 
     await user.click(screen.getAllByRole('button', { name: 'Movimentar' })[0])
-    const dialog = await screen.findByRole('dialog')
+    const dialog = await findStockDialog()
     await user.type(within(dialog).getByLabelText('Motivo'), 'Carga')
     await user.click(
       within(dialog).getByRole('button', { name: 'Registrar movimento' }),
@@ -806,7 +954,7 @@ describe('ManagementProducts', () => {
     await openDetail(user)
 
     await user.click(screen.getAllByRole('button', { name: 'Movimentar' })[0])
-    const dialog = await screen.findByRole('dialog')
+    const dialog = await findStockDialog()
     await user.type(within(dialog).getByLabelText('Motivo'), 'Carga')
     await user.click(
       within(dialog).getByRole('button', { name: 'Registrar movimento' }),
@@ -841,7 +989,7 @@ describe('ManagementProducts', () => {
     await openDetail(user)
 
     await user.click(screen.getAllByRole('button', { name: 'Movimentar' })[0])
-    const dialog = await screen.findByRole('dialog')
+    const dialog = await findStockDialog()
     await user.type(within(dialog).getByLabelText('Motivo'), 'Carga')
     await user.click(
       within(dialog).getByRole('button', { name: 'Registrar movimento' }),
@@ -862,7 +1010,7 @@ describe('ManagementProducts', () => {
     await openDetail(user)
 
     await user.click(screen.getAllByRole('button', { name: 'Movimentar' })[0])
-    const dialog = await screen.findByRole('dialog')
+    const dialog = await findStockDialog()
     await user.type(within(dialog).getByLabelText('Motivo'), 'Carga')
     await user.click(
       within(dialog).getByRole('button', { name: 'Registrar movimento' }),
@@ -894,7 +1042,7 @@ describe('ManagementProducts', () => {
     expect(
       await screen.findByText(/Movimento confirmado: a operação já havia/),
     ).toBeInTheDocument()
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(queryStockDialog()).not.toBeInTheDocument()
   })
 
   it('keeps the stock receipt when cleanup fails after a confirmed movement', async () => {
@@ -912,7 +1060,7 @@ describe('ManagementProducts', () => {
     await openDetail(user)
 
     await user.click(screen.getAllByRole('button', { name: 'Movimentar' })[0])
-    const dialog = await screen.findByRole('dialog')
+    const dialog = await findStockDialog()
     await user.type(within(dialog).getByLabelText('Motivo'), 'Carga')
     await user.click(
       within(dialog).getByRole('button', { name: 'Registrar movimento' }),
@@ -921,7 +1069,7 @@ describe('ManagementProducts', () => {
     expect(
       await within(dialog).findByText(/Movimento confirmado, mas o recibo local/),
     ).toBeInTheDocument()
-    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    expect(await findStockDialog()).toBeInTheDocument()
     expect(within(dialog).getByLabelText('Tipo')).toBeDisabled()
     expect(recordMovement).toHaveBeenCalledTimes(1)
     const original = recordMovement.mock.calls[0][2]
@@ -934,7 +1082,7 @@ describe('ManagementProducts', () => {
     await waitFor(() => expect(recordMovement).toHaveBeenCalledTimes(2))
     expect(recordMovement.mock.calls[1][2]).toEqual(original)
     await waitFor(() => {
-      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      expect(queryStockDialog()).not.toBeInTheDocument()
     })
   })
 
@@ -944,7 +1092,7 @@ describe('ManagementProducts', () => {
     await openDetail(user)
 
     await user.click(screen.getAllByRole('button', { name: 'Histórico' })[0])
-    const dialog = await screen.findByRole('dialog')
+    const dialog = await findStockDialog()
     expect(await within(dialog).findByText('Compra')).toBeInTheDocument()
     expect(within(dialog).getByText('1 movimento(s) · página 1 de 1')).toBeInTheDocument()
   })
@@ -958,7 +1106,7 @@ describe('ManagementProducts', () => {
     uploadProductImage.mockResolvedValueOnce({ kind: 'uncertain', status: 0 })
     const user = userEvent.setup()
     renderPage()
-    await openDetail(user)
+    await openProductImageTab(user)
 
     await user.upload(
       screen.getByLabelText('Escolher arquivo'),
@@ -1035,7 +1183,7 @@ describe('ManagementProducts', () => {
   it('uploads a product image and reports a storage failure', async () => {
     const user = userEvent.setup()
     renderPage()
-    await openDetail(user)
+    await openProductImageTab(user)
 
     const input = screen.getByLabelText('Escolher arquivo')
     const file = new File(['x'], 'photo.png', { type: 'image/png' })
@@ -1068,7 +1216,7 @@ describe('ManagementProducts', () => {
       .mockResolvedValueOnce({ kind: 'ok', image: uploadedImage })
     const user = userEvent.setup()
     renderPage()
-    await openDetail(user)
+    await openProductImageTab(user)
 
     const file = new File(['x'], 'photo.png', { type: 'image/png' })
     await user.upload(screen.getByLabelText('Escolher arquivo'), file)
@@ -1094,7 +1242,7 @@ describe('ManagementProducts', () => {
     await openDetail(user)
 
     await user.click(screen.getAllByRole('button', { name: 'Movimentar' })[0])
-    const dialog = await screen.findByRole('dialog')
+    const dialog = await findStockDialog()
     await user.selectOptions(within(dialog).getByLabelText('Tipo'), 'out')
     await user.clear(within(dialog).getByLabelText('Quantidade'))
     await user.type(within(dialog).getByLabelText('Quantidade'), '2')
@@ -1132,7 +1280,7 @@ describe('ManagementProducts', () => {
     await openDetail(user)
 
     await user.click(screen.getAllByRole('button', { name: 'Movimentar' })[0])
-    const dialog = await screen.findByRole('dialog')
+    const dialog = await findStockDialog()
     await user.type(within(dialog).getByLabelText('Motivo'), 'Carga')
     await user.click(
       within(dialog).getByRole('button', { name: 'Registrar movimento' }),
@@ -1141,7 +1289,7 @@ describe('ManagementProducts', () => {
     expect(
       await within(dialog).findByText(/pode existir um movimento registrado/i),
     ).toBeInTheDocument()
-    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    expect(await findStockDialog()).toBeInTheDocument()
     expect(within(dialog).getByLabelText('Tipo')).toBeDisabled()
     const firstOperation = recordMovement.mock.calls[0][2].operation_id
 
@@ -1191,7 +1339,7 @@ describe('ManagementProducts', () => {
     await openDetail(user)
 
     await user.click(screen.getAllByRole('button', { name: 'Movimentar' })[0])
-    let dialog = await screen.findByRole('dialog')
+    let dialog = await findStockDialog()
     await user.type(within(dialog).getByLabelText('Motivo'), 'Carga')
     await user.click(
       within(dialog).getByRole('button', { name: 'Registrar movimento' }),
@@ -1209,7 +1357,7 @@ describe('ManagementProducts', () => {
 
     await user.click(within(dialog).getByRole('button', { name: 'Cancelar' }))
     await user.click(screen.getAllByRole('button', { name: 'Movimentar' })[0])
-    dialog = await screen.findByRole('dialog')
+    dialog = await findStockDialog()
     expect(
       await within(dialog).findByText(/recuperação pendente restaurada/i),
     ).toBeInTheDocument()
@@ -1228,7 +1376,7 @@ describe('ManagementProducts', () => {
     }
     const user = userEvent.setup()
     renderPage()
-    await openDetail(user)
+    const dialog = await openProductImageTab(user)
 
     await user.upload(
       screen.getByLabelText('Escolher arquivo'),
@@ -1237,8 +1385,10 @@ describe('ManagementProducts', () => {
     await user.click(screen.getByRole('button', { name: 'Enviar imagem' }))
     await screen.findByRole('button', { name: 'Enviando…' })
 
-    await user.click(screen.getAllByRole('button', { name: 'Variantes' })[0])
+    await user.click(within(dialog).getByRole('tab', { name: 'Variantes' }))
     pending.resolve({ kind: 'ok', image })
+    await within(dialog).findByText('HEI-9')
+    await user.click(within(dialog).getByRole('tab', { name: 'Produto' }))
     expect(
       await screen.findByAltText('Imagem de Faca Heineken'),
     ).toHaveAttribute('src', image.url)
@@ -1262,8 +1412,7 @@ describe('ManagementProducts', () => {
     renderPage()
 
     await screen.findByText('Produto B')
-    await user.click(screen.getAllByRole('button', { name: 'Variantes' })[0])
-    await screen.findByText('HEI-9')
+    await openProductImageTab(user)
     const file = new File(['x'], 'photo.png', { type: 'image/png' })
     await user.upload(screen.getByLabelText('Escolher arquivo'), file)
     await user.click(screen.getByRole('button', { name: 'Enviar imagem' }))
@@ -1273,10 +1422,9 @@ describe('ManagementProducts', () => {
 
     await user.click(screen.getByRole('button', { name: 'Fechar' }))
     await user.click(screen.getAllByRole('button', { name: 'Variantes' })[1])
-    expect(
-      await screen.findByRole('heading', { name: 'Produto B' }),
-    ).toBeInTheDocument()
-    expect(screen.getByText('Sem imagem')).toBeInTheDocument()
+    const dialog = await screen.findByRole('dialog', { name: 'Produto B' })
+    await user.click(within(dialog).getByRole('tab', { name: 'Produto' }))
+    expect(within(dialog).getByText('Sem imagem')).toBeInTheDocument()
 
     pending.resolve({
       kind: 'ok',
@@ -1287,9 +1435,9 @@ describe('ManagementProducts', () => {
       },
     })
     await waitFor(() => {
-      expect(screen.queryByAltText('Imagem de Produto B')).not.toBeInTheDocument()
+      expect(within(dialog).queryByAltText('Imagem de Produto B')).not.toBeInTheDocument()
     })
-    expect(screen.getByText('Sem imagem')).toBeInTheDocument()
+    expect(within(dialog).getByText('Sem imagem')).toBeInTheDocument()
   })
 
   it('does not apply a delayed variant image to another editor', async () => {
@@ -1343,7 +1491,7 @@ describe('ManagementProducts', () => {
     await openDetail(user)
 
     await user.click(screen.getAllByRole('button', { name: 'Movimentar' })[0])
-    let dialog = await screen.findByRole('dialog')
+    let dialog = await findStockDialog()
     await user.selectOptions(within(dialog).getByLabelText('Tipo'), 'out')
     await user.clear(within(dialog).getByLabelText('Quantidade'))
     await user.type(within(dialog).getByLabelText('Quantidade'), '2')
@@ -1355,10 +1503,10 @@ describe('ManagementProducts', () => {
     const original = recordMovement.mock.calls[0][2]
 
     await user.click(within(dialog).getByRole('button', { name: 'Cancelar' }))
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(queryStockDialog()).not.toBeInTheDocument()
 
     await user.click(screen.getAllByRole('button', { name: 'Movimentar' })[0])
-    dialog = await screen.findByRole('dialog')
+    dialog = await findStockDialog()
     expect(within(dialog).getByLabelText('Tipo')).toHaveValue('out')
     expect(within(dialog).getByLabelText('Tipo')).toBeDisabled()
     expect(within(dialog).getByLabelText('Quantidade')).toHaveValue(2)
@@ -1372,7 +1520,7 @@ describe('ManagementProducts', () => {
     expect(recordMovement.mock.calls[1][2]).toEqual(original)
 
     await user.click(screen.getAllByRole('button', { name: 'Movimentar' })[0])
-    const fresh = await screen.findByRole('dialog')
+    const fresh = await findStockDialog()
     expect(within(fresh).getByLabelText('Tipo')).not.toBeDisabled()
     expect(within(fresh).getByLabelText('Motivo')).toHaveValue('')
   })
@@ -1384,7 +1532,7 @@ describe('ManagementProducts', () => {
     await openDetail(user)
 
     await user.click(screen.getAllByRole('button', { name: 'Movimentar' })[0])
-    const dialog = await screen.findByRole('dialog')
+    const dialog = await findStockDialog()
     await user.type(within(dialog).getByLabelText('Motivo'), 'Carga')
     await user.click(
       within(dialog).getByRole('button', { name: 'Registrar movimento' }),
@@ -1396,7 +1544,7 @@ describe('ManagementProducts', () => {
     renderPage()
     await openDetail(user)
     await user.click(screen.getAllByRole('button', { name: 'Movimentar' })[0])
-    const reopened = await screen.findByRole('dialog')
+    const reopened = await findStockDialog()
 
     expect(within(reopened).getByLabelText('Tipo')).toBeDisabled()
     expect(within(reopened).getByLabelText('Motivo')).toHaveValue('Carga')
@@ -1415,7 +1563,7 @@ describe('ManagementProducts', () => {
     await openDetail(user)
 
     await user.click(screen.getAllByRole('button', { name: 'Movimentar' })[0])
-    const dialog = await screen.findByRole('dialog')
+    const dialog = await findStockDialog()
     await user.type(within(dialog).getByLabelText('Motivo'), 'Carga')
     await user.click(
       within(dialog).getByRole('button', { name: 'Registrar movimento' }),
@@ -1430,7 +1578,7 @@ describe('ManagementProducts', () => {
     renderPage()
     await openDetail(user)
     await user.click(screen.getAllByRole('button', { name: 'Movimentar' })[0])
-    const reopened = await screen.findByRole('dialog')
+    const reopened = await findStockDialog()
 
     expect(within(reopened).getByLabelText('Tipo')).not.toBeDisabled()
     expect(within(reopened).getByLabelText('Motivo')).toHaveValue('')
@@ -1446,7 +1594,7 @@ describe('ManagementProducts', () => {
     await openDetail(user)
 
     await user.click(screen.getAllByRole('button', { name: 'Movimentar' })[0])
-    let dialog = await screen.findByRole('dialog')
+    let dialog = await findStockDialog()
     await user.type(within(dialog).getByLabelText('Motivo'), 'Carga')
     await user.click(
       within(dialog).getByRole('button', { name: 'Registrar movimento' }),
@@ -1460,7 +1608,7 @@ describe('ManagementProducts', () => {
 
     await user.click(within(dialog).getByRole('button', { name: 'Cancelar' }))
     await user.click(screen.getAllByRole('button', { name: 'Movimentar' })[0])
-    dialog = await screen.findByRole('dialog')
+    dialog = await findStockDialog()
     expect(within(dialog).getByLabelText('Motivo')).toHaveValue('Carga')
     expect(within(dialog).getByLabelText('Tipo')).toBeDisabled()
     expect(recordMovement).toHaveBeenCalledTimes(1)
@@ -1479,7 +1627,7 @@ describe('ManagementProducts', () => {
     await openDetail(user)
 
     await user.click(screen.getAllByRole('button', { name: 'Movimentar' })[0])
-    let dialog = await screen.findByRole('dialog')
+    let dialog = await findStockDialog()
     await user.type(within(dialog).getByLabelText('Motivo'), 'Carga')
     await user.click(
       within(dialog).getByRole('button', { name: 'Registrar movimento' }),
@@ -1488,7 +1636,7 @@ describe('ManagementProducts', () => {
 
     await user.click(within(dialog).getByRole('button', { name: 'Cancelar' }))
     await user.click(screen.getAllByRole('button', { name: 'Movimentar' })[0])
-    dialog = await screen.findByRole('dialog')
+    dialog = await findStockDialog()
     expect(within(dialog).getByLabelText('Tipo')).not.toBeDisabled()
     expect(within(dialog).getByLabelText('Motivo')).toHaveValue('')
     expect(recordMovement).toHaveBeenCalledTimes(1)
@@ -1527,8 +1675,7 @@ describe('ManagementProducts', () => {
     renderPage()
 
     await screen.findByText('Produto B')
-    await user.click(screen.getAllByRole('button', { name: 'Variantes' })[0])
-    await screen.findByText('HEI-9')
+    let dialog = await openProductImageTab(user)
     await user.upload(
       screen.getByLabelText('Escolher arquivo'),
       new File(['one'], 'one.png', { type: 'image/png' }),
@@ -1536,37 +1683,36 @@ describe('ManagementProducts', () => {
     await user.click(screen.getByRole('button', { name: 'Enviar imagem' }))
     await screen.findByRole('button', { name: 'Enviando…' })
 
-    await user.click(screen.getByRole('button', { name: 'Fechar' }))
+    await user.click(within(dialog).getByRole('button', { name: 'Fechar' }))
     await user.click(screen.getAllByRole('button', { name: 'Variantes' })[1])
-    expect(
-      await screen.findByRole('heading', { name: 'Produto B' }),
-    ).toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'Fechar' }))
+    dialog = await screen.findByRole('dialog', { name: 'Produto B' })
+    await user.click(within(dialog).getByRole('button', { name: 'Fechar' }))
     await user.click(screen.getAllByRole('button', { name: 'Variantes' })[0])
-    await screen.findByText('HEI-9')
+    dialog = await screen.findByRole('dialog', { name: 'Faca Heineken' })
+    await user.click(within(dialog).getByRole('tab', { name: 'Produto' }))
 
     expect(
-      await screen.findByText(/envio anterior não confirmado/i),
+      await within(dialog).findByText(/envio anterior não confirmado/i),
     ).toBeInTheDocument()
-    const startNew = screen.getByRole('button', { name: 'Iniciar novo envio' })
+    const startNew = within(dialog).getByRole('button', { name: 'Iniciar novo envio' })
     expect(startNew).toBeDisabled()
-    await user.click(screen.getByRole('button', { name: 'Consultar estado' }))
+    await user.click(within(dialog).getByRole('button', { name: 'Consultar estado' }))
     await waitFor(() => expect(startNew).not.toBeDisabled())
     await user.click(startNew)
     await user.click(
-      screen.getByRole('button', { name: 'Confirmar novo envio' }),
+      within(dialog).getByRole('button', { name: 'Confirmar novo envio' }),
     )
 
     await user.upload(
-      screen.getByLabelText('Escolher arquivo'),
+      within(dialog).getByLabelText('Escolher arquivo'),
       new File(['two'], 'two.png', { type: 'image/png' }),
     )
-    await user.click(screen.getByRole('button', { name: 'Enviar imagem' }))
+    await user.click(within(dialog).getByRole('button', { name: 'Enviar imagem' }))
     expect(uploadProductImage).toHaveBeenCalledTimes(2)
 
     second.resolve({ kind: 'ok', image: imageTwo })
     await waitFor(() => {
-      expect(screen.getByAltText('Imagem de Faca Heineken')).toHaveAttribute(
+      expect(within(dialog).getByAltText('Imagem de Faca Heineken')).toHaveAttribute(
         'src',
         imageTwo.url,
       )
@@ -1574,7 +1720,7 @@ describe('ManagementProducts', () => {
 
     first.resolve({ kind: 'ok', image: imageOne })
     await act(async () => {})
-    expect(screen.getByAltText('Imagem de Faca Heineken')).toHaveAttribute(
+    expect(within(dialog).getByAltText('Imagem de Faca Heineken')).toHaveAttribute(
       'src',
       imageTwo.url,
     )
@@ -1668,7 +1814,7 @@ describe('ManagementProducts', () => {
       .mockReturnValueOnce(refresh.promise)
     const user = userEvent.setup()
     renderPage()
-    await openDetail(user)
+    await openProductImageTab(user)
 
     await user.upload(
       screen.getByLabelText('Escolher arquivo'),
@@ -1781,13 +1927,15 @@ describe('ManagementProducts', () => {
     expect(within(form).queryByText(/Envio confirmado/)).not.toBeInTheDocument()
   })
 
-  it('closes the stock dialog with Escape', async () => {
+  it('closes only the stock dialog with Escape and preserves the product modal', async () => {
     const user = userEvent.setup()
     renderPage()
     await openDetail(user)
     await user.click(screen.getAllByRole('button', { name: 'Movimentar' })[0])
-    expect(await screen.findByRole('dialog')).toBeInTheDocument()
+    expect(await findStockDialog()).toBeInTheDocument()
     await user.keyboard('{Escape}')
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(queryStockDialog()).not.toBeInTheDocument()
+    expect(screen.getByRole('dialog', { name: 'Faca Heineken' })).toBeInTheDocument()
+    expect(document.body).toHaveClass('dialog-open')
   })
 })

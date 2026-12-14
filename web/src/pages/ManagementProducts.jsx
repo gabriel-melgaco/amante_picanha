@@ -10,6 +10,7 @@ import {
 } from '../api/managementProducts.js'
 import AuthAlert from '../components/AuthAlert.jsx'
 import FormField from '../components/FormField.jsx'
+import ProductEditorModal from '../components/ProductEditorModal.jsx'
 import ProductImageField from '../components/ProductImageField.jsx'
 import ProductVariants from '../components/ProductVariants.jsx'
 import { adminErrorMessage, fieldText } from '../components/managementMessages.js'
@@ -35,6 +36,7 @@ export default function ManagementProducts() {
   const [alert, setAlert] = useState(null)
   const [form, setForm] = useState(null)
   const [formErrors, setFormErrors] = useState({})
+  const [modalTab, setModalTab] = useState('product')
   const [pending, setPending] = useState(false)
   const [selectedId, setSelectedId] = useState(null)
   const [selected, setSelected] = useState(null)
@@ -212,8 +214,22 @@ export default function ManagementProducts() {
     return refreshSelectedNow()
   }
 
-  function selectProduct(product) {
-    if (selectedId === product.id) {
+  function openProductModal(product, tab = 'product') {
+    if (pending) return
+    formToken.current += 1
+    focusErrors.current = false
+    setForm({
+      token: formToken.current,
+      id: product.id,
+      name: product.name,
+      description: product.description,
+      category_id: product.category.id === null ? '' : String(product.category.id),
+      is_active: product.is_active,
+    })
+    setFormErrors({})
+    setAlert(null)
+    setModalTab(tab)
+    if (selectedIdRef.current === product.id) {
       refreshSelectedNow()
       return
     }
@@ -222,14 +238,7 @@ export default function ManagementProducts() {
     setSelectedId(product.id)
     setSelected(null)
     setSelectedStatus('loading')
-  }
-
-  function closeSelected() {
-    imageEpoch.current += 1
-    selectedIdRef.current = null
-    setSelectedId(null)
-    setSelected(null)
-    setSelectedStatus('idle')
+    setSelectedError(null)
   }
 
   function startCreate() {
@@ -246,23 +255,13 @@ export default function ManagementProducts() {
     })
     setFormErrors({})
     setAlert(null)
-  }
-
-  function startEdit(product) {
-    if (pending) return
-    formToken.current += 1
-    focusErrors.current = false
-    setForm({
-      token: formToken.current,
-      id: product.id,
-      name: product.name,
-      description: product.description,
-      category_id: product.category.id === null ? '' : String(product.category.id),
-      is_active: product.is_active,
-    })
-    setFormErrors({})
-    setAlert(null)
-    selectProduct(product)
+    setModalTab('product')
+    imageEpoch.current += 1
+    selectedIdRef.current = null
+    setSelectedId(null)
+    setSelected(null)
+    setSelectedStatus('idle')
+    setSelectedError(null)
   }
 
   function closeForm() {
@@ -271,6 +270,7 @@ export default function ManagementProducts() {
     focusErrors.current = false
     setForm(null)
     setFormErrors({})
+    setModalTab('product')
   }
 
   function updateField(field, value) {
@@ -321,11 +321,13 @@ export default function ManagementProducts() {
       formToken.current = 0
       setForm(null)
       setFormErrors({})
+      setModalTab('product')
       imageEpoch.current += 1
       selectedIdRef.current = result.product.id
       setSelected(result.product)
       setSelectedId(result.product.id)
       setSelectedStatus('ready')
+      setSelectedError(null)
       setAlert({
         tone: 'success',
         text: form.id ? 'Produto atualizado.' : 'Produto criado.',
@@ -414,7 +416,7 @@ export default function ManagementProducts() {
         </button>
       </div>
 
-      {alert && <AuthAlert tone={alert.tone}>{alert.text}</AuthAlert>}
+      {alert && !form && <AuthAlert tone={alert.tone}>{alert.text}</AuthAlert>}
 
       <form className="account-form product-search" role="search" onSubmit={search}>
         <FormField
@@ -435,95 +437,6 @@ export default function ManagementProducts() {
           )}
         </div>
       </form>
-
-      {form && (
-        <form
-          className="account-form category-form product-form"
-          onSubmit={handleSubmit}
-          ref={formRef}
-          noValidate
-        >
-          <h3>{form.id ? 'Editar produto' : 'Novo produto'}</h3>
-          <FormField
-            id="product-name"
-            label="Nome"
-            value={form.name}
-            onChange={event => updateField('name', event.target.value)}
-            error={fieldText(formErrors.name)}
-            maxLength="120"
-            disabled={pending}
-            autoComplete="off"
-          />
-          <FormField
-            id="product-description"
-            label="Descrição"
-            as="textarea"
-            rows="3"
-            value={form.description}
-            onChange={event => updateField('description', event.target.value)}
-            error={fieldText(formErrors.description)}
-            maxLength="2000"
-            disabled={pending}
-          />
-          <FormField
-            id="product-category"
-            label="Categoria"
-            as="select"
-            value={form.category_id}
-            onChange={event => updateField('category_id', event.target.value)}
-            error={fieldText(formErrors.category)}
-            disabled={pending || categoriesStatus === 'loading'}
-          >
-            <option value="">Selecione…</option>
-            {categoryOptions.map(category => (
-              <option key={category.id} value={category.id}>
-                {category.path}
-                {category.effective_active ? '' : ' — indisponível'}
-              </option>
-            ))}
-            {form.category_id && !hasCurrentCategory && (
-              <option value={form.category_id}>Categoria atual (indisponível)</option>
-            )}
-          </FormField>
-          {categoriesStatus === 'error' && (
-            <AuthAlert tone="error">
-              {adminErrorMessage(categoriesError?.kind)}{' '}
-              <button
-                className="account-secondary"
-                type="button"
-                onClick={() => setCategoriesAttempt(value => value + 1)}
-              >
-                Tentar de novo
-              </button>
-            </AuthAlert>
-          )}
-          {formErrors.non_field_errors && (
-            <AuthAlert tone="error">{fieldText(formErrors.non_field_errors)}</AuthAlert>
-          )}
-          <label className="field field--check">
-            <input
-              type="checkbox"
-              checked={form.is_active}
-              onChange={event => updateField('is_active', event.target.checked)}
-              disabled={pending}
-            />
-            Produto ativo
-          </label>
-          <div className="account-actions">
-            <button
-              className="account-secondary"
-              type="button"
-              onClick={closeForm}
-              disabled={pending}
-            >
-              Cancelar
-            </button>
-            <button className="account-submit" type="submit" disabled={pending}>
-              {pending ? 'Salvando…' : form.id ? 'Salvar produto' : 'Criar produto'}
-            </button>
-          </div>
-        </form>
-      )}
 
       {status === 'loading' && (
         <p className="account-pending" role="status">Carregando produtos…</p>
@@ -558,8 +471,17 @@ export default function ManagementProducts() {
             {products.map(product => (
               <div className="product-row" key={product.id}>
                 <div className="product-identity">
-                  <strong>{product.name}</strong>
-                  {product.description && <span>{product.description}</span>}
+                  <div className="product-thumb">
+                    {product.image ? (
+                      <img src={product.image.url} alt="" />
+                    ) : (
+                      <span className="product-thumb__empty">Sem foto</span>
+                    )}
+                  </div>
+                  <div className="product-identity__text">
+                    <strong>{product.name}</strong>
+                    {product.description && <span>{product.description}</span>}
+                  </div>
                 </div>
                 <div className="product-category">
                   <span>{product.category.path || product.category.name}</span>
@@ -589,7 +511,7 @@ export default function ManagementProducts() {
                   <button
                     className="account-secondary"
                     type="button"
-                    onClick={() => startEdit(product)}
+                    onClick={() => openProductModal(product, 'product')}
                     disabled={pending || Boolean(form)}
                   >
                     Editar
@@ -597,8 +519,8 @@ export default function ManagementProducts() {
                   <button
                     className="account-secondary"
                     type="button"
-                    onClick={() => selectProduct(product)}
-                    disabled={pending}
+                    onClick={() => openProductModal(product, 'variants')}
+                    disabled={pending || Boolean(form)}
                   >
                     Variantes
                   </button>
@@ -630,68 +552,176 @@ export default function ManagementProducts() {
         </>
       )}
 
-      {selectedId && (
-        <section className="product-detail" aria-labelledby="product-detail-title">
-          {selectedStatus === 'loading' && (
-            <p className="account-pending" role="status">Carregando produto…</p>
-          )}
-          {selectedStatus === 'error' && (
+      {form && (
+        <ProductEditorModal
+          title={form.id ? (form.name.trim() || 'Editar produto') : 'Novo produto'}
+          eyebrow={form.id ? 'Editar produto' : 'Novo produto'}
+          tab={modalTab}
+          onTab={setModalTab}
+          showVariantsTab={Boolean(form.id)}
+          onClose={closeForm}
+          closeDisabled={pending}
+          alert={alert}
+          productPanel={(
             <>
-              <AuthAlert tone="error">
-                {adminErrorMessage(selectedError?.kind)}
-              </AuthAlert>
-              <button className="account-secondary" type="button" onClick={reloadSelected}>
-                Tentar de novo
-              </button>
-            </>
-          )}
-          {selectedStatus === 'ready' && selected && (
-            <>
-              <div className="account-toolbar">
-                <div>
-                  <p className="eyebrow">Detalhe</p>
-                  <h3 id="product-detail-title">{selected.name}</h3>
-                  <p className="field-hint">
-                    {selected.category.path}
-                    {selected.category.effective_active
-                      ? ''
-                      : ' · categoria bloqueada'}
-                  </p>
-                </div>
-                <button
-                  className="account-secondary"
-                  type="button"
-                  onClick={closeSelected}
-                >
-                  Fechar
-                </button>
-              </div>
-              {selectedError && (
-                <AuthAlert tone="error">
-                  {adminErrorMessage(selectedError.kind)}
-                </AuthAlert>
+              {form.id && (
+                <>
+                  {selectedStatus === 'loading' && (
+                    <p className="account-pending" role="status">
+                      Carregando imagem do produto…
+                    </p>
+                  )}
+                  {selectedStatus === 'error' && (
+                    <>
+                      <AuthAlert tone="error">
+                        {adminErrorMessage(selectedError?.kind)}
+                      </AuthAlert>
+                      <button
+                        className="account-secondary"
+                        type="button"
+                        onClick={reloadSelected}
+                      >
+                        Tentar de novo
+                      </button>
+                    </>
+                  )}
+                  {selectedStatus === 'ready' && selected && (
+                    <ProductImageField
+                      id="product-image"
+                      label={`Imagem de ${selected.name}`}
+                      image={selected.image}
+                      disabled={pending}
+                      recoveryKey={imageRecoveryKey(user?.id, selected.id)}
+                      onUpload={uploadImage}
+                      onRefresh={refreshProductImage}
+                    />
+                  )}
+                </>
               )}
-              <ProductImageField
-                id="product-image"
-                label={`Imagem de ${selected.name}`}
-                image={selected.image}
-                disabled={pending}
-                recoveryKey={imageRecoveryKey(user?.id, selected.id)}
-                onUpload={uploadImage}
-                onRefresh={refreshProductImage}
-              />
-              <ProductVariants
-                key={selected.id}
-                userId={user?.id}
-                product={selected}
-                disabled={pending}
-                onChanged={handleChanged}
-                refreshProduct={refreshSelectedNow}
-                onMessage={setAlert}
-              />
+              <form
+                className="account-form category-form product-form"
+                onSubmit={handleSubmit}
+                ref={formRef}
+                noValidate
+              >
+                <FormField
+                  id="product-name"
+                  label="Nome"
+                  value={form.name}
+                  onChange={event => updateField('name', event.target.value)}
+                  error={fieldText(formErrors.name)}
+                  maxLength="120"
+                  disabled={pending}
+                  autoComplete="off"
+                />
+                <FormField
+                  id="product-description"
+                  label="Descrição"
+                  as="textarea"
+                  rows="3"
+                  value={form.description}
+                  onChange={event => updateField('description', event.target.value)}
+                  error={fieldText(formErrors.description)}
+                  maxLength="2000"
+                  disabled={pending}
+                />
+                <FormField
+                  id="product-category"
+                  label="Categoria"
+                  as="select"
+                  value={form.category_id}
+                  onChange={event => updateField('category_id', event.target.value)}
+                  error={fieldText(formErrors.category)}
+                  disabled={pending || categoriesStatus === 'loading'}
+                >
+                  <option value="">Selecione…</option>
+                  {categoryOptions.map(category => (
+                    <option key={category.id} value={category.id}>
+                      {category.path}
+                      {category.effective_active ? '' : ' — indisponível'}
+                    </option>
+                  ))}
+                  {form.category_id && !hasCurrentCategory && (
+                    <option value={form.category_id}>Categoria atual (indisponível)</option>
+                  )}
+                </FormField>
+                {categoriesStatus === 'error' && (
+                  <AuthAlert tone="error">
+                    {adminErrorMessage(categoriesError?.kind)}{' '}
+                    <button
+                      className="account-secondary"
+                      type="button"
+                      onClick={() => setCategoriesAttempt(value => value + 1)}
+                    >
+                      Tentar de novo
+                    </button>
+                  </AuthAlert>
+                )}
+                {formErrors.non_field_errors && (
+                  <AuthAlert tone="error">
+                    {fieldText(formErrors.non_field_errors)}
+                  </AuthAlert>
+                )}
+                <label className="field field--check">
+                  <input
+                    type="checkbox"
+                    checked={form.is_active}
+                    onChange={event => updateField('is_active', event.target.checked)}
+                    disabled={pending}
+                  />
+                  Produto ativo
+                </label>
+                <div className="account-actions">
+                  <button
+                    className="account-secondary"
+                    type="button"
+                    onClick={closeForm}
+                    disabled={pending}
+                  >
+                    Cancelar
+                  </button>
+                  <button className="account-submit" type="submit" disabled={pending}>
+                    {pending ? 'Salvando…' : form.id ? 'Salvar produto' : 'Criar produto'}
+                  </button>
+                </div>
+              </form>
             </>
           )}
-        </section>
+          variantsPanel={(
+            <>
+              {selectedStatus === 'loading' && (
+                <p className="account-pending" role="status">
+                  Carregando produto…
+                </p>
+              )}
+              {selectedStatus === 'error' && (
+                <>
+                  <AuthAlert tone="error">
+                    {adminErrorMessage(selectedError?.kind)}
+                  </AuthAlert>
+                  <button
+                    className="account-secondary"
+                    type="button"
+                    onClick={reloadSelected}
+                  >
+                    Tentar de novo
+                  </button>
+                </>
+              )}
+              {selectedStatus === 'ready' && selected && (
+                <ProductVariants
+                  key={selected.id}
+                  userId={user?.id}
+                  product={selected}
+                  disabled={pending}
+                  onChanged={handleChanged}
+                  refreshProduct={refreshSelectedNow}
+                  onMessage={setAlert}
+                />
+              )}
+            </>
+          )}
+        />
       )}
     </section>
   )
