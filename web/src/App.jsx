@@ -5,6 +5,7 @@ import Nav from './components/Nav.jsx'
 import CartDialog from './components/CartDialog.jsx'
 import { CartProvider } from './lib/CartContext.jsx'
 import { searchProducts } from './lib/search.js'
+import { mocksEnabled } from './api/products.js'
 import { useProducts } from './hooks/useProducts.js'
 import { useCategories } from './hooks/useCategories.js'
 import { AuthProvider } from './auth/AuthContext.jsx'
@@ -24,10 +25,9 @@ import GoogleReturn from './pages/GoogleReturn.jsx'
 import PreCheckout from './pages/PreCheckout.jsx'
 import AccountPanel from './components/AccountPanel.jsx'
 
-const MOCK_CATALOG = (import.meta.env.VITE_USE_MOCKS ?? 'true') !== 'false'
-
 export default function App() {
   const { products, status, retry } = useProducts()
+  const mockCatalog = mocksEnabled()
   const [search, setSearch] = useState(null)
   const [accountOpen, setAccountOpen] = useState(false)
   const navigate = useNavigate()
@@ -64,7 +64,7 @@ export default function App() {
   // With the listings catalog, legacy cart slugs are kept untouched:
   // no automatic migration and no pruning until an explicit decision.
   return (
-    <CartProvider products={products} productsLoaded={status === 'success' && MOCK_CATALOG}>
+    <CartProvider products={products} productsLoaded={status === 'success' && mockCatalog}>
       <AuthProvider>
         <SvgDefs />
         {!adminRoute && (

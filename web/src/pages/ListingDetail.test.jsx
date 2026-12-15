@@ -60,12 +60,14 @@ function listing(overrides = {}) {
         name: 'Tamanho',
         kind: 'single_choice',
         required: true,
+        max_length: null,
         choices: [{ label: 'Grande' }, { label: 'Média' }],
       },
       {
         name: 'Observação',
         kind: 'free_text',
         required: false,
+        max_length: 120,
         choices: [],
       },
     ],
@@ -125,6 +127,45 @@ describe('ListingDetail', () => {
     expect(
       await screen.findByText(/Este anúncio está pausado/),
     ).toBeInTheDocument()
+  })
+
+  it('selects the first available variant while keeping sold out ones visible', async () => {
+    const base = listing().variants[0]
+    fetchPublicListing.mockResolvedValue({
+      kind: 'ok',
+      listing: listing({
+        variants: [
+          { ...base, id: 3, label: '9 polegadas', available: false, sold_out: true },
+          {
+            ...base,
+            id: 4,
+            label: '10 polegadas',
+            base_price: '399.90',
+            offer_price: null,
+            effective_price: '399.90',
+            discount_percent: null,
+            available: true,
+            sold_out: false,
+          },
+        ],
+      }),
+    })
+    renderPage()
+
+    const second = await screen.findByRole('button', { name: /10 polegadas/ })
+    expect(second).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: /9 polegadas/ })).toBeInTheDocument()
+  })
+
+  it('marks a paused campaign as unavailable even with stock', async () => {
+    fetchPublicListing.mockResolvedValue({
+      kind: 'ok',
+      listing: listing({ notice: 'paused' }),
+    })
+    renderPage()
+
+    expect(await screen.findByText('Indisponível')).toBeInTheDocument()
+    expect(screen.queryByText('Disponível')).not.toBeInTheDocument()
   })
 
   it('reports a missing listing', async () => {

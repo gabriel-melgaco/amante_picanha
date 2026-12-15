@@ -6,6 +6,7 @@ import { formatBRL } from '../lib/cart.js'
 const NOTICES = {
   paused: 'Este anúncio está pausado no momento. Os dados abaixo são históricos e não há compra disponível.',
   ended: 'Este anúncio foi encerrado. Os dados abaixo são históricos e não há compra disponível.',
+  unavailable: 'Este anúncio está indisponível no momento. Os dados abaixo são históricos e não há compra disponível.',
 }
 
 const ERRORS = {
@@ -38,11 +39,14 @@ export default function ListingDetail() {
         if (controller.signal.aborted) return
         if (result.kind === 'ok') {
           setState({ status: 'ready', listing: result.listing, error: null })
-          setSelected(current => (
-            result.listing.variants.some(item => item.id === current)
-              ? current
-              : result.listing.variants[0]?.id ?? null
-          ))
+          setSelected(current => {
+            if (result.listing.variants.some(item => item.id === current)) {
+              return current
+            }
+            const preferred = result.listing.variants.find(item => item.available)
+              ?? result.listing.variants[0]
+            return preferred?.id ?? null
+          })
           return
         }
         if (result.kind === 'aborted') return
@@ -86,7 +90,14 @@ export default function ListingDetail() {
     ?? listing.variants[0]
     ?? null
   )
-  const soldOut = listing.sold_out || !variant || variant.sold_out
+  const blocked = Boolean(listing.notice)
+  const purchasable = (
+    !blocked
+    && Boolean(variant)
+    && variant.available
+    && !variant.sold_out
+    && !listing.sold_out
+  )
 
   return (
     <section className="listing-page" aria-labelledby="listing-title">
@@ -103,7 +114,16 @@ export default function ListingDetail() {
       )}
 
       <div className="listing-layout">
-        <div className="listing-media" aria-hidden="true">Sem foto</div>
+        <div className="listing-media" aria-hidden="true">
+          {(variant?.image ?? listing.product.image) ? (
+            <img
+              src={(variant?.image ?? listing.product.image).url}
+              alt=""
+              width={(variant?.image ?? listing.product.image).width}
+              height={(variant?.image ?? listing.product.image).height}
+            />
+          ) : 'Sem foto'}
+        </div>
         <div className="listing-info">
           {listing.variants.length > 0 && (
             <fieldset className="listing-variants">
@@ -147,8 +167,8 @@ export default function ListingDetail() {
                   -{variant.discount_percent}%
                 </span>
               )}
-              <span className={soldOut ? 'product-soldout' : 'listing-available'}>
-                {soldOut ? 'Esgotado' : 'Disponível'}
+              <span className={purchasable ? 'listing-available' : 'product-soldout'}>
+                {blocked ? 'Indisponível' : purchasable ? 'Disponível' : 'Esgotado'}
               </span>
             </div>
           )}
@@ -187,7 +207,7 @@ export default function ListingDetail() {
                     <input
                       type="text"
                       aria-label={option.name}
-                      maxLength="120"
+                      maxLength={option.max_length ?? 120}
                       value={texts[option.name] ?? ''}
                       onChange={event => setTexts(current => ({
                         ...current,

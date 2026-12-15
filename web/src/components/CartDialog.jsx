@@ -8,11 +8,18 @@ import { markPrecheckoutIntent } from '../lib/precheckoutIntent.js'
  * @param {{ status: 'loading'|'success'|'error', onRetry: () => void }} props
  */
 export default function CartDialog({ status, onRetry }) {
-  const { productBySlug, quantities, subtotalCents, change, remove } = useCart()
+  const {
+    purchasable,
+    legacy,
+    blocked,
+    subtotalCents,
+    change,
+    remove,
+  } = useCart()
   const navigate = useNavigate()
   const pendingFocus = useRef(null)
 
-  const entries = Object.entries(quantities).filter(([slug]) => productBySlug.has(slug))
+  const entries = purchasable.map(item => [item.slug, item.count])
 
   useEffect(() => {
     const pending = pendingFocus.current
@@ -38,10 +45,13 @@ export default function CartDialog({ status, onRetry }) {
   }
 
   function handleContinue() {
+    if (blocked || purchasable.length === 0) return
     markPrecheckoutIntent()
     document.getElementById('cart')?.close()
     navigate('/pre-checkout')
   }
+
+  const canContinue = !blocked && purchasable.length > 0
 
   return (
     <dialog id="cart" aria-labelledby="cart-title">
@@ -64,28 +74,55 @@ export default function CartDialog({ status, onRetry }) {
       )}
       {status === 'success' && (
         <>
-          <p id="cart-empty" hidden={entries.length > 0}>Seu carrinho está vazio.</p>
+          <p id="cart-empty" hidden={entries.length > 0 || legacy.length > 0}>Seu carrinho está vazio.</p>
           <ul id="cart-items">
-            {entries.map(([slug, count]) => {
-              const product = productBySlug.get(slug)
-              return (
-                <li key={slug} data-product={slug}>
-                  <strong className="cart-name">{product.name}</strong>
-                  <small className="cart-detail">{product.detail} · {formatBRL(product.price)} por unidade</small>
-                  <div className="cart-controls">
-                    <button type="button" data-change="-1" aria-label={`Diminuir quantidade — ${product.name}, ${product.detail}`} onClick={handleRowClick}>−</button>
-                    <span>{count}</span>
-                    <button type="button" data-change="1" aria-label={`Aumentar quantidade — ${product.name}, ${product.detail}`} onClick={handleRowClick}>+</button>
-                    <button type="button" data-change="remove" aria-label={`Remover — ${product.name}, ${product.detail}`} onClick={handleRowClick}>Remover</button>
-                  </div>
-                </li>
-              )
-            })}
+            {purchasable.map(({ slug, count, product }) => (
+              <li key={slug} data-product={slug}>
+                <strong className="cart-name">{product.name}</strong>
+                <small className="cart-detail">{product.detail} · {formatBRL(product.price)} por unidade</small>
+                <div className="cart-controls">
+                  <button type="button" data-change="-1" aria-label={`Diminuir quantidade — ${product.name}, ${product.detail}`} onClick={handleRowClick}>−</button>
+                  <span>{count}</span>
+                  <button type="button" data-change="1" aria-label={`Aumentar quantidade — ${product.name}, ${product.detail}`} onClick={handleRowClick}>+</button>
+                  <button type="button" data-change="remove" aria-label={`Remover — ${product.name}, ${product.detail}`} onClick={handleRowClick}>Remover</button>
+                </div>
+              </li>
+            ))}
           </ul>
+          {legacy.length > 0 && (
+            <div className="cart-legacy" role="alert">
+              <strong>Itens de um catálogo anterior</strong>
+              <p>
+                Eles foram mantidos no seu carrinho, mas não podem ser comprados
+                na vitrine atual nem enviados ao checkout até a migração.
+                {blocked ? ' Remova-os para continuar.' : ''}
+              </p>
+              <ul>
+                {legacy.map(item => (
+                  <li key={item.slug} data-legacy-product={item.slug}>
+                    <span>
+                      Item antigo <code>{item.slug}</code> · {item.count} un.
+                      {item.collision
+                        ? ' · há um anúncio com o mesmo identificador, mas ele não é este item.'
+                        : ''}
+                    </span>
+                    <button type="button" onClick={() => remove(item.slug)}>
+                      Remover
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
           <p className="cart-total">Subtotal ilustrativo <strong id="cart-total">{formatCents(subtotalCents)}</strong></p>
-          {entries.length > 0 && (
+          {(entries.length > 0 || legacy.length > 0) && (
             <div className="cart-actions">
-              <button className="account-submit" type="button" onClick={handleContinue}>
+              <button
+                className="account-submit"
+                type="button"
+                onClick={handleContinue}
+                disabled={!canContinue}
+              >
                 Continuar compra
               </button>
             </div>

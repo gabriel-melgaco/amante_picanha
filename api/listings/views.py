@@ -1,11 +1,14 @@
+import uuid
+
 from django.db import DatabaseError
 from django.db.models import Q
-from django.http import JsonResponse
+from django.http import FileResponse, JsonResponse
 from django.utils import timezone
 from django.views import View
 
 from accounts.admin_access import admin_user_or_error
 from accounts.views import private_json
+from products.images import ImageNotFound, StorageUnavailable, open_image
 
 from .http import (
     error_response,
@@ -17,11 +20,12 @@ from .http import (
     serialize_management,
     serialize_management_summary,
     serialize_public_detail,
+    serialize_public_historical,
     serialize_public_summary,
     validate_create_payload,
     _query_bool,
 )
-from .models import Listing
+from .models import Listing, ListingVariant
 from .selectors import (
     is_publicly_eligible,
     management_list_queryset,
@@ -97,6 +101,14 @@ class ManagementListingListView(View):
         featured, error = _query_bool(request, "featured")
         if error is not None:
             return field_error_response(error)
+        operation = request.GET.get("operation_id", "").strip()
+        if operation:
+            try:
+                operation = uuid.UUID(operation)
+            except (TypeError, ValueError):
+                return field_error_response(
+                    {"operation_id": ["Identificador da operação inválido."]}
+                )
         page, page_size, errors = parse_pagination(request)
         if errors is not None:
             return field_error_response(errors)
@@ -106,6 +118,8 @@ class ManagementListingListView(View):
             listings = listings.filter(state=state)
         if featured is not None:
             listings = listings.filter(featured=featured)
+        if operation:
+            listings = listings.filter(operation_id=operation)
         if query:
             listings = listings.filter(
                 Q(product__name__icontains=query)
@@ -134,6 +148,7 @@ class ManagementListingListView(View):
                 ends_at=data.get("ends_at"),
                 featured=data.get("featured", False),
                 sort_order=data.get("sort_order", 0),
+                operation_id=data.get("operation_id"),
             )
         except (
             ListingValidationError,
@@ -170,8 +185,11 @@ class ManagementListingDetailView(View):
         data, error = parse_json_object(request)
         if error is not None:
             return error
+        expected_version = data.pop("expected_version", None)
         try:
-            listing = update_listing(listing_id, data)
+            listing = update_listing(
+                listing_id, data, expected_version=expected_version
+            )
         except (
             ListingValidationError,
             ListingNotFound,
@@ -198,8 +216,19 @@ class ManagementListingActionView(View):
         handler = ACTIONS.get(self.action)
         if handler is None:
             return _method_not_allowed()
+        payload = {}
+        if request.body:
+            payload, error = parse_json_object(request)
+            if error is not None:
+                return error
+            if set(payload) - {"operation_id"}:
+                return field_error_response(
+                    {"non_field_errors": ["Campo desconhecido."]}
+                )
         try:
-            listing = handler(listing_id)
+            listing = handler(
+                listing_id, operation_id=payload.get("operation_id")
+            )
         except (
             ListingValidationError,
             ListingNotFound,
@@ -275,6 +304,33 @@ class PublicListingListView(View):
         )
 
 
+def public_access(listing, now=None):
+    """Return (notice, minimal) for a public URL, or None to hide it.
+
+    Only campaigns that actually entered their window are historical. A
+    product or category deactivated later never erases an already public
+    URL, but a never-published draft stays invisible.
+    """
+    now = now or timezone.now()
+    if listing.published_at is None or listing.starts_at is None:
+        return None
+    if listing.starts_at > now:
+        return None
+    window_ended = listing.ends_at is not None and now >= listing.ends_at
+    eligible = is_publicly_eligible(listing)
+    if listing.state in (Listing.State.PAUSED, Listing.State.ENDED):
+        if listing.state == Listing.State.ENDED or window_ended:
+            return "ended", True
+        if not eligible:
+            return "unavailable", True
+        return "paused", False
+    if listing.state in (Listing.State.SCHEDULED, Listing.State.PUBLISHED):
+        if not window_ended and eligible:
+            return None, False
+        return ("ended" if window_ended else "unavailable"), True
+    return None
+
+
 class PublicListingDetailView(View):
     http_method_names = ["get"]
 
@@ -287,29 +343,116 @@ class PublicListingDetailView(View):
 
     def get(self, request, slug):
         listing = public_listing_by_slug(slug)
-        if listing is None or not is_publicly_eligible(listing):
+        if listing is None:
             return public_error(
                 404, "listing_not_found", "Anúncio não encontrado."
             )
-
-        notice = None
-        if listing.state in (Listing.State.PAUSED, Listing.State.ENDED):
-            notice = listing.state
-        else:
-            now = timezone.now()
-            visible = (
-                listing.state
-                in (Listing.State.SCHEDULED, Listing.State.PUBLISHED)
-                and listing.starts_at is not None
-                and listing.starts_at <= now
-                and (
-                    listing.ends_at is None or now < listing.ends_at
-                )
+        access = public_access(listing)
+        if access is None:
+            return public_error(
+                404, "listing_not_found", "Anúncio não encontrado."
             )
-            if not visible:
-                return public_error(
-                    404, "listing_not_found", "Anúncio não encontrado."
-                )
+        notice, minimal = access
+        if minimal:
+            return JsonResponse(
+                {
+                    "listing": serialize_public_historical(
+                        listing, notice=notice
+                    )
+                }
+            )
         return JsonResponse(
             {"listing": serialize_public_detail(listing, notice=notice)}
         )
+
+
+def _media_listing(slug):
+    listing = public_listing_by_slug(slug)
+    if listing is None or public_access(listing) is None:
+        return None
+    return listing
+
+
+def _image_filename(asset, prefix, object_id):
+    extension = (
+        asset.storage_key.rsplit(".", 1)[-1]
+        if "." in asset.storage_key
+        else "img"
+    )
+    return f"{prefix}-{object_id}.{extension}"
+
+
+def _serve_asset(asset, *, prefix, object_id):
+    if asset is None:
+        return public_error(404, "image_not_found", "Imagem não encontrada.")
+    try:
+        handle = open_image(asset.storage_key)
+    except ImageNotFound:
+        return public_error(404, "image_not_found", "Imagem não encontrada.")
+    except StorageUnavailable:
+        return public_error(
+            503,
+            "storage_unavailable",
+            "O armazenamento de imagens está indisponível.",
+        )
+    response = FileResponse(
+        handle,
+        content_type=asset.content_type,
+        as_attachment=False,
+        filename=_image_filename(asset, prefix, object_id),
+    )
+    response["Cache-Control"] = "public, max-age=300"
+    response["X-Content-Type-Options"] = "nosniff"
+    return response
+
+
+class PublicListingProductImageView(View):
+    http_method_names = ["get"]
+
+    def dispatch(self, request, *args, **kwargs):
+        if request.method.lower() not in self.http_method_names:
+            return public_error(
+                405, "method_not_allowed", "Método não permitido."
+            )
+        return super().dispatch(request, *args, **kwargs)
+
+    def get(self, request, slug):
+        listing = _media_listing(slug)
+        if listing is None:
+            return public_error(
+                404, "listing_not_found", "Anúncio não encontrado."
+            )
+        return _serve_asset(
+            listing.product.image,
+            prefix="product",
+            object_id=listing.product_id,
+        )
+
+
+class PublicListingVariantImageView(View):
+    http_method_names = ["get"]
+
+    def dispatch(self, request, *args, **kwargs):
+        if request.method.lower() not in self.http_method_names:
+            return public_error(
+                405, "method_not_allowed", "Método não permitido."
+            )
+        return super().dispatch(request, *args, **kwargs)
+
+    def get(self, request, slug, variant_id):
+        listing = _media_listing(slug)
+        if listing is None:
+            return public_error(
+                404, "listing_not_found", "Anúncio não encontrado."
+            )
+        entry = (
+            ListingVariant.objects.select_related("variant__image")
+            .filter(listing=listing, variant_id=variant_id)
+            .first()
+        )
+        if entry is None:
+            return public_error(
+                404, "image_not_found", "Imagem não encontrada."
+            )
+        asset = entry.variant.image or listing.product.image
+        return _serve_asset(asset, prefix="variant", object_id=variant_id)

@@ -2,7 +2,7 @@ from datetime import timedelta
 
 from django.utils import timezone
 
-from listings.models import Listing
+from listings.models import Listing, ListingOperation
 from listings.services import create_listing, publish_listing
 from products.models import Variant
 
@@ -267,6 +267,68 @@ class ManagementListingAPITests(ListingsAPITestCase):
 
         response = self.client.get(f"{self.list_url}?state=bogus")
         self.assertEqual(response.status_code, 400)
+
+    def test_create_replays_by_operation_id(self):
+        operation = "11111111-1111-4111-8111-111111111111"
+        first = self.create_draft(operation_id=operation)
+        second = self.create_draft(operation_id=operation)
+        self.assertEqual(first["id"], second["id"])
+        self.assertEqual(Listing.objects.count(), 1)
+        self.assertEqual(second["operation_id"], operation)
+
+        response = self.client.get(f"{self.list_url}?operation_id={operation}")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            [item["id"] for item in response.json()["results"]],
+            [first["id"]],
+        )
+
+    def test_patch_uses_the_version_precondition(self):
+        listing = self.create_draft()
+        self.assertEqual(listing["version"], 0)
+
+        response = self.patch_json(
+            self.listing_url(listing["id"]),
+            {"featured": True, "expected_version": 0},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["listing"]["version"], 1)
+        self.assertTrue(response.json()["listing"]["featured"])
+
+        response = self.patch_json(
+            self.listing_url(listing["id"]),
+            {"featured": False, "expected_version": 0},
+        )
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()["code"], "listing_version_conflict")
+        detail = self.client.get(self.listing_url(listing["id"])).json()["listing"]
+        self.assertTrue(detail["featured"])
+        self.assertEqual(detail["version"], 1)
+
+    def test_transition_replays_by_operation_id(self):
+        listing = self.create_draft()
+        operation = "22222222-2222-4222-8222-222222222222"
+        first = self.post_json(
+            self.action_url(listing["id"], "publish"),
+            {"operation_id": operation},
+        )
+        second = self.post_json(
+            self.action_url(listing["id"], "publish"),
+            {"operation_id": operation},
+        )
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(second.status_code, 200)
+        self.assertEqual(second.json()["listing"]["state"], "published")
+        self.assertEqual(
+            ListingOperation.objects.filter(operation_id=operation).count(), 1
+        )
+
+        response = self.post_json(
+            self.action_url(listing["id"], "pause"),
+            {"operation_id": operation},
+        )
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()["code"], "operation_conflict")
 
     def test_unknown_method_is_refused(self):
         listing = self.create_draft()

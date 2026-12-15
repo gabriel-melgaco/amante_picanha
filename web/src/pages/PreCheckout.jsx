@@ -215,15 +215,14 @@ export default function PreCheckout({ catalogStatus, onRetryCatalog }) {
   const reviewEpoch = useRef(0)
   const reviewController = useRef(null)
   const profileSyncEpoch = useRef(0)
-  const cartKey = Object.entries(cart.quantities ?? {})
-    .filter(([slug]) => cart.productBySlug.has(slug))
-    .map(([slug, count]) => `${slug}:${count}`)
+  const cartKey = (cart.purchasable ?? [])
+    .map(({ slug, count }) => `${slug}:${count}`)
     .sort()
     .join('|')
   const previousCartKey = useRef(cartKey)
 
-  const entries = Object.entries(cart.quantities ?? {})
-    .filter(([slug]) => cart.productBySlug.has(slug))
+  // Legacy items are kept in storage but never enter the review or an order.
+  const entries = cart.purchasable ?? []
 
   const invalidateReview = useCallback((message = '') => {
     reviewEpoch.current += 1
@@ -545,8 +544,8 @@ export default function PreCheckout({ catalogStatus, onRetryCatalog }) {
     document.getElementById('cart')?.showModal()
   }
 
-  const reviewItems = entries.map(([slug, count]) => ({
-    product: cart.productBySlug.get(slug),
+  const reviewItems = entries.map(({ product, count }) => ({
+    product,
     count,
   }))
 
@@ -572,6 +571,32 @@ export default function PreCheckout({ catalogStatus, onRetryCatalog }) {
           </button>
         </div>
       </>
+    )
+  } else if (cart.blocked) {
+    view = 'ready'
+    body = (
+      <section className="account-section" aria-labelledby="precheckout-legacy-title">
+        <h2 id="precheckout-legacy-title">
+          Há itens antigos no carrinho
+        </h2>
+        <AuthAlert tone="error" autoFocus>
+          Itens de um catálogo anterior não podem ser enviados ao checkout por
+          preço de anúncio, mesmo quando o identificador coincide com um anúncio
+          atual. Remova-os no carrinho para continuar; eles não são migrados
+          automaticamente.
+        </AuthAlert>
+        <p>
+          <button
+            className="account-secondary"
+            type="button"
+            onClick={backToCart}
+          >
+            Abrir carrinho
+          </button>
+          {' '}
+          <Link className="account-link" to="/">Voltar ao catálogo</Link>
+        </p>
+      </section>
     )
   } else if (entries.length === 0) {
     view = 'ready'

@@ -33,6 +33,8 @@ let authenticated
 let fetchMock
 
 beforeEach(() => {
+  // The cart regression flow is the legacy demo catalog.
+  vi.stubEnv('VITE_USE_MOCKS', 'true')
   localStorage.clear()
   authenticated = false
   fetchMock = vi.fn(async (url, options = {}) => {
@@ -75,6 +77,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.unstubAllEnvs()
   vi.unstubAllGlobals()
   delete Element.prototype.scrollIntoView
 })

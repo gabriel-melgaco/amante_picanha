@@ -5,12 +5,17 @@ from django.test import TestCase
 from listings.models import Listing, ListingOption, ListingVariant
 
 INITIAL = ("listings", "0001_initial")
+OPERATIONS = ("listings", "0002_listingoperation_listing_operation_id_and_more")
 
 
 class ListingMigrationTests(TestCase):
     def test_initial_migration_is_applied(self):
         executor = MigrationExecutor(connection)
         self.assertIn(INITIAL, executor.loader.applied_migrations)
+
+    def test_operations_migration_is_applied(self):
+        executor = MigrationExecutor(connection)
+        self.assertIn(OPERATIONS, executor.loader.applied_migrations)
 
     def test_migration_does_not_create_listings(self):
         self.assertEqual(Listing.objects.count(), 0)

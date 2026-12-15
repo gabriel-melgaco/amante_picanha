@@ -388,6 +388,70 @@ class ListingServiceTests(TestCase):
         self.assertEqual(entries[0].commercial_limit, 2)
         self.assertIsNone(entries[1].commercial_limit)
 
+    def test_option_limits_are_validated(self):
+        listing = self.draft()
+        with self.assertRaises(ListingValidationError) as caught:
+            update_listing(
+                listing.pk,
+                {
+                    "options": [
+                        {
+                            "name": "Tamanho",
+                            "kind": "single_choice",
+                            "required": True,
+                        }
+                    ]
+                },
+            )
+        self.assertIn("choices", caught.exception.fields)
+
+        update_listing(
+            listing.pk,
+            {"options": [{"name": "Observação", "kind": "free_text"}]},
+        )
+        option = ListingOption.objects.get(listing=listing)
+        self.assertEqual(option.max_length, 120)
+
+        with self.assertRaises(ListingValidationError):
+            update_listing(
+                listing.pk,
+                {
+                    "options": [
+                        {
+                            "name": "Observação",
+                            "kind": "free_text",
+                            "max_length": 0,
+                        }
+                    ]
+                },
+            )
+        with self.assertRaises(ListingValidationError):
+            update_listing(
+                listing.pk,
+                {
+                    "options": [
+                        {
+                            "name": "Tamanho",
+                            "kind": "single_choice",
+                            "max_length": 50,
+                        }
+                    ]
+                },
+            )
+
+    def test_publish_revalidates_option_rules_for_old_data(self):
+        listing = self.draft()
+        option = ListingOption.objects.create(
+            listing=listing, name="Obs", kind="free_text", max_length=None
+        )
+        with self.assertRaises(ListingValidationError) as caught:
+            publish_listing(listing.pk)
+        self.assertIn("options", caught.exception.fields)
+
+        option.max_length = 100
+        option.save(update_fields=["max_length"])
+        publish_listing(listing.pk)
+
     def test_unknown_fields_and_missing_listing_are_reported(self):
         listing = self.draft()
         with self.assertRaises(ListingValidationError):

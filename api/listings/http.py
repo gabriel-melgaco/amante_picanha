@@ -4,6 +4,7 @@ from decimal import Decimal
 from django.conf import settings
 from django.core.exceptions import RequestDataTooBig
 from django.http import JsonResponse
+from django.urls import reverse
 
 from accounts.views import private_json
 from categories.selectors import category_node, path_label
@@ -20,6 +21,7 @@ CREATE_FIELDS = frozenset(
         "ends_at",
         "featured",
         "sort_order",
+        "operation_id",
     }
 )
 KNOWN_ERROR_FIELDS = frozenset(
@@ -45,6 +47,9 @@ KNOWN_ERROR_FIELDS = frozenset(
         "category",
         "page",
         "page_size",
+        "operation_id",
+        "expected_version",
+        "max_length",
         "non_field_errors",
     }
 )
@@ -222,7 +227,27 @@ def _category_payload(product, *, public=False):
     return payload
 
 
-def _public_variant(entry):
+def _public_image(asset, url):
+    if asset is None or url is None:
+        return None
+    return {
+        "url": f"{url}?v={asset.pk}",
+        "width": asset.width,
+        "height": asset.height,
+    }
+
+
+def product_image_url(listing):
+    return reverse("listings:product_image", args=[listing.slug])
+
+
+def variant_image_url(listing, variant):
+    return reverse(
+        "listings:variant_image", args=[listing.slug, variant.pk]
+    )
+
+
+def _public_variant(listing, entry):
     variant = entry.variant
     if not variant.is_active or variant.base_price is None:
         return None
@@ -231,10 +256,19 @@ def _public_variant(entry):
     )
     limit_ok = entry.commercial_limit is None or entry.commercial_limit > 0
     available = variant.stock_quantity > 0 and limit_ok
+    if variant.image_id is not None:
+        image = _public_image(
+            variant.image, variant_image_url(listing, variant)
+        )
+    else:
+        image = _public_image(
+            listing.product.image, product_image_url(listing)
+        )
     return {
         "id": variant.pk,
         "label": variant.label,
         "attributes": variant.attributes or {},
+        "image": image,
         "base_price": _money(base),
         "offer_price": _money(offer),
         "effective_price": _money(effective),
@@ -247,7 +281,11 @@ def _public_variant(entry):
 
 def public_variants(listing):
     entries = (entry for entry in listing.variants.all())
-    variants = [payload for entry in entries if (payload := _public_variant(entry))]
+    variants = [
+        payload
+        for entry in entries
+        if (payload := _public_variant(listing, entry))
+    ]
     return variants
 
 
@@ -279,12 +317,14 @@ def _base_payload(listing):
     }
 
 
-def _public_product(product):
+def _public_product(listing):
+    product = listing.product
     return {
         "id": product.pk,
         "name": product.name,
         "description": product.description,
         "category": _category_payload(product, public=True),
+        "image": _public_image(product.image, product_image_url(listing)),
     }
 
 
@@ -294,7 +334,7 @@ def serialize_public_summary(listing, *, variants=None):
     payload = _base_payload(listing)
     payload.update(
         {
-            "product": _public_product(listing.product),
+            "product": _public_product(listing),
             "variant_count": len(variants),
             "sold_out": _listing_sold_out(variants),
             "price_from": price_from,
@@ -305,8 +345,32 @@ def serialize_public_summary(listing, *, variants=None):
     return payload
 
 
+def serialize_public_historical(listing, *, notice):
+    """Minimal historical page: no variants, options or prices."""
+    payload = _base_payload(listing)
+    payload.update(
+        {
+            "product": _public_product(listing),
+            "variant_count": 0,
+            "sold_out": True,
+            "price_from": None,
+            "base_price_from": None,
+            "discount_percent": None,
+            "notice": notice,
+            "variants": [],
+            "options": [],
+        }
+    )
+    return payload
+
+
 def serialize_public_detail(listing, *, notice=None):
     variants = public_variants(listing)
+    if notice is not None:
+        # A paused or historical campaign is never purchasable, even when
+        # the physical stock is positive.
+        for item in variants:
+            item["available"] = False
     payload = serialize_public_summary(listing, variants=variants)
     payload["notice"] = notice
     payload["variants"] = variants
@@ -315,6 +379,7 @@ def serialize_public_detail(listing, *, notice=None):
             "name": option.name,
             "kind": option.kind,
             "required": option.required,
+            "max_length": option.max_length,
             "choices": [
                 {"label": choice.label} for choice in option.choices.all()
             ],
@@ -377,6 +442,7 @@ def serialize_management_summary(listing):
         "sold_out": _listing_sold_out(variants),
         "price_from": price_from,
         "discount_percent": percent,
+        "version": listing.version,
         "created_at": listing.created_at.isoformat(),
         "updated_at": listing.updated_at.isoformat(),
     }
@@ -387,12 +453,17 @@ def serialize_management(listing):
     payload["variants"] = [
         serialize_management_variant(entry) for entry in listing.variants.all()
     ]
+    payload["editable"] = listing.state == listing.State.DRAFT
+    payload["operation_id"] = (
+        str(listing.operation_id) if listing.operation_id else None
+    )
     payload["options"] = [
         {
             "id": option.pk,
             "name": option.name,
             "kind": option.kind,
             "required": option.required,
+            "max_length": option.max_length,
             "sort_order": option.sort_order,
             "choices": [
                 {
@@ -405,7 +476,6 @@ def serialize_management(listing):
         }
         for option in listing.options.all()
     ]
-    payload["editable"] = listing.state == listing.State.DRAFT
     return payload
 
 

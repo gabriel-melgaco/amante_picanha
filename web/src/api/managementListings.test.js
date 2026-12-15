@@ -61,6 +61,7 @@ const listing = {
   sold_out: true,
   price_from: '299.90',
   discount_percent: '9.09',
+  version: 0,
   created_at: '2026-12-15T12:00:00+00:00',
   updated_at: '2026-12-15T12:00:00+00:00',
   variants: [variant],

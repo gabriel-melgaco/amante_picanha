@@ -4,8 +4,8 @@ COPY web/package.json web/package-lock.json ./web/
 RUN cd web && npm ci
 COPY web ./web
 COPY assets ./assets
-ARG VITE_USE_MOCKS=true
-ARG VITE_API_URL=/api/produtos/
+ARG VITE_USE_MOCKS=false
+ARG VITE_API_URL=/api/listings/
 ENV VITE_USE_MOCKS=$VITE_USE_MOCKS
 ENV VITE_API_URL=$VITE_API_URL
 RUN cd web && npm run build

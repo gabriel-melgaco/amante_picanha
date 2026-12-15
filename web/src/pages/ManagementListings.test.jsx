@@ -20,7 +20,10 @@ vi.mock('../api/managementListings.js', () => ({
 vi.mock('../api/managementProducts.js', () => ({
   fetchProducts: vi.fn(),
   fetchProduct: vi.fn(),
+  newOperationId: vi.fn(),
 }))
+
+const OPERATION = '99999999-9999-4999-8999-999999999999'
 
 import {
   createListing,
@@ -29,7 +32,11 @@ import {
   runListingAction,
   updateListing,
 } from '../api/managementListings.js'
-import { fetchProduct, fetchProducts } from '../api/managementProducts.js'
+import {
+  fetchProduct,
+  fetchProducts,
+  newOperationId,
+} from '../api/managementProducts.js'
 
 function deferred() {
   let resolve
@@ -67,6 +74,7 @@ function summary(overrides = {}) {
     variant_count: 1,
     sold_out: false,
     price_from: '329.90',
+    version: 0,
     created_at: '2026-12-15T12:00:00+00:00',
     updated_at: '2026-12-15T12:00:00+00:00',
     ...overrides,
@@ -174,6 +182,7 @@ beforeEach(() => {
     logout: vi.fn(),
   }
   fetchListings.mockResolvedValue(page([summary()]))
+  newOperationId.mockReturnValue(OPERATION)
   fetchProducts.mockResolvedValue({ kind: 'ok', products: [productSummary] })
   fetchProduct.mockResolvedValue({ kind: 'ok', product: productDetail })
   createListing.mockResolvedValue({ kind: 'ok', listing: detail() })
@@ -312,6 +321,203 @@ describe('ManagementListings', () => {
     ).toHaveValue('299,90')
   })
 
+  it('shows price, offer, availability and featured in each row', async () => {
+    fetchListings.mockResolvedValue(page([summary({
+      price_from: '299.90',
+      discount_percent: '9.09',
+      sold_out: true,
+      featured: true,
+    })]))
+    render(<ManagementListings />)
+
+    const info = await screen.findByText(/oferta -9\.09%/)
+    expect(info).toHaveTextContent('R$ 299,90')
+    expect(info).toHaveTextContent('Esgotado')
+    expect(info).toHaveTextContent('Destaque')
+  })
+
+  it('steps back when the current page becomes empty', async () => {
+    const user = userEvent.setup()
+    fetchListings
+      .mockResolvedValueOnce(page([summary()], { page: 1, pages: 2, count: 2 }))
+      .mockResolvedValueOnce(page([], { page: 2, pages: 1, count: 1 }))
+      .mockResolvedValueOnce(page([summary()], { page: 1, pages: 1, count: 1 }))
+    render(<ManagementListings />)
+
+    await user.click(await screen.findByRole('button', { name: 'Próxima' }))
+
+    await waitFor(() => {
+      expect(fetchListings).toHaveBeenLastCalledWith(
+        expect.objectContaining({ page: 1 }),
+      )
+    })
+    expect(fetchListings.mock.calls.map(([params]) => params.page)).toEqual([
+      1, 2, 1,
+    ])
+    expect(await screen.findByText('Faca Heineken')).toBeInTheDocument()
+  })
+
+  it('does not crash when an option has no name', async () => {
+    const user = userEvent.setup()
+    render(<ManagementListings />)
+
+    await user.click(screen.getByRole('button', { name: 'Novo anúncio' }))
+    await user.click(screen.getByRole('tab', { name: 'Opções' }))
+    await user.click(screen.getByRole('button', { name: 'Adicionar opção' }))
+    await user.click(screen.getByRole('button', { name: 'Salvar rascunho' }))
+
+    expect(
+      await screen.findByText('Informe o nome de cada opção.'),
+    ).toBeInTheDocument()
+    expect(createListing).not.toHaveBeenCalled()
+  })
+
+  it('reconciles an uncertain create by operation before allowing a retry', async () => {
+    const user = userEvent.setup()
+    fetchListings
+      .mockResolvedValueOnce(page([summary()]))
+      .mockResolvedValueOnce(page([summary({ id: 7, slug: 'rascunho-reconciliado' })]))
+    fetchListing.mockResolvedValueOnce({
+      kind: 'ok',
+      status: 200,
+      listing: detail({ id: 7, slug: 'rascunho-reconciliado' }),
+    })
+    createListing.mockResolvedValue({ kind: 'uncertain', status: 0 })
+    render(<ManagementListings />)
+
+    await openEditorForNewListing(user)
+    await user.click(await screen.findByRole('checkbox', { name: /HEI-9/ }))
+    await user.click(screen.getByRole('button', { name: 'Salvar rascunho' }))
+
+    expect(
+      await screen.findByRole('button', { name: 'Verificar estado' }),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: 'Tentar de novo (mesma operação)' }),
+    ).not.toBeInTheDocument()
+    expect(createListing).toHaveBeenCalledTimes(1)
+
+    await user.click(screen.getByRole('button', { name: 'Verificar estado' }))
+
+    expect(
+      await screen.findByText('Estado confirmado no servidor.'),
+    ).toBeInTheDocument()
+    expect(fetchListings).toHaveBeenCalledWith(
+      expect.objectContaining({ operationId: OPERATION, pageSize: 1 }),
+    )
+    expect(createListing).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the retry blocked when the reconciliation read fails', async () => {
+    const user = userEvent.setup()
+    fetchListings
+      .mockResolvedValueOnce(page([summary()]))
+      .mockResolvedValueOnce({ kind: 'network', status: 0 })
+    createListing.mockResolvedValue({ kind: 'uncertain', status: 0 })
+    render(<ManagementListings />)
+
+    await openEditorForNewListing(user)
+    await user.click(await screen.findByRole('checkbox', { name: /HEI-9/ }))
+    await user.click(screen.getByRole('button', { name: 'Salvar rascunho' }))
+    await user.click(
+      await screen.findByRole('button', { name: 'Verificar estado' }),
+    )
+
+    expect(
+      await screen.findByText(/Não foi possível verificar o estado agora/),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: 'Tentar de novo (mesma operação)' }),
+    ).not.toBeInTheDocument()
+  })
+
+  it('reuses the same operation after a successful read finds nothing', async () => {
+    const user = userEvent.setup()
+    fetchListings
+      .mockResolvedValueOnce(page([summary()]))
+      .mockResolvedValueOnce(page([]))
+    createListing
+      .mockResolvedValueOnce({ kind: 'uncertain', status: 0 })
+      .mockResolvedValueOnce({ kind: 'ok', listing: detail() })
+    render(<ManagementListings />)
+
+    await openEditorForNewListing(user)
+    await user.click(await screen.findByRole('checkbox', { name: /HEI-9/ }))
+    await user.click(screen.getByRole('button', { name: 'Salvar rascunho' }))
+    await user.click(
+      await screen.findByRole('button', { name: 'Verificar estado' }),
+    )
+
+    const retry = await screen.findByRole('button', {
+      name: 'Tentar de novo (mesma operação)',
+    })
+    await user.click(retry)
+
+    await waitFor(() => expect(createListing).toHaveBeenCalledTimes(2))
+    expect(createListing.mock.calls[1][0].operation_id).toBe(OPERATION)
+  })
+
+  it('reconciles an uncertain pause by id and confirms the server state', async () => {
+    const user = userEvent.setup()
+    fetchListings.mockResolvedValue(page([summary({ state: 'published' })]))
+    fetchListing.mockResolvedValue({
+      kind: 'ok',
+      status: 200,
+      listing: detail({ state: 'published', editable: false }),
+    })
+    runListingAction.mockResolvedValue({ kind: 'uncertain', status: 0 })
+    render(<ManagementListings />)
+
+    await user.click(await screen.findByRole('button', { name: 'Editar' }))
+    await user.click(await screen.findByRole('button', { name: 'Pausar' }))
+    expect(
+      await screen.findByRole('button', { name: 'Verificar estado' }),
+    ).toBeInTheDocument()
+
+    fetchListing.mockResolvedValueOnce({
+      kind: 'ok',
+      status: 200,
+      listing: detail({ state: 'paused', editable: false }),
+    })
+    await user.click(screen.getByRole('button', { name: 'Verificar estado' }))
+
+    expect(
+      await screen.findByText('Estado confirmado no servidor.'),
+    ).toBeInTheDocument()
+  })
+
+  it('keeps the form on a concurrent edit conflict', async () => {
+    const user = userEvent.setup()
+    fetchListing.mockResolvedValue({
+      kind: 'ok',
+      status: 200,
+      listing: detail({ version: 0 }),
+    })
+    updateListing.mockResolvedValue({
+      kind: 'listing_version_conflict',
+      status: 409,
+    })
+    render(<ManagementListings />)
+
+    await user.click(await screen.findByRole('button', { name: 'Editar' }))
+    await user.click(await screen.findByRole('tab', { name: 'Preço e limite' }))
+    await user.type(
+      await screen.findByLabelText('Preço de oferta (HEI-9)'), '299,90',
+    )
+    await user.click(screen.getByRole('button', { name: 'Salvar rascunho' }))
+
+    expect(
+      await screen.findByText(/O anúncio mudou em outra sessão/),
+    ).toBeInTheDocument()
+    expect(screen.getByLabelText('Preço de oferta (HEI-9)')).toHaveValue(
+      '299,90',
+    )
+    expect(updateListing).toHaveBeenCalledWith(
+      1,
+      expect.objectContaining({ expected_version: 0 }),
+    )
+  })
+
   it('pauses and resumes an existing campaign', async () => {
     const user = userEvent.setup()
     fetchListings.mockResolvedValue(page([summary({ state: 'published' })]))
@@ -332,13 +538,17 @@ describe('ManagementListings', () => {
     await user.click(await screen.findByRole('button', { name: 'Editar' }))
     await user.click(await screen.findByRole('button', { name: 'Pausar' }))
     await waitFor(() => {
-      expect(runListingAction).toHaveBeenCalledWith(1, 'pause')
+      expect(runListingAction).toHaveBeenCalledWith(
+        1, 'pause', expect.objectContaining({ operationId: OPERATION }),
+      )
     })
     expect(await screen.findByText('Anúncio pausado.')).toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: 'Retomar' }))
     await waitFor(() => {
-      expect(runListingAction).toHaveBeenLastCalledWith(1, 'resume')
+      expect(runListingAction).toHaveBeenLastCalledWith(
+        1, 'resume', expect.objectContaining({ operationId: OPERATION }),
+      )
     })
   })
 })

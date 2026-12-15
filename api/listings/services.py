@@ -1,3 +1,4 @@
+import uuid
 from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
 
@@ -11,7 +12,13 @@ from categories.selectors import category_node
 from products.models import Product, Variant
 from products.services import ProductValidationError, normalize_base_price
 
-from .models import Listing, ListingOption, ListingOptionChoice, ListingVariant
+from .models import (
+    Listing,
+    ListingOperation,
+    ListingOption,
+    ListingOptionChoice,
+    ListingVariant,
+)
 
 MAX_VARIANTS = 200
 MAX_OPTIONS = 20
@@ -36,8 +43,10 @@ VARIANT_FIELDS = frozenset(
     {"variant", "offer_price", "commercial_limit", "sort_order"}
 )
 OPTION_FIELDS = frozenset(
-    {"name", "kind", "required", "sort_order", "choices"}
+    {"name", "kind", "required", "max_length", "sort_order", "choices"}
 )
+FREE_TEXT_MAX = 500
+FREE_TEXT_DEFAULT = 120
 CHOICE_FIELDS = frozenset({"label", "sort_order"})
 
 # A paused campaign still owns its window: it may resume inside it.
@@ -109,6 +118,40 @@ def _commercial_limit(value):
     ):
         raise ListingValidationError(
             {"commercial_limit": ["Informe um inteiro positivo ou nulo."]}
+        )
+    return value
+
+
+def _operation_id(value):
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ListingValidationError(
+            {"operation_id": ["Identificador da operação inválido."]}
+        )
+    try:
+        parsed = uuid.UUID(value)
+    except (ValueError, AttributeError, TypeError):
+        raise ListingValidationError(
+            {"operation_id": ["Identificador da operação inválido."]}
+        )
+    if parsed.version not in (1, 3, 4, 5, 6, 7):
+        raise ListingValidationError(
+            {"operation_id": ["Identificador da operação inválido."]}
+        )
+    return parsed
+
+
+def _expected_version(value):
+    if value is None:
+        return None
+    if (
+        not isinstance(value, int)
+        or isinstance(value, bool)
+        or value < 0
+    ):
+        raise ListingValidationError(
+            {"expected_version": ["Versão inválida."]}
         )
     return value
 
@@ -236,7 +279,7 @@ def _slug_base(product):
     return slugify(product.name)[:140] or "anuncio"
 
 
-def _create_with_slug(product, **values):
+def _create_with_slug(product, operation_id=None, **values):
     base = _slug_base(product)
     suffix = 1
     while True:
@@ -244,9 +287,23 @@ def _create_with_slug(product, **values):
         try:
             with transaction.atomic():
                 return Listing.objects.create(
-                    product=product, slug=candidate, **values
+                    product=product,
+                    slug=candidate,
+                    operation_id=operation_id,
+                    **values,
                 )
         except IntegrityError:
+            if operation_id is not None:
+                existing = Listing.objects.filter(
+                    operation_id=operation_id
+                ).first()
+                if existing is not None:
+                    if existing.product_id == product.pk:
+                        return existing
+                    raise ListingConflict(
+                        "operation_conflict",
+                        "Esta operação já foi usada em outro anúncio.",
+                    )
             suffix += 1
             if suffix > 1000:
                 raise
@@ -359,6 +416,26 @@ def _replace_options(listing, payload):
         sort_order = _nonnegative_int(
             item.get("sort_order", index), "sort_order"
         )
+        if kind == ListingOption.Kind.FREE_TEXT:
+            max_length = item.get("max_length", FREE_TEXT_DEFAULT)
+            if (
+                not isinstance(max_length, int)
+                or isinstance(max_length, bool)
+                or not 1 <= max_length <= FREE_TEXT_MAX
+            ):
+                raise ListingValidationError(
+                    {
+                        "max_length": [
+                            f"Use um limite entre 1 e {FREE_TEXT_MAX}."
+                        ]
+                    }
+                )
+        elif item.get("max_length") is not None:
+            raise ListingValidationError(
+                {"max_length": ["Escolha única não usa limite de texto."]}
+            )
+        else:
+            max_length = None
 
         raw_choices = item.get("choices", [])
         if not isinstance(raw_choices, list):
@@ -396,11 +473,21 @@ def _replace_options(listing, payload):
                     ),
                 }
             )
+        if kind == ListingOption.Kind.SINGLE_CHOICE and required and not choices:
+            raise ListingValidationError(
+                {
+                    "choices": [
+                        f"A opção obrigatória {name} precisa de ao menos "
+                        "uma alternativa."
+                    ]
+                }
+            )
         cleaned.append(
             {
                 "name": name,
                 "kind": kind,
                 "required": required,
+                "max_length": max_length,
                 "sort_order": sort_order,
                 "choices": choices,
             }
@@ -413,6 +500,7 @@ def _replace_options(listing, payload):
             name=entry["name"],
             kind=entry["kind"],
             required=entry["required"],
+            max_length=entry["max_length"],
             sort_order=entry["sort_order"],
         )
         ListingOptionChoice.objects.bulk_create(
@@ -432,8 +520,10 @@ def create_listing(
     ends_at=None,
     featured=False,
     sort_order=0,
+    operation_id=None,
 ):
     product_id = _positive_id(product_id, "product")
+    operation = _operation_id(operation_id)
     starts = _moment(starts_at, "starts_at")
     ends = _moment(ends_at, "ends_at")
     _window(starts, ends)
@@ -446,8 +536,18 @@ def create_listing(
             raise ListingValidationError(
                 {"product": ["Produto não encontrado."]}
             )
+        if operation is not None:
+            existing = Listing.objects.filter(operation_id=operation).first()
+            if existing is not None:
+                if existing.product_id != product.pk:
+                    raise ListingConflict(
+                        "operation_conflict",
+                        "Esta operação já foi usada em outro anúncio.",
+                    )
+                return existing
         listing = _create_with_slug(
             product,
+            operation,
             starts_at=starts,
             ends_at=ends,
             featured=featured,
@@ -458,7 +558,7 @@ def create_listing(
         return listing
 
 
-def update_listing(listing_id, changes):
+def update_listing(listing_id, changes, expected_version=None):
     if not isinstance(changes, dict):
         raise ListingValidationError(
             {"non_field_errors": ["Envie um objeto JSON."]}
@@ -478,6 +578,12 @@ def update_listing(listing_id, changes):
             raise ListingConflict(
                 "listing_not_editable",
                 "Somente rascunhos podem ser editados.",
+            )
+        expected = _expected_version(expected_version)
+        if expected is not None and expected != listing.version:
+            raise ListingConflict(
+                "listing_version_conflict",
+                "O anúncio mudou em outra sessão. Recarregue antes de salvar.",
             )
 
         starts = (
@@ -505,6 +611,7 @@ def update_listing(listing_id, changes):
             listing.sort_order = _nonnegative_int(
                 changes["sort_order"], "sort_order"
             )
+        listing.version += 1
         listing.save()
         return listing
 
@@ -561,6 +668,28 @@ def _ensure_publishable_variants(listing):
         )
 
 
+def _ensure_publishable_options(listing):
+    for option in listing.options.prefetch_related("choices").all():
+        if option.kind == ListingOption.Kind.SINGLE_CHOICE:
+            if option.required and not option.choices.exists():
+                raise ListingValidationError(
+                    {
+                        "options": [
+                            f"A opção obrigatória {option.name} precisa de "
+                            "alternativas."
+                        ]
+                    }
+                )
+        elif option.max_length is None:
+            raise ListingValidationError(
+                {
+                    "options": [
+                        f"Defina o limite de texto da opção {option.name}."
+                    ]
+                }
+            )
+
+
 def _overlaps(listing, starts, ends):
     campaigns = Listing.objects.filter(
         product_id=listing.product_id, state__in=OCCUPYING_STATES
@@ -573,10 +702,61 @@ def _overlaps(listing, starts, ends):
     return campaigns.exists()
 
 
-def publish_listing(listing_id, *, now=None):
+def _operation_receipt(listing, action, operation_id):
+    operation = _operation_id(operation_id)
+    if operation is None:
+        return None, None
+    existing = ListingOperation.objects.filter(operation_id=operation).first()
+    if existing is not None:
+        if existing.listing_id == listing.pk and existing.action == action:
+            return listing, None
+        raise ListingConflict(
+            "operation_conflict",
+            "Esta operação já foi usada em outra ação.",
+        )
+    return None, operation
+
+
+def _record_operation(listing, action, operation):
+    if operation is None:
+        return
+    try:
+        with transaction.atomic():
+            ListingOperation.objects.create(
+                listing=listing, action=action, operation_id=operation
+            )
+    except IntegrityError as exc:
+        existing = ListingOperation.objects.filter(
+            operation_id=operation
+        ).first()
+        if (
+            existing is not None
+            and existing.listing_id == listing.pk
+            and existing.action == action
+        ):
+            return
+        raise ListingConflict(
+            "operation_conflict",
+            "Esta operação já foi usada em outra ação.",
+        ) from exc
+
+
+def _finish_operation(listing, action, operation, *, fields):
+    listing.version += 1
+    listing.save(update_fields=[*fields, "version", "updated_at"])
+    _record_operation(listing, action, operation)
+    return listing
+
+
+def publish_listing(listing_id, *, now=None, operation_id=None):
     now = now or timezone.now()
     with transaction.atomic():
         listing = _lock_listing(listing_id)
+        replay, operation = _operation_receipt(
+            listing, "publish", operation_id
+        )
+        if replay is not None:
+            return replay
         if listing.state == Listing.State.PAUSED:
             raise ListingConflict(
                 "listing_state_conflict",
@@ -596,6 +776,7 @@ def publish_listing(listing_id, *, now=None):
         _window(listing.starts_at, listing.ends_at)
         _ensure_product_eligible(listing.product)
         _ensure_publishable_variants(listing)
+        _ensure_publishable_options(listing)
         if _overlaps(listing, listing.starts_at, listing.ends_at):
             raise ListingConflict(
                 "listing_overlap",
@@ -608,21 +789,23 @@ def publish_listing(listing_id, *, now=None):
         )
         if listing.published_at is None:
             listing.published_at = now
-        listing.save(
-            update_fields=[
-                "state",
-                "starts_at",
-                "published_at",
-                "updated_at",
-            ]
+        return _finish_operation(
+            listing,
+            "publish",
+            operation,
+            fields=["state", "starts_at", "published_at"],
         )
-        return listing
 
 
-def pause_listing(listing_id, *, now=None):
+def pause_listing(listing_id, *, now=None, operation_id=None):
     now = now or timezone.now()
     with transaction.atomic():
         listing = _lock_listing(listing_id)
+        replay, operation = _operation_receipt(
+            listing, "pause", operation_id
+        )
+        if replay is not None:
+            return replay
         if listing.state not in (
             Listing.State.SCHEDULED,
             Listing.State.PUBLISHED,
@@ -636,14 +819,20 @@ def pause_listing(listing_id, *, now=None):
                 "listing_window_ended", "A janela deste anúncio já terminou."
             )
         listing.state = Listing.State.PAUSED
-        listing.save(update_fields=["state", "updated_at"])
-        return listing
+        return _finish_operation(
+            listing, "pause", operation, fields=["state"]
+        )
 
 
-def resume_listing(listing_id, *, now=None):
+def resume_listing(listing_id, *, now=None, operation_id=None):
     now = now or timezone.now()
     with transaction.atomic():
         listing = _lock_listing(listing_id)
+        replay, operation = _operation_receipt(
+            listing, "resume", operation_id
+        )
+        if replay is not None:
+            return replay
         if listing.state != Listing.State.PAUSED:
             raise ListingConflict(
                 "listing_state_conflict",
@@ -659,6 +848,7 @@ def resume_listing(listing_id, *, now=None):
             )
         _ensure_product_eligible(listing.product)
         _ensure_publishable_variants(listing)
+        _ensure_publishable_options(listing)
         if _overlaps(listing, listing.starts_at, listing.ends_at):
             raise ListingConflict(
                 "listing_overlap",
@@ -669,13 +859,19 @@ def resume_listing(listing_id, *, now=None):
             if listing.starts_at > now
             else Listing.State.PUBLISHED
         )
-        listing.save(update_fields=["state", "updated_at"])
-        return listing
+        return _finish_operation(
+            listing, "resume", operation, fields=["state"]
+        )
 
 
-def end_listing(listing_id):
+def end_listing(listing_id, *, operation_id=None):
     with transaction.atomic():
         listing = _lock_listing(listing_id)
+        replay, operation = _operation_receipt(
+            listing, "end", operation_id
+        )
+        if replay is not None:
+            return replay
         if listing.state == Listing.State.ENDED:
             raise ListingConflict(
                 "listing_state_conflict", "O anúncio já está encerrado."
@@ -686,5 +882,6 @@ def end_listing(listing_id):
                 "Rascunho não pode ser encerrado: ele nunca foi público.",
             )
         listing.state = Listing.State.ENDED
-        listing.save(update_fields=["state", "updated_at"])
-        return listing
+        return _finish_operation(
+            listing, "end", operation, fields=["state"]
+        )

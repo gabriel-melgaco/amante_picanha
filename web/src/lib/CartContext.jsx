@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useState } from 'react'
-import { CART_STORAGE_KEY, parseStoredCart, subtotalCents as calculateSubtotal } from './cart.js'
+import { CART_STORAGE_KEY, parseStoredCart, priceCents } from './cart.js'
 
 /** @typedef {import('../data/mock-products.js').Product} Product */
 
@@ -21,6 +21,10 @@ function persistCart(quantities) {
 
 /**
  * @param {{ products: Product[], productsLoaded: boolean, children: React.ReactNode }} props
+ *
+ * The stored cart is keyed by slug only. A listing with the same slug is
+ * never treated as the old item: anything that is not a purchasable mock
+ * product stays in ``legacy`` untouched until an explicit migration.
  */
 export function CartProvider({ products, productsLoaded, children }) {
   const [quantities, setQuantities] = useState(readStoredCart)
@@ -38,11 +42,36 @@ export function CartProvider({ products, productsLoaded, children }) {
     })
   }, [productsLoaded, productBySlug])
 
+  const entries = useMemo(() => Object.entries(quantities), [quantities])
+  const purchasable = useMemo(
+    () => entries
+      .map(([slug, count]) => ({ slug, count, product: productBySlug.get(slug) }))
+      .filter(item => item.product && !item.product.listing),
+    [entries, productBySlug],
+  )
+  const legacy = useMemo(
+    () => entries
+      .map(([slug, count]) => ({ slug, count, product: productBySlug.get(slug) ?? null }))
+      .filter(item => !item.product || item.product.listing)
+      .map(item => ({ ...item, collision: Boolean(item.product) })),
+    [entries, productBySlug],
+  )
+  const subtotalCents = useMemo(
+    () => purchasable.reduce(
+      (sum, item) => sum + priceCents(item.product.price) * item.count,
+      0,
+    ),
+    [purchasable],
+  )
+
   const value = useMemo(() => ({
     productBySlug,
     quantities,
-    units: Object.values(quantities).reduce((sum, count) => sum + count, 0),
-    subtotalCents: calculateSubtotal(products, quantities),
+    purchasable,
+    legacy,
+    blocked: legacy.length > 0,
+    units: entries.reduce((sum, [, count]) => sum + count, 0),
+    subtotalCents,
     add(product) {
       setQuantities(current => ({ ...current, [product.slug]: (current[product.slug] ?? 0) + 1 }))
     },
@@ -63,12 +92,12 @@ export function CartProvider({ products, productsLoaded, children }) {
         return next
       })
     },
-  }), [productBySlug, quantities, products])
+  }), [productBySlug, quantities, entries, purchasable, legacy, subtotalCents])
 
   return <CartContext.Provider value={value}>{children}</CartContext.Provider>
 }
 
-/** @returns {{ productBySlug: Map<string, Product>, quantities: Record<string, number>, units: number, subtotalCents: number, add: (product: Product) => void, change: (slug: string, delta: number) => void, remove: (slug: string) => void }} */
+/** @returns {{ productBySlug: Map<string, Product>, quantities: Record<string, number>, purchasable: Array<{slug: string, count: number, product: Product}>, legacy: Array<{slug: string, count: number, product: Product|null, collision: boolean}>, blocked: boolean, units: number, subtotalCents: number, add: (product: Product) => void, change: (slug: string, delta: number) => void, remove: (slug: string) => void }} */
 export function useCart() {
   const context = useContext(CartContext)
   if (!context) throw new Error('useCart must be used within CartProvider')

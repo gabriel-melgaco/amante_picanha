@@ -2,10 +2,15 @@ import { useEffect, useRef, useState } from 'react'
 import {
   createListing,
   fetchListing,
+  fetchListings,
   runListingAction,
   updateListing,
 } from '../api/managementListings.js'
-import { fetchProduct, fetchProducts } from '../api/managementProducts.js'
+import {
+  fetchProduct,
+  fetchProducts,
+  newOperationId,
+} from '../api/managementProducts.js'
 import { priceCents } from '../lib/cart.js'
 import {
   fromDateTimeLocal,
@@ -16,7 +21,7 @@ import {
 } from '../lib/listingForm.js'
 import AuthAlert from './AuthAlert.jsx'
 import FormField from './FormField.jsx'
-import { adminErrorMessage } from './managementMessages.js'
+import { adminErrorMessage, fieldText } from './managementMessages.js'
 
 const STEPS = [
   { id: 'product', label: 'Produto' },
@@ -77,6 +82,7 @@ function formFromListing(listing) {
       name: option.name,
       kind: option.kind,
       required: option.required,
+      maxLength: option.max_length ?? 120,
       choicesText: option.choices.map(choice => choice.label).join('\n'),
     })),
     starts_at: toDateTimeLocal(listing.starts_at),
@@ -119,8 +125,14 @@ export default function ListingEditor({ listingId = null, onChanged, onBusyChang
   const [formErrors, setFormErrors] = useState({})
   const [alert, setAlert] = useState(null)
   const [pending, setPending] = useState(false)
+  const [uncertain, setUncertain] = useState(null)
+  const [reconciled, setReconciled] = useState(false)
+  const [reconciling, setReconciling] = useState(false)
   const mounted = useRef(true)
   const chooseToken = useRef(0)
+  const createOperation = useRef(null)
+  const actionOperation = useRef(null)
+  const writeToken = useRef(0)
 
   useEffect(() => {
     mounted.current = true
@@ -292,7 +304,13 @@ export default function ListingEditor({ listingId = null, onChanged, onBusyChang
       ...current,
       options: [
         ...current.options,
-        { name: '', kind: 'single_choice', required: false, choicesText: '' },
+        {
+          name: '',
+          kind: 'single_choice',
+          required: false,
+          maxLength: 120,
+          choicesText: '',
+        },
       ],
     }))
   }
@@ -357,6 +375,9 @@ export default function ListingEditor({ listingId = null, onChanged, onBusyChang
         name,
         kind: option.kind,
         required: option.required,
+        max_length: option.kind === 'free_text'
+          ? Number(option.maxLength) || 120
+          : null,
         sort_order: index,
         choices: labels.map((label, position) => ({
           label,
@@ -410,6 +431,12 @@ export default function ListingEditor({ listingId = null, onChanged, onBusyChang
       listing_state_conflict: result.detail
         || 'Esta transição não é permitida no estado atual.',
       listing_not_editable: 'Somente rascunhos podem ser editados.',
+      listing_version_conflict:
+        'O anúncio mudou em outra sessão. Recarregue antes de salvar; '
+        + 'seu formulário foi mantido.',
+      operation_conflict:
+        'Esta operação já foi usada em outra ação. Verifique o estado antes '
+        + 'de tentar de novo.',
       not_found: 'Anúncio não encontrado.',
       uncertain: 'Não foi possível confirmar a gravação. Confira a lista antes de tentar de novo.',
     }
@@ -431,16 +458,29 @@ export default function ListingEditor({ listingId = null, onChanged, onBusyChang
     }
     setFormErrors({})
     setAlert(null)
+    const token = writeToken.current + 1
+    writeToken.current = token
+    let operationId = null
+    if (!listing) {
+      operationId = createOperation.current ?? newOperationId()
+      createOperation.current = operationId
+    }
+    const writePayload = listing
+      ? { ...payload, expected_version: listing.version }
+      : { ...payload, operation_id: operationId }
     let result
     try {
       result = listing
-        ? await updateListing(listing.id, payload)
-        : await createListing(payload)
+        ? await updateListing(listing.id, writePayload)
+        : await createListing(writePayload)
     } catch {
       result = { kind: 'uncertain', status: 0 }
     }
-    if (!mounted.current) return null
+    if (!mounted.current || token !== writeToken.current) return null
     if (result.kind === 'ok') {
+      createOperation.current = null
+      setUncertain(null)
+      setReconciled(false)
       setListing(result.listing)
       setForm(formFromListing(result.listing))
       setAlert({
@@ -449,6 +489,19 @@ export default function ListingEditor({ listingId = null, onChanged, onBusyChang
       })
       onChanged?.()
       return result.listing
+    }
+    if (result.kind === 'aborted') return null
+    if (['uncertain', 'timeout', 'network'].includes(result.kind)) {
+      setUncertain({
+        mode: 'save',
+        operationId,
+        listingId: listing?.id ?? null,
+        baseVersion: listing?.version ?? null,
+      })
+      setReconciled(false)
+    } else {
+      createOperation.current = null
+      setUncertain(null)
     }
     handleFailure(result)
     return null
@@ -475,14 +528,21 @@ export default function ListingEditor({ listingId = null, onChanged, onBusyChang
         current = saved
       }
       if (!current) return
+      const token = writeToken.current + 1
+      writeToken.current = token
+      const operationId = actionOperation.current ?? newOperationId()
+      actionOperation.current = operationId
       let result
       try {
-        result = await runListingAction(current.id, action)
+        result = await runListingAction(current.id, action, { operationId })
       } catch {
         result = { kind: 'uncertain', status: 0 }
       }
-      if (!mounted.current) return
+      if (!mounted.current || token !== writeToken.current) return
       if (result.kind === 'ok') {
+        actionOperation.current = null
+        setUncertain(null)
+        setReconciled(false)
         setListing(result.listing)
         setForm(formFromListing(result.listing))
         setFormErrors({})
@@ -490,10 +550,102 @@ export default function ListingEditor({ listingId = null, onChanged, onBusyChang
         onChanged?.()
         return
       }
+      if (result.kind === 'aborted') return
+      if (['uncertain', 'timeout', 'network'].includes(result.kind)) {
+        setUncertain({
+          mode: 'action',
+          action,
+          operationId,
+          listingId: current.id,
+          baseVersion: current.version,
+        })
+        setReconciled(false)
+      } else {
+        actionOperation.current = null
+        setUncertain(null)
+      }
       handleFailure(result)
     } finally {
       if (mounted.current) setPending(false)
     }
+  }
+
+  async function reconcile() {
+    if (!uncertain || reconciling) return
+    setReconciling(true)
+    let result
+    try {
+      if (uncertain.listingId) {
+        result = await fetchListing(uncertain.listingId)
+      } else if (uncertain.operationId) {
+        result = await fetchListings({
+          operationId: uncertain.operationId,
+          pageSize: 1,
+        })
+      } else {
+        result = { kind: 'invalid' }
+      }
+    } catch {
+      result = { kind: 'network' }
+    }
+    if (!mounted.current) return
+    if (result.kind === 'ok') {
+      let found = result.listing ?? result.listings?.[0] ?? null
+      if (found && !result.listing) {
+        const detail = await fetchListing(found.id)
+        if (!mounted.current) return
+        found = detail.kind === 'ok' ? detail.listing : null
+        if (!found) {
+          setReconciling(false)
+          setAlert({
+            tone: 'error',
+            text:
+              'Encontramos a operação, mas não foi possível ler o anúncio '
+              + 'agora. A repetição segue bloqueada.',
+          })
+          return
+        }
+      }
+      setReconciling(false)
+      if (found) {
+        createOperation.current = null
+        actionOperation.current = null
+        const applied = uncertain.mode === 'save' && uncertain.baseVersion !== null
+          ? found.version > uncertain.baseVersion
+          : true
+        setUncertain(null)
+        setReconciled(false)
+        setListing(found)
+        if (applied) setForm(formFromListing(found))
+        setAlert({ tone: 'success', text: 'Estado confirmado no servidor.' })
+        onChanged?.()
+        return
+      }
+      setReconciled(true)
+      setAlert({
+        tone: 'error',
+        text:
+          'Ainda não encontramos o anúncio. Isso não prova que a gravação '
+          + 'falhou; você pode repetir com a mesma operação.',
+      })
+      return
+    }
+    setReconciling(false)
+    setAlert({
+      tone: 'error',
+      text:
+        'Não foi possível verificar o estado agora. O rascunho foi mantido e '
+        + 'a repetição segue bloqueada até uma leitura bem-sucedida.',
+    })
+  }
+
+  function retryUncertain() {
+    if (!uncertain || !reconciled) return
+    const target = uncertain
+    setUncertain(null)
+    setReconciled(false)
+    if (target.mode === 'action') handleAction(target.action)
+    else handleSave()
   }
 
   function resetProduct() {
@@ -504,6 +656,7 @@ export default function ListingEditor({ listingId = null, onChanged, onBusyChang
   }
 
   const editable = !listing || listing.state === 'draft'
+  const locked = pending || Boolean(uncertain)
 
   if (status === 'loading') {
     return <p className="account-pending" role="status">Carregando anúncio…</p>
@@ -670,7 +823,7 @@ export default function ListingEditor({ listingId = null, onChanged, onBusyChang
                         type="checkbox"
                         checked={checked}
                         onChange={() => toggleVariant(item)}
-                        disabled={!editable || pending}
+                        disabled={!editable || locked}
                       />
                       <span>
                         <strong>{item.sku}</strong> · {item.label} ·{' '}
@@ -688,7 +841,7 @@ export default function ListingEditor({ listingId = null, onChanged, onBusyChang
             esgotada continua no anúncio como indisponível.
           </p>
           {formErrors.variants && (
-            <p className="field-error">{formErrors.variants.join(' ')}</p>
+            <p className="field-error">{fieldText(formErrors.variants)}</p>
           )}
         </section>
       )}
@@ -715,7 +868,7 @@ export default function ListingEditor({ listingId = null, onChanged, onBusyChang
                   )}
                   placeholder="Ex.: 299,90"
                   error={formErrors[`offer:${item.variant_id}`]}
-                  disabled={!editable || pending}
+                  disabled={!editable || locked}
                   autoComplete="off"
                 />
                 <FormField
@@ -727,7 +880,7 @@ export default function ListingEditor({ listingId = null, onChanged, onBusyChang
                   )}
                   placeholder="Vazio = ilimitado"
                   error={formErrors[`limit:${item.variant_id}`]}
-                  disabled={!editable || pending}
+                  disabled={!editable || locked}
                   inputMode="numeric"
                 />
               </fieldset>
@@ -755,7 +908,7 @@ export default function ListingEditor({ listingId = null, onChanged, onBusyChang
                 label="Nome"
                 value={option.name}
                 onChange={event => updateOption(index, 'name', event.target.value)}
-                disabled={!editable || pending}
+                disabled={!editable || locked}
                 maxLength="80"
               />
               <FormField
@@ -764,7 +917,7 @@ export default function ListingEditor({ listingId = null, onChanged, onBusyChang
                 as="select"
                 value={option.kind}
                 onChange={event => updateOption(index, 'kind', event.target.value)}
-                disabled={!editable || pending}
+                disabled={!editable || locked}
               >
                 <option value="single_choice">Escolha única</option>
                 <option value="free_text">Texto livre</option>
@@ -774,11 +927,11 @@ export default function ListingEditor({ listingId = null, onChanged, onBusyChang
                   type="checkbox"
                   checked={option.required}
                   onChange={event => updateOption(index, 'required', event.target.checked)}
-                  disabled={!editable || pending}
+                  disabled={!editable || locked}
                 />
                 Obrigatória
               </label>
-              {option.kind === 'single_choice' && (
+              {option.kind === 'single_choice' ? (
                 <FormField
                   id={`listing-option-choices-${index}`}
                   label="Alternativas"
@@ -787,27 +940,38 @@ export default function ListingEditor({ listingId = null, onChanged, onBusyChang
                   hint="Uma alternativa por linha."
                   value={option.choicesText}
                   onChange={event => updateOption(index, 'choicesText', event.target.value)}
-                  disabled={!editable || pending}
+                  disabled={!editable || locked}
+                />
+              ) : (
+                <FormField
+                  id={`listing-option-max-${index}`}
+                  label="Limite de texto da resposta"
+                  type="number"
+                  min="1"
+                  max="500"
+                  value={option.maxLength}
+                  onChange={event => updateOption(index, 'maxLength', event.target.value)}
+                  disabled={!editable || locked}
                 />
               )}
               <button
                 className="account-secondary"
                 type="button"
                 onClick={() => removeOption(index)}
-                disabled={!editable || pending}
+                disabled={!editable || locked}
               >
                 Remover opção
               </button>
             </fieldset>
           ))}
           {formErrors.options && (
-            <p className="field-error">{formErrors.options.join(' ')}</p>
+            <p className="field-error">{fieldText(formErrors.options)}</p>
           )}
           <button
             className="account-secondary"
             type="button"
             onClick={addOption}
-            disabled={!editable || pending}
+            disabled={!editable || locked}
           >
             Adicionar opção
           </button>
@@ -823,7 +987,7 @@ export default function ListingEditor({ listingId = null, onChanged, onBusyChang
             value={form.starts_at}
             onChange={event => update('starts_at', event.target.value)}
             error={formErrors.starts_at}
-            disabled={!editable || pending}
+            disabled={!editable || locked}
             hint="Vazio publica imediatamente. Data futura agenda o anúncio."
           />
           <FormField
@@ -833,7 +997,7 @@ export default function ListingEditor({ listingId = null, onChanged, onBusyChang
             value={form.ends_at}
             onChange={event => update('ends_at', event.target.value)}
             error={formErrors.ends_at}
-            disabled={!editable || pending}
+            disabled={!editable || locked}
             hint="Vazio deixa a campanha sem encerramento."
           />
           <label className="field field--check">
@@ -841,7 +1005,7 @@ export default function ListingEditor({ listingId = null, onChanged, onBusyChang
               type="checkbox"
               checked={form.featured}
               onChange={event => update('featured', event.target.checked)}
-              disabled={!editable || pending}
+              disabled={!editable || locked}
             />
             Destacar na seção de destaques da home
           </label>
@@ -853,7 +1017,7 @@ export default function ListingEditor({ listingId = null, onChanged, onBusyChang
             value={form.sort_order}
             onChange={event => update('sort_order', event.target.value)}
             error={formErrors.sort_order}
-            disabled={!editable || pending}
+            disabled={!editable || locked}
             hint="Afeta apenas a seção de destaques."
           />
         </section>
@@ -914,64 +1078,88 @@ export default function ListingEditor({ listingId = null, onChanged, onBusyChang
       )}
 
       <div className="account-actions listing-editor__actions">
-        {editable && (
+        {uncertain ? (
           <>
             <button
               className="account-secondary"
               type="button"
-              onClick={handleSave}
-              disabled={pending}
+              onClick={reconcile}
+              disabled={reconciling}
             >
-              {pending ? 'Salvando…' : 'Salvar rascunho'}
+              {reconciling ? 'Verificando…' : 'Verificar estado'}
             </button>
-            <button
-              className="account-submit"
-              type="button"
-              onClick={() => handleAction('publish')}
-              disabled={pending}
-            >
-              Publicar
-            </button>
+            {reconciled && (
+              <button
+                className="account-submit"
+                type="button"
+                onClick={retryUncertain}
+              >
+                Tentar de novo (mesma operação)
+              </button>
+            )}
           </>
-        )}
-        {listing && ['scheduled', 'published'].includes(listing.state) && (
+        ) : (
           <>
-            <button
-              className="account-secondary"
-              type="button"
-              onClick={() => handleAction('pause')}
-              disabled={pending}
-            >
-              Pausar
-            </button>
-            <button
-              className="account-secondary"
-              type="button"
-              onClick={() => handleAction('end')}
-              disabled={pending}
-            >
-              Encerrar
-            </button>
-          </>
-        )}
-        {listing?.state === 'paused' && (
-          <>
-            <button
-              className="account-submit"
-              type="button"
-              onClick={() => handleAction('resume')}
-              disabled={pending}
-            >
-              Retomar
-            </button>
-            <button
-              className="account-secondary"
-              type="button"
-              onClick={() => handleAction('end')}
-              disabled={pending}
-            >
-              Encerrar
-            </button>
+            {editable && (
+              <>
+                <button
+                  className="account-secondary"
+                  type="button"
+                  onClick={handleSave}
+                  disabled={pending}
+                >
+                  {pending ? 'Salvando…' : 'Salvar rascunho'}
+                </button>
+                <button
+                  className="account-submit"
+                  type="button"
+                  onClick={() => handleAction('publish')}
+                  disabled={pending}
+                >
+                  Publicar
+                </button>
+              </>
+            )}
+            {listing && ['scheduled', 'published'].includes(listing.state) && (
+              <>
+                <button
+                  className="account-secondary"
+                  type="button"
+                  onClick={() => handleAction('pause')}
+                  disabled={pending}
+                >
+                  Pausar
+                </button>
+                <button
+                  className="account-secondary"
+                  type="button"
+                  onClick={() => handleAction('end')}
+                  disabled={pending}
+                >
+                  Encerrar
+                </button>
+              </>
+            )}
+            {listing?.state === 'paused' && (
+              <>
+                <button
+                  className="account-submit"
+                  type="button"
+                  onClick={() => handleAction('resume')}
+                  disabled={pending}
+                >
+                  Retomar
+                </button>
+                <button
+                  className="account-secondary"
+                  type="button"
+                  onClick={() => handleAction('end')}
+                  disabled={pending}
+                >
+                  Encerrar
+                </button>
+              </>
+            )}
           </>
         )}
       </div>

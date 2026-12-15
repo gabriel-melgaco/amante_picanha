@@ -3,8 +3,8 @@ services:
     build:
       context: .
       args:
-        VITE_USE_MOCKS: ${VITE_USE_MOCKS:-true}
-        VITE_API_URL: ${VITE_API_URL:-/api/produtos/}
+        VITE_USE_MOCKS: ${VITE_USE_MOCKS:-false}
+        VITE_API_URL: ${VITE_API_URL:-/api/listings/}
         GIT_SHA: ${GIT_SHA:-unknown}
     image: amante-picanha-web:local
     restart: unless-stopped

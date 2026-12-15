@@ -1,5 +1,5 @@
 import { mockProductsPage } from '../data/mock-products.js'
-import { fetchPublicListings } from './listings.js'
+import { fetchAllPublicListings } from './listings.js'
 
 /** @typedef {{id:number, slug:string, name:string, detail:string, price:string, image:string|null, category:string, listing?:boolean, featured?:boolean, sortOrder?:number, soldOut?:boolean, variantCount?:number, discountPercent?:string|null, basePrice?:string|null}} Product */
 
@@ -15,7 +15,7 @@ export function listingToProduct(listing) {
     price: listing.price_from ?? '',
     basePrice: listing.base_price_from,
     discountPercent: listing.discount_percent,
-    image: null,
+    image: listing.product.image?.url ?? null,
     category: listing.product.category?.slug ?? '',
     listing: true,
     featured: listing.featured,
@@ -25,18 +25,23 @@ export function listingToProduct(listing) {
   }
 }
 
+/** Mocks are a demo mode, never the default. */
+export function mocksEnabled() {
+  return import.meta.env.VITE_USE_MOCKS === 'true'
+}
+
 /**
  * @returns {Promise<Product[]>}
  */
 export async function listProducts() {
-  const useMocks = (import.meta.env.VITE_USE_MOCKS ?? 'true') !== 'false'
+  const useMocks = mocksEnabled()
 
   if (useMocks) {
     await new Promise(r => setTimeout(r, 120))
     return mockProductsPage().results
   }
 
-  const result = await fetchPublicListings()
+  const result = await fetchAllPublicListings()
   if (result.kind !== 'ok') throw new Error('Falha ao carregar produtos')
   return result.listings.map(listingToProduct)
 }

@@ -7,6 +7,19 @@ function validPrice(value) {
   return value === null || typeof value === 'string'
 }
 
+function validImage(image) {
+  return (
+    image === null
+    || (
+      image
+      && typeof image === 'object'
+      && typeof image.url === 'string'
+      && Number.isInteger(image.width)
+      && Number.isInteger(image.height)
+    )
+  )
+}
+
 function validProduct(product) {
   return Boolean(
     product
@@ -14,6 +27,7 @@ function validProduct(product) {
     && Number.isInteger(product.id)
     && typeof product.name === 'string'
     && typeof product.description === 'string'
+    && validImage(product.image)
     && product.category
     && typeof product.category === 'object'
     && (product.category.id === null || Number.isInteger(product.category.id))
@@ -52,6 +66,7 @@ function validVariant(item) {
     && typeof item.label === 'string'
     && item.attributes
     && typeof item.attributes === 'object'
+    && validImage(item.image)
     && validPrice(item.base_price)
     && validPrice(item.offer_price)
     && validPrice(item.effective_price)
@@ -72,6 +87,10 @@ function validOption(option) {
     && typeof option.name === 'string'
     && ['single_choice', 'free_text'].includes(option.kind)
     && typeof option.required === 'boolean'
+    && (
+      option.max_length === null
+      || (Number.isInteger(option.max_length) && option.max_length >= 1)
+    )
     && Array.isArray(option.choices)
     && option.choices.every(choice => (
       choice && typeof choice.label === 'string'
@@ -112,14 +131,24 @@ async function request(path, { signal } = {}) {
   }
 }
 
-export async function fetchPublicListings({ signal } = {}) {
-  const result = await request(ENDPOINTS.listings, { signal })
+export async function fetchPublicListings({ page = 1, pageSize = 20, signal } = {}) {
+  const query = new URLSearchParams({
+    page: String(page),
+    page_size: String(pageSize),
+  })
+  const result = await request(`${ENDPOINTS.listings}?${query}`, { signal })
   if (result.error) return { kind: result.error, status: 0 }
   const { response, data } = result
   if (!response.ok) {
     return { kind: response.status >= 500 ? 'unavailable' : 'invalid_response', status: response.status }
   }
-  if (!Array.isArray(data?.results) || !data.results.every(validPublicSummary)) {
+  if (
+    !Array.isArray(data?.results)
+    || !data.results.every(validPublicSummary)
+    || !Number.isInteger(data.count)
+    || !Number.isInteger(data.page)
+    || !Number.isInteger(data.pages)
+  ) {
     return { kind: 'invalid_response', status: response.status }
   }
   return {
@@ -130,6 +159,32 @@ export async function fetchPublicListings({ signal } = {}) {
     page: data.page,
     pages: data.pages,
   }
+}
+
+/**
+ * Load every page, with a hard page budget. A failure on any later page is
+ * returned as an error: the catalog never silently drops the rest.
+ */
+export async function fetchAllPublicListings({ signal, maxPages = 50 } = {}) {
+  const listings = []
+  let current = 1
+  let pages = 1
+  while (current <= pages) {
+    if (current > maxPages) return { kind: 'too_many_pages', status: 0 }
+    const result = await fetchPublicListings({
+      page: current,
+      pageSize: 20,
+      signal,
+    })
+    if (result.kind !== 'ok') return result
+    if (result.page !== current) {
+      return { kind: 'invalid_response', status: result.status }
+    }
+    listings.push(...result.listings)
+    pages = result.pages
+    current += 1
+  }
+  return { kind: 'ok', listings }
 }
 
 export async function fetchPublicListing(slug, { signal } = {}) {

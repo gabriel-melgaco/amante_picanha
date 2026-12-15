@@ -104,6 +104,8 @@ export function validListing(listing) {
     && listing.variant_count >= 0
     && typeof listing.sold_out === 'boolean'
     && validPrice(listing.price_from)
+    && Number.isInteger(listing.version)
+    && listing.version >= 0
     && Array.isArray(listing.variants)
     && listing.variants.every(validVariant)
     && Array.isArray(listing.options)
@@ -130,6 +132,8 @@ function validSummary(listing) {
     && listing.variant_count >= 0
     && typeof listing.sold_out === 'boolean'
     && validPrice(listing.price_from)
+    && Number.isInteger(listing.version)
+    && listing.version >= 0
     && typeof listing.created_at === 'string'
     && typeof listing.updated_at === 'string',
   )
@@ -218,6 +222,8 @@ function failure(result) {
       'listing_window_ended',
       'listing_state_conflict',
       'listing_not_editable',
+      'listing_version_conflict',
+      'operation_conflict',
     ]
     return {
       kind: known.includes(code) ? code : 'conflict',
@@ -274,6 +280,7 @@ export async function fetchListings({
   q = '',
   state = '',
   featured = '',
+  operationId = '',
   page = 1,
   pageSize = 20,
   signal,
@@ -282,6 +289,7 @@ export async function fetchListings({
   if (q) query.set('q', q)
   if (state) query.set('state', state)
   if (featured !== '') query.set('featured', String(featured))
+  if (operationId) query.set('operation_id', operationId)
   if (page) query.set('page', String(page))
   if (pageSize) query.set('page_size', String(pageSize))
   const suffix = query.toString() ? `?${query}` : ''
@@ -334,12 +342,17 @@ export async function updateListing(id, payload, { signal } = {}) {
   return { kind: 'invalid_response', status: result.status }
 }
 
-export async function runListingAction(id, action, { signal } = {}) {
+export async function runListingAction(
+  id, action, { signal, operationId = null } = {},
+) {
   if (!ACTIONS.includes(action)) {
     throw new Error(`Unknown listing action: ${action}`)
   }
   const result = await mutate(
-    ENDPOINTS.action(id, action), 'POST', {}, { signal },
+    ENDPOINTS.action(id, action),
+    'POST',
+    { operation_id: operationId },
+    { signal },
   )
   if (result.kind) return result
   if (validListing(result.data?.listing)) {

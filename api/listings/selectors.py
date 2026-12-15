@@ -24,12 +24,12 @@ def is_publicly_eligible(listing):
 
 def _detail_queryset(queryset):
     return queryset.select_related(
-        "product", "product__category"
+        "product", "product__category", "product__image"
     ).prefetch_related(
         Prefetch(
             "variants",
             queryset=ListingVariant.objects.select_related(
-                "variant"
+                "variant", "variant__image"
             ).order_by("sort_order", "pk"),
         ),
         Prefetch(

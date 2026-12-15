@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useAuth } from '../auth/useAuth.js'
 import { fetchListings } from '../api/managementListings.js'
+import { formatBRL } from '../lib/cart.js'
 import AuthAlert from '../components/AuthAlert.jsx'
 import FormField from '../components/FormField.jsx'
 import ListingEditor, { STATE_LABELS } from '../components/ListingEditor.jsx'
@@ -58,6 +59,13 @@ export default function ManagementListings() {
         if (!mounted.current || controller.signal.aborted) return
         setRefreshing(false)
         if (result.kind === 'ok') {
+          if (result.listings.length === 0 && page > 1) {
+            // The last item left this page (filter or another session):
+            // step back instead of showing an empty page.
+            setRefreshing(false)
+            setPage(Math.max(1, Math.min(page - 1, result.pages || 1)))
+            return
+          }
           setListings(result.listings)
           setList({ count: result.count, page: result.page, pages: result.pages })
           setStatus('ready')
@@ -212,6 +220,16 @@ export default function ManagementListings() {
                   <div className="product-identity__text">
                     <strong>{listing.product.name}</strong>
                     <span>{listing.slug}</span>
+                    <span className="listing-row-info">
+                      {listing.price_from
+                        ? formatBRL(listing.price_from)
+                        : 'Sem preço'}
+                      {listing.discount_percent
+                        ? ` · oferta -${listing.discount_percent}%`
+                        : ''}
+                      {listing.sold_out ? ' · Esgotado' : ''}
+                      {listing.featured ? ' · Destaque' : ''}
+                    </span>
                   </div>
                 </div>
                 <div className="product-category">

@@ -1,4 +1,5 @@
 import threading
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 
@@ -12,6 +13,7 @@ from listings.services import (
     ListingValidationError,
     create_listing,
     publish_listing,
+    update_listing,
 )
 from products.services import (
     ProductValidationError,
@@ -73,6 +75,61 @@ class ListingConcurrencyTests(TransactionTestCase):
             ).count(),
             1,
         )
+
+    def test_same_create_operation_yields_one_listing(self):
+        operation = str(uuid.uuid4())
+        barrier = threading.Barrier(2)
+
+        def create():
+            close_old_connections()
+            try:
+                barrier.wait(timeout=10)
+                listing = create_listing(
+                    product_id=self.product.pk,
+                    variants=[],
+                    operation_id=operation,
+                )
+                return listing.pk
+            finally:
+                close_old_connections()
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            futures = [executor.submit(create), executor.submit(create)]
+            results = [future.result(timeout=30) for future in futures]
+
+        self.assertEqual(len(set(results)), 1)
+        self.assertEqual(Listing.objects.count(), 1)
+
+    def test_stale_editor_cannot_overwrite(self):
+        listing = create_listing(
+            product_id=self.product.pk,
+            variants=[{"variant": self.variant.pk}],
+        )
+        barrier = threading.Barrier(2)
+
+        def edit(sort_order):
+            close_old_connections()
+            try:
+                barrier.wait(timeout=10)
+                update_listing(
+                    listing.pk,
+                    {"sort_order": sort_order},
+                    expected_version=0,
+                )
+                return "ok"
+            except ListingConflict:
+                return "conflict"
+            finally:
+                close_old_connections()
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            futures = [executor.submit(edit, 1), executor.submit(edit, 2)]
+            results = [future.result(timeout=30) for future in futures]
+
+        self.assertEqual(sorted(results), ["conflict", "ok"])
+        listing.refresh_from_db()
+        self.assertEqual(listing.version, 1)
+        self.assertIn(listing.sort_order, (1, 2))
 
     def _publish_price(self, listing_id, barrier, outcome):
         close_old_connections()

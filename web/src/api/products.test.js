@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { listProducts, listingToProduct } from './products.js'
+import { listProducts, listingToProduct, mocksEnabled } from './products.js'
 
 const listing = {
   slug: 'faca-heineken',
@@ -17,7 +17,24 @@ const listing = {
     name: 'Faca Heineken',
     description: 'Cabo de madeira',
     category: { id: 1, name: 'Facas', slug: 'facas', path: 'Facas' },
+    image: {
+      url: '/api/listings/faca-heineken/image/?v=7',
+      width: 10,
+      height: 10,
+    },
   },
+}
+
+function listingWith(index) {
+  return {
+    ...listing,
+    slug: `${listing.slug}-${index}`,
+    product: { ...listing.product, id: index, name: `Faca ${index}` },
+  }
+}
+
+function page(results, { page = 1, pages = 1, count = results.length } = {}) {
+  return { count, page, pages, results }
 }
 
 function jsonResponse(body, status = 200) {
@@ -34,19 +51,24 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-it('returns mocks by default', async () => {
+it('uses the real catalog by default', async () => {
+  expect(mocksEnabled()).toBe(false)
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse(page([listing]))))
+  await expect(listProducts()).resolves.toEqual([listingToProduct(listing)])
+  expect(fetch).toHaveBeenCalledWith(
+    '/api/listings/?page=1&page_size=20',
+    expect.objectContaining({ credentials: 'same-origin' }),
+  )
+})
+
+it('returns mocks only in explicitly enabled demo mode', async () => {
   vi.stubEnv('VITE_USE_MOCKS', 'true')
+  expect(mocksEnabled()).toBe(true)
   await expect(listProducts()).resolves.toHaveLength(13)
 })
 
-it('maps public listings onto the catalog shape when mocks are off', async () => {
-  vi.stubEnv('VITE_USE_MOCKS', 'false')
-  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({
-    count: 1,
-    page: 1,
-    pages: 1,
-    results: [listing],
-  })))
+it('maps public listings onto the catalog shape', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse(page([listing]))))
 
   const products = await listProducts()
 
@@ -60,24 +82,75 @@ it('maps public listings onto the catalog shape when mocks are off', async () =>
     discountPercent: '9.09',
     category: 'facas',
     detail: '2 opções',
-    image: null,
+    image: '/api/listings/faca-heineken/image/?v=7',
   })
-  expect(fetch).toHaveBeenCalledWith(
-    '/api/listings/',
-    expect.objectContaining({ credentials: 'same-origin' }),
-  )
+})
+
+it('loads every page instead of silently dropping listings after 20', async () => {
+  const first = Array.from({ length: 20 }, (_, index) => listingWith(index + 1))
+  const second = [listingWith(21)]
+  const fetchMock = vi.fn()
+    .mockResolvedValueOnce(jsonResponse(
+      page(first, { page: 1, pages: 2, count: 21 }),
+    ))
+    .mockResolvedValueOnce(jsonResponse(
+      page(second, { page: 2, pages: 2, count: 21 }),
+    ))
+  vi.stubGlobal('fetch', fetchMock)
+
+  const products = await listProducts()
+
+  expect(products).toHaveLength(21)
+  expect(products[20].slug).toBe('faca-heineken-21')
+  expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+    '/api/listings/?page=1&page_size=20',
+    '/api/listings/?page=2&page_size=20',
+  ])
+})
+
+it('fails instead of returning a partial catalog when a later page fails', async () => {
+  const first = Array.from({ length: 20 }, (_, index) => listingWith(index + 1))
+  vi.stubGlobal('fetch', vi.fn()
+    .mockResolvedValueOnce(jsonResponse(
+      page(first, { page: 1, pages: 2, count: 21 }),
+    ))
+    .mockResolvedValueOnce(jsonResponse({ detail: 'erro' }, 500)))
+
+  await expect(listProducts()).rejects.toThrow('Falha ao carregar produtos')
+})
+
+it('fails when a later page times out at the network layer', async () => {
+  const first = Array.from({ length: 20 }, (_, index) => listingWith(index + 1))
+  vi.stubGlobal('fetch', vi.fn()
+    .mockResolvedValueOnce(jsonResponse(
+      page(first, { page: 1, pages: 2, count: 21 }),
+    ))
+    .mockRejectedValueOnce(new TypeError('Failed to fetch')))
+
+  await expect(listProducts()).rejects.toThrow('Falha ao carregar produtos')
+})
+
+it('refreshes the catalog with the newest response', async () => {
+  const fetchMock = vi.fn()
+    .mockResolvedValueOnce(jsonResponse(page([listingWith(1)])))
+    .mockResolvedValueOnce(jsonResponse(page([listingWith(2)])))
+  vi.stubGlobal('fetch', fetchMock)
+
+  const first = await listProducts()
+  const second = await listProducts()
+
+  expect(first[0].slug).toBe('faca-heineken-1')
+  expect(second[0].slug).toBe('faca-heineken-2')
 })
 
 it('throws on a failed response', async () => {
-  vi.stubEnv('VITE_USE_MOCKS', 'false')
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({}, 500)))
   await expect(listProducts()).rejects.toThrow('Falha ao carregar produtos')
 })
 
 it('throws on an invalid payload', async () => {
-  vi.stubEnv('VITE_USE_MOCKS', 'false')
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(
-    jsonResponse({ count: 1, results: [{ slug: 'x' }] }),
+    jsonResponse(page([{ slug: 'x' }])),
   ))
   await expect(listProducts()).rejects.toThrow('Falha ao carregar produtos')
 })

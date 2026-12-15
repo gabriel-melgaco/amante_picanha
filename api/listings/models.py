@@ -23,6 +23,10 @@ class Listing(models.Model):
         related_name="listings",
     )
     slug = models.SlugField(max_length=160, unique=True)
+    # Write receipt: a retried create with the same id returns this listing.
+    operation_id = models.UUIDField(null=True, blank=True, unique=True)
+    # Optimistic lock for administrative edits (expected_version).
+    version = models.PositiveIntegerField(default=0)
     state = models.CharField(
         max_length=12, choices=State.choices, default=State.DRAFT
     )
@@ -120,6 +124,29 @@ class ListingVariant(models.Model):
         return f"{self.listing_id}:{self.variant_id}"
 
 
+class ListingOperation(models.Model):
+    """Receipt for a transition retried after a lost response."""
+
+    listing = models.ForeignKey(
+        Listing, on_delete=models.CASCADE, related_name="operations"
+    )
+    operation_id = models.UUIDField(unique=True)
+    action = models.CharField(max_length=12)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("-created_at", "-pk")
+        indexes = [
+            models.Index(
+                fields=("listing", "action"),
+                name="listings_operation_listing",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.listing_id}:{self.action}"
+
+
 class ListingOption(models.Model):
     class Kind(models.TextChoices):
         SINGLE_CHOICE = "single_choice", "Escolha única"
@@ -131,6 +158,8 @@ class ListingOption(models.Model):
     name = models.CharField(max_length=80)
     kind = models.CharField(max_length=20, choices=Kind.choices)
     required = models.BooleanField(default=False)
+    # Response budget for free text; always null for single choice.
+    max_length = models.PositiveIntegerField(null=True, blank=True)
     sort_order = models.PositiveIntegerField(default=0)
 
     class Meta:
@@ -139,6 +168,13 @@ class ListingOption(models.Model):
             models.UniqueConstraint(
                 fields=("listing", "name"),
                 name="listings_option_name_once",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(max_length__isnull=True)
+                    | models.Q(max_length__gte=1)
+                ),
+                name="listings_option_max_length_positive",
             ),
         ]
 

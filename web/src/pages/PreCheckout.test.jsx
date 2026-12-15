@@ -102,9 +102,20 @@ const NEW_ADDRESS = {
 }
 
 function makeCart(quantities = { [PRODUCT.slug]: 2 }) {
+  const productBySlug = new Map([[PRODUCT.slug, PRODUCT]])
+  const entries = Object.entries(quantities)
+  const purchasable = entries
+    .filter(([slug]) => productBySlug.has(slug))
+    .map(([slug, count]) => ({ slug, count, product: productBySlug.get(slug) }))
+  const legacy = entries
+    .filter(([slug]) => !productBySlug.has(slug))
+    .map(([slug, count]) => ({ slug, count, product: null, collision: false }))
   return {
-    productBySlug: new Map([[PRODUCT.slug, PRODUCT]]),
+    productBySlug,
     quantities,
+    purchasable,
+    legacy,
+    blocked: legacy.length > 0,
     units: Object.values(quantities).reduce((sum, count) => sum + count, 0),
     subtotalCents: 20000,
   }

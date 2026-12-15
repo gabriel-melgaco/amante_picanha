@@ -1,4 +1,5 @@
 from datetime import timedelta
+from unittest.mock import patch
 
 from django.test import TestCase
 from django.utils import timezone
@@ -248,6 +249,64 @@ class PublicListingAPITests(TestCase):
         response, _ = self.get_json("/api/listings/nao-existe/")
         self.assertEqual(response.status_code, 404)
 
+    def test_expired_window_is_historical_without_manual_end(self):
+        start = timezone.now() - timedelta(hours=2)
+        end = timezone.now() + timedelta(hours=1)
+        listing = self.campaign(starts_at=start, ends_at=end)
+
+        response, data = self.get_json(f"/api/listings/{listing.slug}/")
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(data["listing"]["notice"])
+
+        after = end + timedelta(minutes=1)
+        with patch("listings.views.timezone.now", return_value=after):
+            response, data = self.get_json(f"/api/listings/{listing.slug}/")
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(data["listing"]["notice"], "ended")
+            self.assertEqual(data["listing"]["variants"], [])
+            self.assertTrue(data["listing"]["sold_out"])
+            _, listed = self.get_json("/api/listings/")
+            self.assertEqual(listed["count"], 0)
+
+    def test_deactivated_product_keeps_previously_public_url(self):
+        listing = self.campaign()
+        self.product.is_active = False
+        self.product.save(update_fields=["is_active"])
+
+        response, data = self.get_json(f"/api/listings/{listing.slug}/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(data["listing"]["notice"], "unavailable")
+        self.assertEqual(data["listing"]["variants"], [])
+        self.assertTrue(data["listing"]["sold_out"])
+
+    def test_paused_detail_is_never_available_even_with_stock(self):
+        Variant.objects.filter(pk=self.variant.pk).update(stock_quantity=5)
+        listing = self.campaign()
+        pause_listing(listing.pk)
+
+        response, data = self.get_json(f"/api/listings/{listing.slug}/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(data["listing"]["notice"], "paused")
+        self.assertFalse(data["listing"]["variants"][0]["available"])
+
+    def test_ended_campaign_is_minimal(self):
+        listing = self.campaign()
+        end_listing(listing.pk)
+
+        response, data = self.get_json(f"/api/listings/{listing.slug}/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(data["listing"]["notice"], "ended")
+        self.assertEqual(data["listing"]["variants"], [])
+        self.assertEqual(data["listing"]["options"], [])
+
+    def test_never_published_slug_is_404(self):
+        listing = create_listing(
+            product_id=self.product.pk,
+            variants=[{"variant": self.variant.pk}],
+        )
+        response, _ = self.get_json(f"/api/listings/{listing.slug}/")
+        self.assertEqual(response.status_code, 404)
+
     def test_slug_is_stable_after_rename(self):
         listing, product, _ = self.fresh_campaign()
         update_product(product.pk, {"name": "Nome novo"})
@@ -308,7 +367,7 @@ class PublicListingAPITests(TestCase):
             "listing", "slug", "notice", "featured", "sold_out",
             "variant_count", "price_from", "base_price_from",
             "discount_percent", "starts_at", "ends_at", "sort_order",
-            "product", "id",
+            "product", "id", "image", "url", "width", "height", "max_length",
             "name", "description", "category", "path", "variants", "label",
             "attributes", "base_price", "offer_price", "effective_price",
             "available", "purchase_limit", "options", "kind", "required",

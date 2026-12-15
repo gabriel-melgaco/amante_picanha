@@ -43,6 +43,8 @@ const categoriesResponse = {
 }
 
 beforeEach(() => {
+  // These cases exercise the demo catalog and its legacy cart flow.
+  vi.stubEnv('VITE_USE_MOCKS', 'true')
   vi.stubGlobal('fetch', vi.fn(async (url) => {
     if (url === '/api/categories/') return jsonResponse(categoriesResponse)
     return jsonResponse({
@@ -55,6 +57,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.unstubAllEnvs()
   vi.unstubAllGlobals()
   delete Element.prototype.scrollIntoView
 })
