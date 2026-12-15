@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import {
   createListing,
   fetchListing,
-  fetchListings,
+  fetchListingOperation,
   runListingAction,
   updateListing,
 } from '../api/managementListings.js'
@@ -12,6 +12,11 @@ import {
   newOperationId,
 } from '../api/managementProducts.js'
 import { priceCents } from '../lib/cart.js'
+import {
+  clearPending,
+  loadPending,
+  savePending,
+} from '../lib/listingPending.js'
 import {
   fromDateTimeLocal,
   normalizeLimitInput,
@@ -108,31 +113,50 @@ function formatPrice(value) {
   return `R$ ${whole.replace(/\B(?=(\d{3})+(?!\d))/g, '.')},${fraction}`
 }
 
-export default function ListingEditor({ listingId = null, onChanged, onBusyChange }) {
-  const [status, setStatus] = useState(listingId ? 'loading' : 'ready')
+export default function ListingEditor({
+  listingId = null,
+  userId = null,
+  initialPending = null,
+  onChanged,
+  onBusyChange,
+  onPendingChange,
+}) {
+  const [restoredPending] = useState(
+    () => initialPending ?? loadPending(userId),
+  )
+  const [status, setStatus] = useState(
+    restoredPending ? 'ready' : (listingId ? 'loading' : 'ready'),
+  )
   const [loadError, setLoadError] = useState(null)
   const [attempt, setAttempt] = useState(0)
-  const [listing, setListing] = useState(null)
-  const [form, setForm] = useState(emptyForm)
-  const [step, setStep] = useState('product')
+  const [listing, setListing] = useState(restoredPending?.listing ?? null)
+  const [form, setForm] = useState(() => restoredPending?.form ?? emptyForm())
+  const [step, setStep] = useState(
+    restoredPending?.step ?? (restoredPending ? 'preview' : 'product'),
+  )
   const [products, setProducts] = useState([])
   const [productsStatus, setProductsStatus] = useState('idle')
   const [productQuery, setProductQuery] = useState('')
   const [appliedQuery, setAppliedQuery] = useState('')
   const [productAttempt, setProductAttempt] = useState(0)
   const [productError, setProductError] = useState(null)
-  const [available, setAvailable] = useState([])
+  const [available, setAvailable] = useState(
+    restoredPending?.available ?? [],
+  )
   const [formErrors, setFormErrors] = useState({})
   const [alert, setAlert] = useState(null)
   const [pending, setPending] = useState(false)
-  const [uncertain, setUncertain] = useState(null)
+  const [uncertain, setUncertain] = useState(restoredPending ?? null)
   const [reconciled, setReconciled] = useState(false)
+  const [receiptConfirmed, setReceiptConfirmed] = useState(false)
   const [reconciling, setReconciling] = useState(false)
   const mounted = useRef(true)
   const chooseToken = useRef(0)
-  const createOperation = useRef(null)
-  const actionOperation = useRef(null)
   const writeToken = useRef(0)
+  const skipInitialFetch = useRef(Boolean(
+    restoredPending
+    && (restoredPending.listingId ?? null) === (listingId ?? null),
+  ))
 
   useEffect(() => {
     mounted.current = true
@@ -144,7 +168,7 @@ export default function ListingEditor({ listingId = null, onChanged, onBusyChang
   }, [pending, onBusyChange])
 
   useEffect(() => {
-    if (!listingId) return undefined
+    if (!listingId || skipInitialFetch.current) return undefined
     const controller = new AbortController()
     setStatus('loading')
     setLoadError(null)
@@ -446,7 +470,31 @@ export default function ListingEditor({ listingId = null, onChanged, onBusyChang
     })
   }
 
-  async function persist() {
+  function persistPending(record) {
+    savePending(userId, record)
+    onPendingChange?.(record)
+  }
+
+  function clearPersistedPending() {
+    clearPending(userId)
+    onPendingChange?.(null)
+  }
+
+  function pendingRecord(mode, operationId, extra = {}) {
+    return {
+      operationId,
+      mode,
+      action: extra.action ?? null,
+      listingId: extra.listingId ?? listing?.id ?? null,
+      baseVersion: extra.baseVersion ?? listing?.version ?? null,
+      form,
+      available,
+      listing,
+      step,
+    }
+  }
+
+  async function persist(operationOverride = null) {
     const { errors, payload } = buildPayload()
     if (Object.keys(errors).length) {
       setFormErrors(errors)
@@ -460,17 +508,25 @@ export default function ListingEditor({ listingId = null, onChanged, onBusyChang
     setAlert(null)
     const token = writeToken.current + 1
     writeToken.current = token
-    let operationId = null
-    if (!listing) {
-      operationId = createOperation.current ?? newOperationId()
-      createOperation.current = operationId
-    }
-    const writePayload = listing
-      ? { ...payload, expected_version: listing.version }
+    const operationId = operationOverride ?? newOperationId()
+    const savingExisting = Boolean(listing)
+    const record = pendingRecord(
+      savingExisting ? 'update' : 'create',
+      operationId,
+    )
+    // Persist before sending: navigation or reload during the request must
+    // keep the same operation key and form snapshot.
+    persistPending(record)
+    const writePayload = savingExisting
+      ? {
+        ...payload,
+        expected_version: listing.version,
+        operation_id: operationId,
+      }
       : { ...payload, operation_id: operationId }
     let result
     try {
-      result = listing
+      result = savingExisting
         ? await updateListing(listing.id, writePayload)
         : await createListing(writePayload)
     } catch {
@@ -478,9 +534,10 @@ export default function ListingEditor({ listingId = null, onChanged, onBusyChang
     }
     if (!mounted.current || token !== writeToken.current) return null
     if (result.kind === 'ok') {
-      createOperation.current = null
+      clearPersistedPending()
       setUncertain(null)
       setReconciled(false)
+      setReceiptConfirmed(false)
       setListing(result.listing)
       setForm(formFromListing(result.listing))
       setAlert({
@@ -492,32 +549,33 @@ export default function ListingEditor({ listingId = null, onChanged, onBusyChang
     }
     if (result.kind === 'aborted') return null
     if (['uncertain', 'timeout', 'network'].includes(result.kind)) {
-      setUncertain({
-        mode: 'save',
-        operationId,
-        listingId: listing?.id ?? null,
-        baseVersion: listing?.version ?? null,
-      })
+      persistPending(record)
+      setUncertain(record)
       setReconciled(false)
+      setReceiptConfirmed(false)
     } else {
-      createOperation.current = null
+      clearPersistedPending()
       setUncertain(null)
+      setReconciled(false)
     }
     handleFailure(result)
     return null
   }
 
-  async function handleSave() {
+  async function handleSave(operationOverride = null) {
     if (pending) return
+    const override = typeof operationOverride === 'string'
+      ? operationOverride
+      : null
     setPending(true)
     try {
-      await persist()
+      await persist(override)
     } finally {
       if (mounted.current) setPending(false)
     }
   }
 
-  async function handleAction(action) {
+  async function handleAction(action, operationOverride = null) {
     if (pending) return
     setPending(true)
     try {
@@ -530,8 +588,13 @@ export default function ListingEditor({ listingId = null, onChanged, onBusyChang
       if (!current) return
       const token = writeToken.current + 1
       writeToken.current = token
-      const operationId = actionOperation.current ?? newOperationId()
-      actionOperation.current = operationId
+      const operationId = operationOverride ?? newOperationId()
+      const record = pendingRecord('action', operationId, {
+        action,
+        listingId: current.id,
+        baseVersion: current.version,
+      })
+      persistPending(record)
       let result
       try {
         result = await runListingAction(current.id, action, { operationId })
@@ -540,9 +603,10 @@ export default function ListingEditor({ listingId = null, onChanged, onBusyChang
       }
       if (!mounted.current || token !== writeToken.current) return
       if (result.kind === 'ok') {
-        actionOperation.current = null
+        clearPersistedPending()
         setUncertain(null)
         setReconciled(false)
+        setReceiptConfirmed(false)
         setListing(result.listing)
         setForm(formFromListing(result.listing))
         setFormErrors({})
@@ -552,17 +616,14 @@ export default function ListingEditor({ listingId = null, onChanged, onBusyChang
       }
       if (result.kind === 'aborted') return
       if (['uncertain', 'timeout', 'network'].includes(result.kind)) {
-        setUncertain({
-          mode: 'action',
-          action,
-          operationId,
-          listingId: current.id,
-          baseVersion: current.version,
-        })
+        persistPending(record)
+        setUncertain(record)
         setReconciled(false)
+        setReceiptConfirmed(false)
       } else {
-        actionOperation.current = null
+        clearPersistedPending()
         setUncertain(null)
+        setReconciled(false)
       }
       handleFailure(result)
     } finally {
@@ -570,67 +631,92 @@ export default function ListingEditor({ listingId = null, onChanged, onBusyChang
     }
   }
 
+  function receiptMatches(uncertainState, operation) {
+    if (uncertainState.mode === 'create') {
+      return operation.kind === 'create'
+    }
+    if (uncertainState.mode === 'update') {
+      return (
+        operation.action === 'update'
+        && operation.listing_id === uncertainState.listingId
+      )
+    }
+    return (
+      operation.action === uncertainState.action
+      && operation.listing_id === uncertainState.listingId
+    )
+  }
+
   async function reconcile() {
     if (!uncertain || reconciling) return
     setReconciling(true)
     let result
     try {
-      if (uncertain.listingId) {
-        result = await fetchListing(uncertain.listingId)
-      } else if (uncertain.operationId) {
-        result = await fetchListings({
-          operationId: uncertain.operationId,
-          pageSize: 1,
-        })
-      } else {
-        result = { kind: 'invalid' }
-      }
+      result = await fetchListingOperation(uncertain.operationId)
     } catch {
       result = { kind: 'network' }
     }
     if (!mounted.current) return
     if (result.kind === 'ok') {
-      let found = result.listing ?? result.listings?.[0] ?? null
-      if (found && !result.listing) {
-        const detail = await fetchListing(found.id)
-        if (!mounted.current) return
-        found = detail.kind === 'ok' ? detail.listing : null
-        if (!found) {
-          setReconciling(false)
-          setAlert({
-            tone: 'error',
-            text:
-              'Encontramos a operação, mas não foi possível ler o anúncio '
-              + 'agora. A repetição segue bloqueada.',
-          })
-          return
-        }
+      if (!receiptMatches(uncertain, result.operation)) {
+        setReconciling(false)
+        setReceiptConfirmed(false)
+        setReconciled(false)
+        setAlert({
+          tone: 'error',
+          text:
+            'O recibo encontrado não corresponde a esta operação. '
+            + 'A nova tentativa segue bloqueada.',
+        })
+        return
       }
+      let detail
+      try {
+        detail = await fetchListing(result.operation.listing_id)
+      } catch {
+        detail = { kind: 'network' }
+      }
+      if (!mounted.current) return
       setReconciling(false)
-      if (found) {
-        createOperation.current = null
-        actionOperation.current = null
-        const applied = uncertain.mode === 'save' && uncertain.baseVersion !== null
-          ? found.version > uncertain.baseVersion
-          : true
+      if (detail.kind === 'ok') {
+        clearPersistedPending()
         setUncertain(null)
         setReconciled(false)
-        setListing(found)
-        if (applied) setForm(formFromListing(found))
-        setAlert({ tone: 'success', text: 'Estado confirmado no servidor.' })
+        setReceiptConfirmed(false)
+        setListing(detail.listing)
+        setForm(formFromListing(detail.listing))
+        setAlert({
+          tone: 'success',
+          text: 'Operação confirmada no servidor.',
+        })
         onChanged?.()
         return
       }
-      setReconciled(true)
+      setReceiptConfirmed(true)
+      setReconciled(false)
       setAlert({
         tone: 'error',
         text:
-          'Ainda não encontramos o anúncio. Isso não prova que a gravação '
-          + 'falhou; você pode repetir com a mesma operação.',
+          'A operação foi confirmada no servidor, mas não foi possível ler '
+          + 'o anúncio agora. A repetição segue bloqueada; verifique '
+          + 'novamente.',
       })
       return
     }
     setReconciling(false)
+    if (result.kind === 'not_found') {
+      setReceiptConfirmed(false)
+      setReconciled(true)
+      setAlert({
+        tone: 'error',
+        text:
+          'Ainda não encontramos o recibo desta operação. Isso não prova que '
+          + 'a gravação falhou; você pode repetir com a mesma operação.',
+      })
+      return
+    }
+    setReceiptConfirmed(false)
+    setReconciled(false)
     setAlert({
       tone: 'error',
       text:
@@ -640,12 +726,14 @@ export default function ListingEditor({ listingId = null, onChanged, onBusyChang
   }
 
   function retryUncertain() {
-    if (!uncertain || !reconciled) return
+    if (!uncertain || !reconciled || receiptConfirmed) return
     const target = uncertain
-    setUncertain(null)
     setReconciled(false)
-    if (target.mode === 'action') handleAction(target.action)
-    else handleSave()
+    if (target.mode === 'action') {
+      handleAction(target.action, target.operationId)
+    } else {
+      handleSave(target.operationId)
+    }
   }
 
   function resetProduct() {
@@ -1088,7 +1176,7 @@ export default function ListingEditor({ listingId = null, onChanged, onBusyChang
             >
               {reconciling ? 'Verificando…' : 'Verificar estado'}
             </button>
-            {reconciled && (
+            {reconciled && !receiptConfirmed && (
               <button
                 className="account-submit"
                 type="button"
@@ -1105,7 +1193,7 @@ export default function ListingEditor({ listingId = null, onChanged, onBusyChang
                 <button
                   className="account-secondary"
                   type="button"
-                  onClick={handleSave}
+                  onClick={() => handleSave()}
                   disabled={pending}
                 >
                   {pending ? 'Salvando…' : 'Salvar rascunho'}

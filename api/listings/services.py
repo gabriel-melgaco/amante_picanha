@@ -143,15 +143,14 @@ def _operation_id(value):
 
 
 def _expected_version(value):
-    if value is None:
-        return None
     if (
-        not isinstance(value, int)
+        value is None
         or isinstance(value, bool)
+        or not isinstance(value, int)
         or value < 0
     ):
         raise ListingValidationError(
-            {"expected_version": ["Versão inválida."]}
+            {"expected_version": ["Informe uma versão válida do anúncio."]}
         )
     return value
 
@@ -558,7 +557,13 @@ def create_listing(
         return listing
 
 
-def update_listing(listing_id, changes, expected_version=None):
+def update_listing(
+    listing_id,
+    changes,
+    expected_version,
+    *,
+    operation_id=None,
+):
     if not isinstance(changes, dict):
         raise ListingValidationError(
             {"non_field_errors": ["Envie um objeto JSON."]}
@@ -571,16 +576,36 @@ def update_listing(listing_id, changes, expected_version=None):
         raise ListingValidationError(
             {"non_field_errors": ["Nenhum campo para atualizar."]}
         )
+    expected = _expected_version(expected_version)
+    operation = _operation_id(operation_id)
 
     with transaction.atomic():
         listing = _lock_listing(listing_id)
+        if operation is not None:
+            if Listing.objects.filter(operation_id=operation).exists():
+                raise ListingConflict(
+                    "operation_conflict",
+                    "Esta operação já foi usada em outra ação.",
+                )
+            receipt = ListingOperation.objects.filter(
+                operation_id=operation
+            ).first()
+            if receipt is not None:
+                if (
+                    receipt.listing_id == listing.pk
+                    and receipt.action == "update"
+                ):
+                    return listing
+                raise ListingConflict(
+                    "operation_conflict",
+                    "Esta operação já foi usada em outra ação.",
+                )
         if listing.state != Listing.State.DRAFT:
             raise ListingConflict(
                 "listing_not_editable",
                 "Somente rascunhos podem ser editados.",
             )
-        expected = _expected_version(expected_version)
-        if expected is not None and expected != listing.version:
+        if expected != listing.version:
             raise ListingConflict(
                 "listing_version_conflict",
                 "O anúncio mudou em outra sessão. Recarregue antes de salvar.",
@@ -613,7 +638,20 @@ def update_listing(listing_id, changes, expected_version=None):
             )
         listing.version += 1
         listing.save()
+        _record_operation(
+            listing,
+            "update",
+            operation,
+            resulting_version=listing.version,
+        )
         return listing
+
+
+def _product_eligible(product):
+    if not product.is_active:
+        return False
+    node = category_node(product.category_id)
+    return node is not None and node.effective_active
 
 
 def _ensure_product_eligible(product):
@@ -717,13 +755,18 @@ def _operation_receipt(listing, action, operation_id):
     return None, operation
 
 
-def _record_operation(listing, action, operation):
+def _record_operation(
+    listing, action, operation, *, resulting_version=None
+):
     if operation is None:
         return
     try:
         with transaction.atomic():
             ListingOperation.objects.create(
-                listing=listing, action=action, operation_id=operation
+                listing=listing,
+                action=action,
+                operation_id=operation,
+                resulting_version=resulting_version,
             )
     except IntegrityError as exc:
         existing = ListingOperation.objects.filter(
@@ -744,8 +787,29 @@ def _record_operation(listing, action, operation):
 def _finish_operation(listing, action, operation, *, fields):
     listing.version += 1
     listing.save(update_fields=[*fields, "version", "updated_at"])
-    _record_operation(listing, action, operation)
+    _record_operation(
+        listing, action, operation, resulting_version=listing.version
+    )
     return listing
+
+
+def _exposure_due(listing, now):
+    """True when an active campaign is eligible inside its current window."""
+    if listing.state not in (
+        Listing.State.SCHEDULED,
+        Listing.State.PUBLISHED,
+    ):
+        return False
+    if listing.starts_at is None or listing.starts_at > now:
+        return False
+    if listing.ends_at is not None and listing.ends_at <= now:
+        return False
+    return _product_eligible(listing.product)
+
+
+def _mark_exposed(listing, now):
+    if listing.exposed_at is None:
+        listing.exposed_at = now
 
 
 def publish_listing(listing_id, *, now=None, operation_id=None):
@@ -789,11 +853,13 @@ def publish_listing(listing_id, *, now=None, operation_id=None):
         )
         if listing.published_at is None:
             listing.published_at = now
+        if listing.state == Listing.State.PUBLISHED:
+            _mark_exposed(listing, now)
         return _finish_operation(
             listing,
             "publish",
             operation,
-            fields=["state", "starts_at", "published_at"],
+            fields=["state", "starts_at", "published_at", "exposed_at"],
         )
 
 
@@ -818,9 +884,11 @@ def pause_listing(listing_id, *, now=None, operation_id=None):
             raise ListingConflict(
                 "listing_window_ended", "A janela deste anúncio já terminou."
             )
+        if _exposure_due(listing, now):
+            _mark_exposed(listing, now)
         listing.state = Listing.State.PAUSED
         return _finish_operation(
-            listing, "pause", operation, fields=["state"]
+            listing, "pause", operation, fields=["state", "exposed_at"]
         )
 
 
@@ -859,12 +927,15 @@ def resume_listing(listing_id, *, now=None, operation_id=None):
             if listing.starts_at > now
             else Listing.State.PUBLISHED
         )
+        if listing.state == Listing.State.PUBLISHED:
+            _mark_exposed(listing, now)
         return _finish_operation(
-            listing, "resume", operation, fields=["state"]
+            listing, "resume", operation, fields=["state", "exposed_at"]
         )
 
 
 def end_listing(listing_id, *, operation_id=None):
+    now = timezone.now()
     with transaction.atomic():
         listing = _lock_listing(listing_id)
         replay, operation = _operation_receipt(
@@ -881,7 +952,9 @@ def end_listing(listing_id, *, operation_id=None):
                 "listing_state_conflict",
                 "Rascunho não pode ser encerrado: ele nunca foi público.",
             )
+        if _exposure_due(listing, now):
+            _mark_exposed(listing, now)
         listing.state = Listing.State.ENDED
         return _finish_operation(
-            listing, "end", operation, fields=["state"]
+            listing, "end", operation, fields=["state", "exposed_at"]
         )

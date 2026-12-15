@@ -67,6 +67,13 @@ it('returns mocks only in explicitly enabled demo mode', async () => {
   await expect(listProducts()).resolves.toHaveLength(13)
 })
 
+it('treats any other env value as the real catalog', () => {
+  for (const value of ['false', '', 'TRUE', '1', 'true ']) {
+    vi.stubEnv('VITE_USE_MOCKS', value)
+    expect(mocksEnabled()).toBe(false)
+  }
+})
+
 it('maps public listings onto the catalog shape', async () => {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse(page([listing]))))
 

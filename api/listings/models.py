@@ -32,7 +32,11 @@ class Listing(models.Model):
     )
     starts_at = models.DateTimeField(null=True, blank=True)
     ends_at = models.DateTimeField(null=True, blank=True)
+    # When the campaign was scheduled/published (administrative activation).
     published_at = models.DateTimeField(null=True, blank=True)
+    # When the campaign first became effectively public (eligible inside its
+    # window). Scheduling or pausing before that never creates history.
+    exposed_at = models.DateTimeField(null=True, blank=True)
     featured = models.BooleanField(default=False)
     sort_order = models.PositiveIntegerField(default=0)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -132,6 +136,7 @@ class ListingOperation(models.Model):
     )
     operation_id = models.UUIDField(unique=True)
     action = models.CharField(max_length=12)
+    resulting_version = models.PositiveIntegerField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:

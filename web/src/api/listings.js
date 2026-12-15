@@ -99,14 +99,33 @@ function validOption(option) {
 }
 
 export function validPublicDetail(listing) {
-  return Boolean(
-    validPublicSummary(listing)
-    && (listing.notice === null || ['paused', 'ended'].includes(listing.notice))
-    && Array.isArray(listing.variants)
-    && listing.variants.every(validVariant)
-    && Array.isArray(listing.options)
-    && listing.options.every(validOption),
-  )
+  if (!validPublicSummary(listing)) return false
+  if (
+    listing.notice !== null
+    && !['paused', 'ended', 'unavailable'].includes(listing.notice)
+  ) {
+    return false
+  }
+  if (
+    !Array.isArray(listing.variants)
+    || !listing.variants.every(validVariant)
+    || !Array.isArray(listing.options)
+    || !listing.options.every(validOption)
+  ) {
+    return false
+  }
+  if (['ended', 'unavailable'].includes(listing.notice)) {
+    return (
+      listing.variants.length === 0
+      && listing.options.length === 0
+      && listing.price_from === null
+      && listing.base_price_from === null
+      && listing.discount_percent === null
+      && listing.product.description === ''
+      && listing.product.image === null
+    )
+  }
+  return true
 }
 
 async function request(path, { signal } = {}) {

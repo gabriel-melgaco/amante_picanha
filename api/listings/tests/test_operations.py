@@ -74,10 +74,45 @@ class ListingOperationTests(TestCase):
         self.assertTrue(listing.featured)
         self.assertEqual(listing.version, 1)
 
-    def test_update_without_version_keeps_working(self):
+    def test_update_requires_a_valid_version(self):
         listing = self.draft()
-        updated = update_listing(listing.pk, {"sort_order": 2})
+        for value in (None, "0", True, -1):
+            with self.assertRaises(ListingValidationError) as caught:
+                update_listing(
+                    listing.pk, {"sort_order": 2}, expected_version=value
+                )
+            self.assertIn("expected_version", caught.exception.fields)
+        updated = update_listing(
+            listing.pk, {"sort_order": 2}, expected_version=0
+        )
         self.assertEqual(updated.sort_order, 2)
+
+    def test_update_operation_replays_without_reapplying(self):
+        listing = self.draft()
+        operation = str(uuid.uuid4())
+        first = update_listing(
+            listing.pk,
+            {"featured": True, "sort_order": 3},
+            expected_version=0,
+            operation_id=operation,
+        )
+        self.assertEqual(first.version, 1)
+        receipt = ListingOperation.objects.get(operation_id=operation)
+        self.assertEqual(receipt.action, "update")
+        self.assertEqual(receipt.resulting_version, 1)
+
+        # Replaying the same receipt never re-applies over a newer edit.
+        second = update_listing(
+            listing.pk,
+            {"featured": False, "sort_order": 9},
+            expected_version=0,
+            operation_id=operation,
+        )
+        self.assertEqual(second.pk, first.pk)
+        listing.refresh_from_db()
+        self.assertTrue(listing.featured)
+        self.assertEqual(listing.sort_order, 3)
+        self.assertEqual(listing.version, 1)
 
     def test_transition_operation_replays_without_duplicate_history(self):
         listing = self.draft()

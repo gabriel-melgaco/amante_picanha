@@ -45,6 +45,11 @@ class ManagementListingAPITests(ListingsAPITestCase):
         self.assertEqual(response.status_code, 403)
         self.assertEqual(response.json()["code"], "admin_access_denied")
 
+        response = self.client.get(
+            f"{self.list_url}operations/77777777-7777-4777-8777-777777777777/"
+        )
+        self.assertEqual(response.status_code, 403)
+
     def test_write_requires_csrf(self):
         response = self.client.post(
             self.list_url,
@@ -165,14 +170,19 @@ class ManagementListingAPITests(ListingsAPITestCase):
         self.assertEqual(response.json()["listing"]["id"], listing["id"])
 
         response = self.patch_json(
-            self.listing_url(listing["id"]), {"featured": True}
+            self.listing_url(listing["id"]),
+            {"featured": True, "expected_version": 0},
         )
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.json()["listing"]["featured"])
+        self.assertEqual(response.json()["listing"]["version"], 1)
 
         response = self.patch_json(
             self.listing_url(listing["id"]),
-            {"variants": [{"variant": self.second.pk}]},
+            {
+                "variants": [{"variant": self.second.pk}],
+                "expected_version": 1,
+            },
         )
         self.assertEqual(response.status_code, 200)
         self.assertEqual(
@@ -226,7 +236,8 @@ class ManagementListingAPITests(ListingsAPITestCase):
         listing = self.create_draft()
         self.post_json(self.action_url(listing["id"], "publish"), {})
         response = self.patch_json(
-            self.listing_url(listing["id"]), {"featured": False}
+            self.listing_url(listing["id"]),
+            {"featured": False, "expected_version": 0},
         )
         self.assertEqual(response.status_code, 409)
         self.assertEqual(response.json()["code"], "listing_not_editable")
@@ -329,6 +340,106 @@ class ManagementListingAPITests(ListingsAPITestCase):
         )
         self.assertEqual(response.status_code, 409)
         self.assertEqual(response.json()["code"], "operation_conflict")
+
+    def test_patch_requires_a_valid_expected_version(self):
+        listing = self.create_draft()
+        for payload in (
+            {"featured": True},
+            {"featured": True, "expected_version": None},
+            {"featured": True, "expected_version": "0"},
+            {"featured": True, "expected_version": True},
+            {"featured": True, "expected_version": -1},
+        ):
+            response = self.patch_json(self.listing_url(listing["id"]), payload)
+            self.assertEqual(response.status_code, 400, payload)
+            self.assertIn("expected_version", response.json()["fields"])
+        detail = self.client.get(self.listing_url(listing["id"])).json()["listing"]
+        self.assertFalse(detail["featured"])
+        self.assertEqual(detail["version"], 0)
+
+    def test_operation_receipt_endpoint_is_private_and_exact(self):
+        operation = "33333333-3333-4333-8333-333333333333"
+        listing = self.create_draft(operation_id=operation)
+        url = f"{self.list_url}operations/{operation}/"
+
+        self.client.logout()
+        self.assertEqual(self.client.get(url).status_code, 401)
+        self.make_admin("other-listings-admin@example.com")
+        self.client.force_login(self.admin)
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["operation"], {
+            "operation_id": operation,
+            "kind": "create",
+            "action": "create",
+            "listing_id": listing["id"],
+            "resulting_version": None,
+        })
+
+        action_operation = "44444444-4444-4444-8444-444444444444"
+        response = self.post_json(
+            self.action_url(listing["id"], "publish"),
+            {"operation_id": action_operation},
+        )
+        self.assertEqual(response.status_code, 200)
+        response = self.client.get(
+            f"{self.list_url}operations/{action_operation}/"
+        )
+        self.assertEqual(response.status_code, 200)
+        operation_data = response.json()["operation"]
+        self.assertEqual(operation_data["kind"], "action")
+        self.assertEqual(operation_data["action"], "publish")
+        self.assertEqual(operation_data["listing_id"], listing["id"])
+        self.assertEqual(operation_data["resulting_version"], 1)
+
+        response = self.client.get(
+            f"{self.list_url}operations/55555555-5555-4555-8555-555555555555/"
+        )
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.json()["code"], "operation_not_found")
+
+    def test_update_operation_is_idempotent_over_http(self):
+        listing = self.create_draft()
+        operation = "66666666-6666-4666-8666-666666666666"
+        invalid_replay = self.patch_json(
+            self.listing_url(listing["id"]),
+            {
+                "featured": True,
+                "expected_version": None,
+                "operation_id": operation,
+            },
+        )
+        self.assertEqual(invalid_replay.status_code, 400)
+        self.assertIn("expected_version", invalid_replay.json()["fields"])
+
+        first = self.patch_json(
+            self.listing_url(listing["id"]),
+            {
+                "featured": True,
+                "expected_version": 0,
+                "operation_id": operation,
+            },
+        )
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(first.json()["listing"]["version"], 1)
+
+        replay = self.patch_json(
+            self.listing_url(listing["id"]),
+            {
+                "featured": False,
+                "expected_version": 0,
+                "operation_id": operation,
+            },
+        )
+        self.assertEqual(replay.status_code, 200)
+        self.assertTrue(replay.json()["listing"]["featured"])
+        self.assertEqual(replay.json()["listing"]["version"], 1)
+
+        receipt = self.client.get(
+            f"{self.list_url}operations/{operation}/"
+        ).json()["operation"]
+        self.assertEqual(receipt["action"], "update")
+        self.assertEqual(receipt["resulting_version"], 1)
 
     def test_unknown_method_is_refused(self):
         listing = self.create_draft()

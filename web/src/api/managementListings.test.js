@@ -4,6 +4,7 @@ import {
   ENDPOINTS,
   createListing,
   fetchListing,
+  fetchListingOperation,
   fetchListings,
   runListingAction,
   updateListing,
@@ -171,13 +172,48 @@ describe('management listings API', () => {
     expect(options.method).toBe('PATCH')
   })
 
+  it('reads an exact operation receipt and maps absence', async () => {
+    const operation = {
+      operation_id: '99999999-9999-4999-8999-999999999999',
+      kind: 'action',
+      action: 'pause',
+      listing_id: 1,
+      resulting_version: 2,
+    }
+    fetchMock.mockResolvedValueOnce(jsonResponse({ operation }))
+    const found = await fetchListingOperation(operation.operation_id)
+    expect(found).toEqual({ kind: 'ok', status: 200, operation })
+    expect(fetchMock).toHaveBeenCalledWith(
+      `/api/management/listings/operations/${operation.operation_id}/`,
+      expect.objectContaining({ method: 'GET' }),
+    )
+
+    fetchMock.mockResolvedValueOnce(jsonResponse({
+      code: 'operation_not_found',
+      detail: 'Operação não encontrada.',
+    }, 404))
+    const missing = await fetchListingOperation(operation.operation_id)
+    expect(missing.kind).toBe('not_found')
+
+    fetchMock.mockResolvedValueOnce(jsonResponse({
+      operation: { ...operation, kind: 'weird' },
+    }))
+    const invalid = await fetchListingOperation(operation.operation_id)
+    expect(invalid.kind).toBe('invalid_response')
+  })
+
   it('runs lifecycle actions and maps conflicts', async () => {
     queueCsrf()
     fetchMock.mockResolvedValueOnce(jsonResponse({ listing: { ...listing, state: 'published' } }))
-    const published = await runListingAction(1, 'publish')
+    const published = await runListingAction(1, 'publish', {
+      operationId: '99999999-9999-4999-8999-999999999999',
+    })
     expect(published.kind).toBe('ok')
     expect(published.listing.state).toBe('published')
     expect(fetchMock.mock.calls[1][0]).toBe(ENDPOINTS.action(1, 'publish'))
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({
+      operation_id: '99999999-9999-4999-8999-999999999999',
+    })
 
     fetchMock.mockResolvedValueOnce(jsonResponse({
       code: 'listing_overlap',

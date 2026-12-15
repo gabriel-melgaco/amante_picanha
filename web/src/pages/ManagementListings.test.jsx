@@ -12,6 +12,7 @@ vi.mock('../auth/useAuth.js', () => ({
 vi.mock('../api/managementListings.js', () => ({
   fetchListings: vi.fn(),
   fetchListing: vi.fn(),
+  fetchListingOperation: vi.fn(),
   createListing: vi.fn(),
   updateListing: vi.fn(),
   runListingAction: vi.fn(),
@@ -28,10 +29,12 @@ const OPERATION = '99999999-9999-4999-8999-999999999999'
 import {
   createListing,
   fetchListing,
+  fetchListingOperation,
   fetchListings,
   runListingAction,
   updateListing,
 } from '../api/managementListings.js'
+import { pendingStorageKey } from '../lib/listingPending.js'
 import {
   fetchProduct,
   fetchProducts,
@@ -173,6 +176,7 @@ const productDetail = {
 
 beforeEach(() => {
   vi.resetAllMocks()
+  localStorage.clear()
   auth = {
     status: 'authenticated',
     user: { id: 1, email: 'admin@example.com', display_name: 'Admin' },
@@ -182,6 +186,7 @@ beforeEach(() => {
     logout: vi.fn(),
   }
   fetchListings.mockResolvedValue(page([summary()]))
+  fetchListingOperation.mockResolvedValue({ kind: 'not_found', status: 404 })
   newOperationId.mockReturnValue(OPERATION)
   fetchProducts.mockResolvedValue({ kind: 'ok', products: [productSummary] })
   fetchProduct.mockResolvedValue({ kind: 'ok', product: productDetail })
@@ -372,11 +377,19 @@ describe('ManagementListings', () => {
     expect(createListing).not.toHaveBeenCalled()
   })
 
-  it('reconciles an uncertain create by operation before allowing a retry', async () => {
+  it('reconciles an uncertain create by receipt before allowing a retry', async () => {
     const user = userEvent.setup()
-    fetchListings
-      .mockResolvedValueOnce(page([summary()]))
-      .mockResolvedValueOnce(page([summary({ id: 7, slug: 'rascunho-reconciliado' })]))
+    fetchListingOperation.mockResolvedValueOnce({
+      kind: 'ok',
+      status: 200,
+      operation: {
+        operation_id: OPERATION,
+        kind: 'create',
+        action: 'create',
+        listing_id: 7,
+        resulting_version: null,
+      },
+    })
     fetchListing.mockResolvedValueOnce({
       kind: 'ok',
       status: 200,
@@ -396,23 +409,39 @@ describe('ManagementListings', () => {
       screen.queryByRole('button', { name: 'Tentar de novo (mesma operação)' }),
     ).not.toBeInTheDocument()
     expect(createListing).toHaveBeenCalledTimes(1)
+    expect(localStorage.getItem(pendingStorageKey(1))).not.toBeNull()
 
     await user.click(screen.getByRole('button', { name: 'Verificar estado' }))
 
     expect(
-      await screen.findByText('Estado confirmado no servidor.'),
+      await screen.findByText('Operação confirmada no servidor.'),
     ).toBeInTheDocument()
-    expect(fetchListings).toHaveBeenCalledWith(
-      expect.objectContaining({ operationId: OPERATION, pageSize: 1 }),
-    )
+    expect(fetchListingOperation).toHaveBeenCalledWith(OPERATION)
+    expect(fetchListing).toHaveBeenCalledWith(7)
     expect(createListing).toHaveBeenCalledTimes(1)
+    expect(localStorage.getItem(pendingStorageKey(1))).toBeNull()
   })
 
-  it('keeps the retry blocked when the reconciliation read fails', async () => {
+  it('keeps the retry blocked when the receipt read is unavailable', async () => {
     const user = userEvent.setup()
-    fetchListings
-      .mockResolvedValueOnce(page([summary()]))
+    fetchListingOperation
       .mockResolvedValueOnce({ kind: 'network', status: 0 })
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        status: 200,
+        operation: {
+          operation_id: OPERATION,
+          kind: 'create',
+          action: 'create',
+          listing_id: 8,
+          resulting_version: null,
+        },
+      })
+    fetchListing.mockResolvedValueOnce({
+      kind: 'ok',
+      status: 200,
+      listing: detail({ id: 8 }),
+    })
     createListing.mockResolvedValue({ kind: 'uncertain', status: 0 })
     render(<ManagementListings />)
 
@@ -429,13 +458,17 @@ describe('ManagementListings', () => {
     expect(
       screen.queryByRole('button', { name: 'Tentar de novo (mesma operação)' }),
     ).not.toBeInTheDocument()
+    expect(localStorage.getItem(pendingStorageKey(1))).not.toBeNull()
+
+    await user.click(screen.getByRole('button', { name: 'Verificar estado' }))
+    expect(
+      await screen.findByText('Operação confirmada no servidor.'),
+    ).toBeInTheDocument()
   })
 
-  it('reuses the same operation after a successful read finds nothing', async () => {
+  it('reuses the same operation after a successful receipt read finds nothing', async () => {
     const user = userEvent.setup()
-    fetchListings
-      .mockResolvedValueOnce(page([summary()]))
-      .mockResolvedValueOnce(page([]))
+    fetchListingOperation.mockResolvedValue({ kind: 'not_found', status: 404 })
     createListing
       .mockResolvedValueOnce({ kind: 'uncertain', status: 0 })
       .mockResolvedValueOnce({ kind: 'ok', listing: detail() })
@@ -455,9 +488,12 @@ describe('ManagementListings', () => {
 
     await waitFor(() => expect(createListing).toHaveBeenCalledTimes(2))
     expect(createListing.mock.calls[1][0].operation_id).toBe(OPERATION)
+    expect(fetchListingOperation).toHaveBeenCalledWith(OPERATION)
+    expect(fetchListing).not.toHaveBeenCalled()
+    expect(localStorage.getItem(pendingStorageKey(1))).toBeNull()
   })
 
-  it('reconciles an uncertain pause by id and confirms the server state', async () => {
+  it('reconciles an uncertain pause only from the exact receipt', async () => {
     const user = userEvent.setup()
     fetchListings.mockResolvedValue(page([summary({ state: 'published' })]))
     fetchListing.mockResolvedValue({
@@ -466,6 +502,17 @@ describe('ManagementListings', () => {
       listing: detail({ state: 'published', editable: false }),
     })
     runListingAction.mockResolvedValue({ kind: 'uncertain', status: 0 })
+    fetchListingOperation.mockResolvedValueOnce({
+      kind: 'ok',
+      status: 200,
+      operation: {
+        operation_id: OPERATION,
+        kind: 'action',
+        action: 'pause',
+        listing_id: 1,
+        resulting_version: 1,
+      },
+    })
     render(<ManagementListings />)
 
     await user.click(await screen.findByRole('button', { name: 'Editar' }))
@@ -473,6 +520,7 @@ describe('ManagementListings', () => {
     expect(
       await screen.findByRole('button', { name: 'Verificar estado' }),
     ).toBeInTheDocument()
+    expect(fetchListing).toHaveBeenCalledTimes(1)
 
     fetchListing.mockResolvedValueOnce({
       kind: 'ok',
@@ -482,8 +530,281 @@ describe('ManagementListings', () => {
     await user.click(screen.getByRole('button', { name: 'Verificar estado' }))
 
     expect(
-      await screen.findByText('Estado confirmado no servidor.'),
+      await screen.findByText('Operação confirmada no servidor.'),
     ).toBeInTheDocument()
+    expect(fetchListingOperation).toHaveBeenCalledWith(OPERATION)
+    expect(fetchListing).toHaveBeenLastCalledWith(1)
+  })
+
+  it('does not declare success from another admin version during an uncertain update', async () => {
+    const user = userEvent.setup()
+    fetchListing.mockResolvedValue({
+      kind: 'ok',
+      status: 200,
+      listing: detail({ version: 0 }),
+    })
+    updateListing.mockResolvedValue({ kind: 'uncertain', status: 0 })
+    fetchListingOperation.mockResolvedValue({ kind: 'not_found', status: 404 })
+    render(<ManagementListings />)
+
+    await user.click(await screen.findByRole('button', { name: 'Editar' }))
+    await user.click(await screen.findByRole('button', { name: 'Salvar rascunho' }))
+    expect(
+      await screen.findByRole('button', { name: 'Verificar estado' }),
+    ).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Verificar estado' }))
+
+    expect(
+      await screen.findByRole('button', { name: 'Tentar de novo (mesma operação)' }),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByText('Operação confirmada no servidor.'),
+    ).not.toBeInTheDocument()
+    expect(fetchListing).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not confirm a delayed pause while the receipt is absent', async () => {
+    const user = userEvent.setup()
+    fetchListings.mockResolvedValue(page([summary({ state: 'published' })]))
+    fetchListing.mockResolvedValue({
+      kind: 'ok',
+      status: 200,
+      listing: detail({ state: 'published', editable: false }),
+    })
+    runListingAction.mockResolvedValue({ kind: 'uncertain', status: 0 })
+    fetchListingOperation
+      .mockResolvedValueOnce({ kind: 'not_found', status: 404 })
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        status: 200,
+        operation: {
+          operation_id: OPERATION,
+          kind: 'action',
+          action: 'pause',
+          listing_id: 1,
+          resulting_version: 1,
+        },
+      })
+    render(<ManagementListings />)
+
+    await user.click(await screen.findByRole('button', { name: 'Editar' }))
+    await user.click(await screen.findByRole('button', { name: 'Pausar' }))
+    await user.click(
+      await screen.findByRole('button', { name: 'Verificar estado' }),
+    )
+
+    expect(
+      await screen.findByText(/Ainda não encontramos o recibo/),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByText('Operação confirmada no servidor.'),
+    ).not.toBeInTheDocument()
+    expect(fetchListing).toHaveBeenCalledTimes(1)
+
+    fetchListing.mockResolvedValueOnce({
+      kind: 'ok',
+      status: 200,
+      listing: detail({ state: 'paused', editable: false }),
+    })
+    await user.click(screen.getByRole('button', { name: 'Verificar estado' }))
+    expect(
+      await screen.findByText('Operação confirmada no servidor.'),
+    ).toBeInTheDocument()
+  })
+
+  it('keeps the operation blocked while the listing read returns 503 after the receipt', async () => {
+    const user = userEvent.setup()
+    createListing.mockResolvedValue({ kind: 'uncertain', status: 0 })
+    fetchListingOperation.mockResolvedValue({
+      kind: 'ok',
+      status: 200,
+      operation: {
+        operation_id: OPERATION,
+        kind: 'create',
+        action: 'create',
+        listing_id: 20,
+        resulting_version: null,
+      },
+    })
+    fetchListing
+      .mockResolvedValueOnce({ kind: 'uncertain', status: 503 })
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        status: 200,
+        listing: detail({ id: 20 }),
+      })
+    render(<ManagementListings />)
+
+    await openEditorForNewListing(user)
+    await user.click(await screen.findByRole('checkbox', { name: /HEI-9/ }))
+    await user.click(screen.getByRole('button', { name: 'Salvar rascunho' }))
+    await user.click(
+      await screen.findByRole('button', { name: 'Verificar estado' }),
+    )
+
+    expect(
+      await screen.findByText(/A operação foi confirmada no servidor/),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: 'Tentar de novo (mesma operação)' }),
+    ).not.toBeInTheDocument()
+    expect(localStorage.getItem(pendingStorageKey(1))).not.toBeNull()
+
+    await user.click(screen.getByRole('button', { name: 'Verificar estado' }))
+    expect(
+      await screen.findByText('Operação confirmada no servidor.'),
+    ).toBeInTheDocument()
+    expect(createListing).toHaveBeenCalledTimes(1)
+    expect(localStorage.getItem(pendingStorageKey(1))).toBeNull()
+  })
+
+  it('keeps the pending operation when the component unmounts mid-request', async () => {
+    const user = userEvent.setup()
+    const pendingCreate = deferred()
+    createListing.mockReturnValueOnce(pendingCreate.promise)
+    const first = render(<ManagementListings />)
+
+    await openEditorForNewListing(user)
+    await user.click(await screen.findByRole('checkbox', { name: /HEI-9/ }))
+    await user.click(screen.getByRole('button', { name: 'Salvar rascunho' }))
+    expect(localStorage.getItem(pendingStorageKey(1))).not.toBeNull()
+
+    first.unmount()
+    await act(async () => {
+      pendingCreate.resolve({ kind: 'ok', listing: detail({ id: 30 }) })
+    })
+    expect(localStorage.getItem(pendingStorageKey(1))).not.toBeNull()
+
+    fetchListingOperation.mockResolvedValueOnce({
+      kind: 'ok',
+      status: 200,
+      operation: {
+        operation_id: OPERATION,
+        kind: 'create',
+        action: 'create',
+        listing_id: 30,
+        resulting_version: null,
+      },
+    })
+    fetchListing.mockResolvedValueOnce({
+      kind: 'ok',
+      status: 200,
+      listing: detail({ id: 30 }),
+    })
+    render(<ManagementListings />)
+    await screen.findByRole('button', { name: 'Retomar operação pendente' })
+  })
+
+  it('keeps the pending create and snapshot after closing the modal', async () => {
+    const user = userEvent.setup()
+    createListing.mockResolvedValue({ kind: 'uncertain', status: 0 })
+    fetchListingOperation.mockResolvedValueOnce({
+      kind: 'ok',
+      status: 200,
+      operation: {
+        operation_id: OPERATION,
+        kind: 'create',
+        action: 'create',
+        listing_id: 12,
+        resulting_version: null,
+      },
+    })
+    fetchListing.mockResolvedValueOnce({
+      kind: 'ok',
+      status: 200,
+      listing: detail({ id: 12 }),
+    })
+    render(<ManagementListings />)
+
+    await openEditorForNewListing(user)
+    await user.click(await screen.findByRole('checkbox', { name: /HEI-9/ }))
+    await user.click(screen.getByRole('tab', { name: 'Preço e limite' }))
+    await user.type(
+      screen.getByLabelText('Preço de oferta (HEI-9)'), '299,90',
+    )
+    await user.click(screen.getByRole('button', { name: 'Salvar rascunho' }))
+    expect(
+      await screen.findByRole('button', { name: 'Verificar estado' }),
+    ).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Fechar' }))
+    expect(
+      await screen.findByRole('button', { name: 'Retomar operação pendente' }),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      /operação pendente de verificação/,
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Retomar operação pendente' }))
+    expect(
+      await screen.findByRole('button', { name: 'Verificar estado' }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByLabelText('Preço de oferta (HEI-9)'),
+    ).toHaveValue('299,90')
+    expect(createListing).toHaveBeenCalledTimes(1)
+
+    await user.click(screen.getByRole('button', { name: 'Verificar estado' }))
+    expect(
+      await screen.findByText('Operação confirmada no servidor.'),
+    ).toBeInTheDocument()
+    expect(createListing).toHaveBeenCalledTimes(1)
+  })
+
+  it('restores a pending operation after a reload and keeps the same key', async () => {
+    const user = userEvent.setup()
+    createListing.mockResolvedValue({ kind: 'uncertain', status: 0 })
+    const first = render(<ManagementListings />)
+
+    await openEditorForNewListing(user)
+    await user.click(await screen.findByRole('checkbox', { name: /HEI-9/ }))
+    await user.click(screen.getByRole('button', { name: 'Salvar rascunho' }))
+    await screen.findByRole('button', { name: 'Verificar estado' })
+    first.unmount()
+
+    fetchListingOperation.mockResolvedValueOnce({ kind: 'not_found', status: 404 })
+    createListing.mockResolvedValueOnce({ kind: 'ok', listing: detail() })
+    render(<ManagementListings />)
+
+    expect(
+      await screen.findByRole('button', { name: 'Retomar operação pendente' }),
+    ).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Retomar operação pendente' }))
+    await user.click(
+      await screen.findByRole('button', { name: 'Verificar estado' }),
+    )
+    await screen.findByRole('button', { name: 'Tentar de novo (mesma operação)' })
+    await user.click(screen.getByRole('button', { name: 'Tentar de novo (mesma operação)' }))
+
+    await waitFor(() => expect(createListing).toHaveBeenCalledTimes(2))
+    expect(createListing.mock.calls[1][0].operation_id).toBe(OPERATION)
+  })
+
+  it('binds the pending operation to the administrative identity', async () => {
+    const user = userEvent.setup()
+    createListing.mockResolvedValue({ kind: 'uncertain', status: 0 })
+    const first = render(<ManagementListings />)
+
+    await openEditorForNewListing(user)
+    await user.click(await screen.findByRole('checkbox', { name: /HEI-9/ }))
+    await user.click(screen.getByRole('button', { name: 'Salvar rascunho' }))
+    await screen.findByRole('button', { name: 'Verificar estado' })
+    expect(localStorage.getItem(pendingStorageKey(1))).not.toBeNull()
+    first.unmount()
+
+    auth.user = { id: 2, email: 'b@example.com', display_name: 'B' }
+    fetchListings.mockResolvedValue(page([summary()]))
+    render(<ManagementListings key="user-b" />)
+
+    expect(
+      await screen.findByRole('button', { name: 'Novo anúncio' }),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: 'Retomar operação pendente' }),
+    ).not.toBeInTheDocument()
+    expect(localStorage.getItem(pendingStorageKey(1))).not.toBeNull()
+    expect(localStorage.getItem(pendingStorageKey(2))).toBeNull()
   })
 
   it('keeps the form on a concurrent edit conflict', async () => {
@@ -514,8 +835,12 @@ describe('ManagementListings', () => {
     )
     expect(updateListing).toHaveBeenCalledWith(
       1,
-      expect.objectContaining({ expected_version: 0 }),
+      expect.objectContaining({
+        expected_version: 0,
+        operation_id: OPERATION,
+      }),
     )
+    expect(localStorage.getItem(pendingStorageKey(1))).toBeNull()
   })
 
   it('pauses and resumes an existing campaign', async () => {

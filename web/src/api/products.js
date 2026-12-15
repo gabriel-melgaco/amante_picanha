@@ -1,4 +1,3 @@
-import { mockProductsPage } from '../data/mock-products.js'
 import { fetchAllPublicListings } from './listings.js'
 
 /** @typedef {{id:number, slug:string, name:string, detail:string, price:string, image:string|null, category:string, listing?:boolean, featured?:boolean, sortOrder?:number, soldOut?:boolean, variantCount?:number, discountPercent?:string|null, basePrice?:string|null}} Product */
@@ -34,10 +33,9 @@ export function mocksEnabled() {
  * @returns {Promise<Product[]>}
  */
 export async function listProducts() {
-  const useMocks = mocksEnabled()
-
-  if (useMocks) {
+  if (import.meta.env.VITE_USE_MOCKS === 'true') {
     await new Promise(r => setTimeout(r, 120))
+    const { mockProductsPage } = await import('../data/mock-products.js')
     return mockProductsPage().results
   }
 

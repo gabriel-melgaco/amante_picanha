@@ -8,6 +8,9 @@ export const ENDPOINTS = {
   listings: '/api/management/listings/',
   listing: id => `/api/management/listings/${id}/`,
   action: (id, action) => `/api/management/listings/${id}/${action}/`,
+  operation: operationId => (
+    `/api/management/listings/operations/${operationId}/`
+  ),
 }
 
 export const STATES = ['draft', 'scheduled', 'published', 'paused', 'ended']
@@ -304,6 +307,40 @@ export async function fetchListings({
         page: result.data.page,
         pageSize: result.data.page_size,
         pages: result.data.pages,
+      }
+    }
+    return { kind: 'invalid_response', status: result.status }
+  }
+  if (result.error === 'aborted') return { kind: 'aborted', status: 0 }
+  return failure(result)
+}
+
+function validOperation(operation) {
+  return Boolean(
+    operation
+    && typeof operation === 'object'
+    && typeof operation.operation_id === 'string'
+    && ['create', 'action'].includes(operation.kind)
+    && typeof operation.action === 'string'
+    && Number.isInteger(operation.listing_id)
+    && (
+      operation.resulting_version === null
+      || (
+        Number.isInteger(operation.resulting_version)
+        && operation.resulting_version >= 0
+      )
+    ),
+  )
+}
+
+export async function fetchListingOperation(operationId, { signal } = {}) {
+  const result = await requestJson(ENDPOINTS.operation(operationId), { signal })
+  if (result.ok) {
+    if (validOperation(result.data?.operation)) {
+      return {
+        kind: 'ok',
+        status: result.status,
+        operation: result.data.operation,
       }
     }
     return { kind: 'invalid_response', status: result.status }

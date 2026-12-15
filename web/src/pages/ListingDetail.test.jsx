@@ -168,6 +168,37 @@ describe('ListingDetail', () => {
     expect(screen.queryByText('Disponível')).not.toBeInTheDocument()
   })
 
+  it('renders the minimal unavailable historical page without prices or options', async () => {
+    fetchPublicListing.mockResolvedValue({
+      kind: 'ok',
+      listing: listing({
+        notice: 'unavailable',
+        sold_out: true,
+        variant_count: 0,
+        price_from: null,
+        base_price_from: null,
+        discount_percent: null,
+        variants: [],
+        options: [],
+        product: {
+          ...listing().product,
+          description: '',
+          image: null,
+        },
+      }),
+    })
+    renderPage()
+
+    expect(
+      await screen.findByText(/indisponível no momento/i),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/R\$/, { selector: 'strong' })).not.toBeInTheDocument()
+    expect(screen.queryByText(/Escolha a variante/)).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: /comprar|carrinho/i }),
+    ).not.toBeInTheDocument()
+  })
+
   it('reports a missing listing', async () => {
     fetchPublicListing.mockResolvedValue({ kind: 'not_found', status: 404 })
     renderPage()

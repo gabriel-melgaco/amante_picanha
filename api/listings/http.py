@@ -256,14 +256,11 @@ def _public_variant(listing, entry):
     )
     limit_ok = entry.commercial_limit is None or entry.commercial_limit > 0
     available = variant.stock_quantity > 0 and limit_ok
-    if variant.image_id is not None:
-        image = _public_image(
-            variant.image, variant_image_url(listing, variant)
-        )
-    else:
-        image = _public_image(
-            listing.product.image, product_image_url(listing)
-        )
+    image = (
+        _public_image(variant.image, variant_image_url(listing, variant))
+        if variant.image_id is not None
+        else None
+    )
     return {
         "id": variant.pk,
         "label": variant.label,
@@ -281,12 +278,22 @@ def _public_variant(listing, entry):
 
 def public_variants(listing):
     entries = (entry for entry in listing.variants.all())
-    variants = [
+    return [
         payload
         for entry in entries
         if (payload := _public_variant(listing, entry))
     ]
-    return variants
+
+
+def _listing_image(listing, variants):
+    if listing.product.image_id is not None:
+        return _public_image(
+            listing.product.image, product_image_url(listing)
+        )
+    for item in variants:
+        if item["image"] is not None:
+            return item["image"]
+    return None
 
 
 def _listing_sold_out(variants):
@@ -317,24 +324,36 @@ def _base_payload(listing):
     }
 
 
-def _public_product(listing):
+def _public_product(listing, *, image=None, minimal=False):
     product = listing.product
+    if minimal:
+        return {
+            "id": product.pk,
+            "name": product.name,
+            "description": "",
+            "category": _category_payload(product, public=True),
+            "image": None,
+        }
     return {
         "id": product.pk,
         "name": product.name,
         "description": product.description,
         "category": _category_payload(product, public=True),
-        "image": _public_image(product.image, product_image_url(listing)),
+        "image": image,
     }
 
 
 def serialize_public_summary(listing, *, variants=None):
     variants = variants if variants is not None else public_variants(listing)
+    image = _listing_image(listing, variants)
+    for item in variants:
+        if item["image"] is None:
+            item["image"] = image
     price_from, base_from, percent = _summary_prices(variants)
     payload = _base_payload(listing)
     payload.update(
         {
-            "product": _public_product(listing),
+            "product": _public_product(listing, image=image),
             "variant_count": len(variants),
             "sold_out": _listing_sold_out(variants),
             "price_from": price_from,
@@ -346,11 +365,11 @@ def serialize_public_summary(listing, *, variants=None):
 
 
 def serialize_public_historical(listing, *, notice):
-    """Minimal historical page: no variants, options or prices."""
+    """Minimal historical page: no variants, options, prices or media."""
     payload = _base_payload(listing)
     payload.update(
         {
-            "product": _public_product(listing),
+            "product": _public_product(listing, minimal=True),
             "variant_count": 0,
             "sold_out": True,
             "price_from": None,

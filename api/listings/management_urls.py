@@ -7,6 +7,11 @@ app_name = "listings_management"
 urlpatterns = [
     path("", views.ManagementListingListView.as_view(), name="list"),
     path(
+        "operations/<uuid:operation_id>/",
+        views.ManagementListingOperationView.as_view(),
+        name="operation",
+    ),
+    path(
         "<int:listing_id>/",
         views.ManagementListingDetailView.as_view(),
         name="detail",

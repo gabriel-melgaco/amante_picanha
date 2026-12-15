@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useAuth } from '../auth/useAuth.js'
 import { fetchListings } from '../api/managementListings.js'
 import { formatBRL } from '../lib/cart.js'
+import { loadPending } from '../lib/listingPending.js'
 import AuthAlert from '../components/AuthAlert.jsx'
 import FormField from '../components/FormField.jsx'
 import ListingEditor, { STATE_LABELS } from '../components/ListingEditor.jsx'
@@ -19,7 +20,10 @@ function formatWindow(listing) {
 }
 
 export default function ManagementListings() {
-  const { refresh } = useAuth()
+  const { refresh, user } = useAuth()
+  const [pendingOperation, setPendingOperation] = useState(
+    () => loadPending(user?.id),
+  )
   const [listings, setListings] = useState([])
   const [list, setList] = useState({ count: 0, page: 1, pages: 0 })
   const [query, setQuery] = useState('')
@@ -126,14 +130,24 @@ export default function ManagementListings() {
           </p>
         </div>
         <button
-          className="account-submit"
+          className={`account-submit${pendingOperation ? ' account-submit--pending' : ''}`}
           type="button"
-          onClick={() => setEditor({ key: Date.now(), id: null })}
+          onClick={() => setEditor({
+            key: Date.now(),
+            id: pendingOperation ? pendingOperation.listingId ?? null : null,
+          })}
           disabled={Boolean(editor)}
         >
-          Novo anúncio
+          {pendingOperation ? 'Retomar operação pendente' : 'Novo anúncio'}
         </button>
       </div>
+
+      {pendingOperation && !editor && (
+        <AuthAlert tone="error">
+          Há uma operação pendente de verificação para este administrador.
+          Retome-a antes de criar ou editar outro anúncio.
+        </AuthAlert>
+      )}
 
       <form className="account-form product-search" role="search" onSubmit={search}>
         <FormField
@@ -254,7 +268,13 @@ export default function ManagementListings() {
                     className="account-secondary"
                     type="button"
                     onClick={() => setEditor({ key: Date.now(), id: listing.id })}
-                    disabled={Boolean(editor)}
+                    disabled={
+                      Boolean(editor)
+                      || Boolean(
+                        pendingOperation
+                        && pendingOperation.listingId !== listing.id,
+                      )
+                    }
                   >
                     Editar
                   </button>
@@ -296,8 +316,11 @@ export default function ManagementListings() {
             <ListingEditor
               key={editor.key}
               listingId={editor.id}
+              userId={user?.id}
+              initialPending={pendingOperation}
               onChanged={reload}
               onBusyChange={setEditorBusy}
+              onPendingChange={setPendingOperation}
             />
           )}
         />

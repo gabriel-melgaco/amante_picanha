@@ -25,7 +25,7 @@ from .http import (
     validate_create_payload,
     _query_bool,
 )
-from .models import Listing, ListingVariant
+from .models import Listing, ListingOperation, ListingVariant
 from .selectors import (
     is_publicly_eligible,
     management_list_queryset,
@@ -185,10 +185,18 @@ class ManagementListingDetailView(View):
         data, error = parse_json_object(request)
         if error is not None:
             return error
-        expected_version = data.pop("expected_version", None)
+        if "expected_version" not in data:
+            return field_error_response(
+                {"expected_version": ["Informe a versão atual do anúncio."]}
+            )
+        expected_version = data.pop("expected_version")
+        operation_id = data.pop("operation_id", None)
         try:
             listing = update_listing(
-                listing_id, data, expected_version=expected_version
+                listing_id,
+                data,
+                expected_version=expected_version,
+                operation_id=operation_id,
             )
         except (
             ListingValidationError,
@@ -244,6 +252,48 @@ class ManagementListingActionView(View):
         return private_json({"listing": serialize_management(listing)})
 
 
+class ManagementListingOperationView(View):
+    http_method_names = ["get"]
+
+    def dispatch(self, request, *args, **kwargs):
+        return _admin_dispatch(self, request, *args, **kwargs)
+
+    def get(self, request, operation_id):
+        created = Listing.objects.filter(operation_id=operation_id).first()
+        if created is not None:
+            return private_json(
+                {
+                    "operation": {
+                        "operation_id": str(operation_id),
+                        "kind": "create",
+                        "action": "create",
+                        "listing_id": created.pk,
+                        "resulting_version": None,
+                    }
+                }
+            )
+        receipt = ListingOperation.objects.filter(
+            operation_id=operation_id
+        ).first()
+        if receipt is None:
+            return error_response(
+                404,
+                "operation_not_found",
+                "Operação não encontrada.",
+            )
+        return private_json(
+            {
+                "operation": {
+                    "operation_id": str(operation_id),
+                    "kind": "action",
+                    "action": receipt.action,
+                    "listing_id": receipt.listing_id,
+                    "resulting_version": receipt.resulting_version,
+                }
+            }
+        )
+
+
 class PublicListingListView(View):
     http_method_names = ["get"]
 
@@ -278,7 +328,8 @@ class PublicListingListView(View):
                 400, "validation_error", "Dados inválidos.", errors
             )
 
-        listings = public_list_queryset()
+        now = timezone.now()
+        listings = public_list_queryset(now)
         if category:
             listings = listings.filter(product__category__slug=category)
         if query:
@@ -286,6 +337,16 @@ class PublicListingListView(View):
                 Q(product__name__icontains=query)
                 | Q(product__description__icontains=query)
                 | Q(slug__icontains=query)
+            )
+        # Seeing a visible campaign on the public list is effective exposure.
+        exposed_ids = list(
+            listings.filter(exposed_at__isnull=True).values_list(
+                "pk", flat=True
+            )
+        )
+        if exposed_ids:
+            Listing.objects.filter(pk__in=exposed_ids).update(
+                exposed_at=now
             )
         if featured is True:
             listings = listings.filter(featured=True).order_by(
@@ -307,28 +368,47 @@ class PublicListingListView(View):
 def public_access(listing, now=None):
     """Return (notice, minimal) for a public URL, or None to hide it.
 
-    Only campaigns that actually entered their window are historical. A
-    product or category deactivated later never erases an already public
-    URL, but a never-published draft stays invisible.
+    Scheduling alone is not history: only an effective exposure (currently
+    visible, or recorded when it entered its window) unlocks a historical
+    page. A campaign paused/ended before its first exposure stays 404.
     """
     now = now or timezone.now()
-    if listing.published_at is None or listing.starts_at is None:
+    if listing.starts_at is None or listing.starts_at > now:
         return None
-    if listing.starts_at > now:
-        return None
-    window_ended = listing.ends_at is not None and now >= listing.ends_at
     eligible = is_publicly_eligible(listing)
-    if listing.state in (Listing.State.PAUSED, Listing.State.ENDED):
-        if listing.state == Listing.State.ENDED or window_ended:
-            return "ended", True
-        if not eligible:
-            return "unavailable", True
-        return "paused", False
-    if listing.state in (Listing.State.SCHEDULED, Listing.State.PUBLISHED):
-        if not window_ended and eligible:
-            return None, False
-        return ("ended" if window_ended else "unavailable"), True
+    window_ended = listing.ends_at is not None and now >= listing.ends_at
+    active_state = listing.state in (
+        Listing.State.SCHEDULED,
+        Listing.State.PUBLISHED,
+    )
+    if active_state and not window_ended and eligible:
+        return None, False
+    exposed = listing.exposed_at is not None
+    if active_state and not exposed and window_ended and eligible:
+        # It stayed active through the whole window while eligible.
+        exposed = True
+    if not exposed:
+        return None
+    if listing.state == Listing.State.ENDED or window_ended:
+        return "ended", True
+    if listing.state == Listing.State.PAUSED:
+        if eligible:
+            return "paused", False
+        return "unavailable", True
+    if not eligible:
+        return "unavailable", True
     return None
+
+
+def _materialize_exposure(listing, now):
+    if (
+        listing.exposed_at is None
+        and listing.state
+        in (Listing.State.SCHEDULED, Listing.State.PUBLISHED)
+        and public_access(listing, now) == (None, False)
+    ):
+        listing.exposed_at = now
+        listing.save(update_fields=["exposed_at", "updated_at"])
 
 
 class PublicListingDetailView(View):
@@ -347,12 +427,15 @@ class PublicListingDetailView(View):
             return public_error(
                 404, "listing_not_found", "Anúncio não encontrado."
             )
-        access = public_access(listing)
+        now = timezone.now()
+        access = public_access(listing, now)
         if access is None:
             return public_error(
                 404, "listing_not_found", "Anúncio não encontrado."
             )
         notice, minimal = access
+        if not minimal:
+            _materialize_exposure(listing, now)
         if minimal:
             return JsonResponse(
                 {
@@ -368,7 +451,13 @@ class PublicListingDetailView(View):
 
 def _media_listing(slug):
     listing = public_listing_by_slug(slug)
-    if listing is None or public_access(listing) is None:
+    if listing is None:
+        return None
+    access = public_access(listing)
+    if access is None:
+        return None
+    notice, minimal = access
+    if minimal or not is_publicly_eligible(listing):
         return None
     return listing
 
@@ -450,7 +539,11 @@ class PublicListingVariantImageView(View):
             .filter(listing=listing, variant_id=variant_id)
             .first()
         )
-        if entry is None:
+        if (
+            entry is None
+            or not entry.variant.is_active
+            or entry.variant.base_price is None
+        ):
             return public_error(
                 404, "image_not_found", "Imagem não encontrada."
             )

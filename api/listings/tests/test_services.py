@@ -345,6 +345,7 @@ class ListingServiceTests(TestCase):
                     }
                 ],
             },
+            expected_version=listing.version,
         )
         listing.refresh_from_db()
         self.assertTrue(listing.featured)
@@ -359,7 +360,11 @@ class ListingServiceTests(TestCase):
         )
         publish_listing(listing.pk)
         with self.assertRaises(ListingConflict) as caught:
-            update_listing(listing.pk, {"featured": False})
+            update_listing(
+                listing.pk,
+                {"featured": False},
+                expected_version=listing.version,
+            )
         self.assertEqual(caught.exception.code, "listing_not_editable")
 
     def test_update_replaces_variants_and_keeps_limits_independent(self):
@@ -376,6 +381,7 @@ class ListingServiceTests(TestCase):
                     {"variant": self.variant.pk},
                 ]
             },
+            expected_version=listing.version,
         )
         entries = list(
             ListingVariant.objects.filter(listing=listing).order_by("sort_order")
@@ -402,15 +408,18 @@ class ListingServiceTests(TestCase):
                         }
                     ]
                 },
+                expected_version=listing.version,
             )
         self.assertIn("choices", caught.exception.fields)
 
         update_listing(
             listing.pk,
             {"options": [{"name": "Observação", "kind": "free_text"}]},
+            expected_version=listing.version,
         )
         option = ListingOption.objects.get(listing=listing)
         self.assertEqual(option.max_length, 120)
+        listing.refresh_from_db()
 
         with self.assertRaises(ListingValidationError):
             update_listing(
@@ -424,6 +433,7 @@ class ListingServiceTests(TestCase):
                         }
                     ]
                 },
+                expected_version=listing.version,
             )
         with self.assertRaises(ListingValidationError):
             update_listing(
@@ -437,6 +447,7 @@ class ListingServiceTests(TestCase):
                         }
                     ]
                 },
+                expected_version=listing.version,
             )
 
     def test_publish_revalidates_option_rules_for_old_data(self):
@@ -455,6 +466,12 @@ class ListingServiceTests(TestCase):
     def test_unknown_fields_and_missing_listing_are_reported(self):
         listing = self.draft()
         with self.assertRaises(ListingValidationError):
-            update_listing(listing.pk, {"desconhecido": 1})
+            update_listing(
+                listing.pk,
+                {"desconhecido": 1},
+                expected_version=listing.version,
+            )
         with self.assertRaises(ListingNotFound):
-            update_listing(999999, {"featured": True})
+            update_listing(
+                999999, {"featured": True}, expected_version=0
+            )

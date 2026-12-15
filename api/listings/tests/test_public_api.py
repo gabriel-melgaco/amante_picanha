@@ -1,10 +1,16 @@
+import json
+import shutil
+import subprocess
 from datetime import timedelta
+from pathlib import Path
 from unittest.mock import patch
 
+from django.conf import settings
 from django.test import TestCase
 from django.utils import timezone
 
 from categories.services import create_category
+from listings.models import Listing
 from listings.services import (
     create_listing,
     end_listing,
@@ -375,3 +381,245 @@ class PublicListingAPITests(TestCase):
         }
         found = set(keys(data["listing"]))
         self.assertTrue(found <= allowed, found - allowed)
+
+    def _scheduled(self, name, start, end=None):
+        product = create_product(name=name, category=self.category.pk)
+        variant = create_variant(
+            product.pk,
+            sku=f"SCH-{product.pk}",
+            label="Padrão",
+            base_price="100.00",
+        )
+        base = timezone.now()
+        listing = create_listing(
+            product_id=product.pk,
+            variants=[{"variant": variant.pk}],
+            starts_at=start,
+            ends_at=end,
+        )
+        publish_listing(listing.pk, now=base)
+        return listing, product, variant
+
+    def test_scheduled_paused_before_start_never_becomes_historical(self):
+        base = timezone.now()
+        start = base + timedelta(days=2)
+        end = start + timedelta(days=1)
+        listing, product, _ = self._scheduled(
+            "Faca Pausada Antes", start, end
+        )
+        listing.refresh_from_db()
+        self.assertEqual(listing.state, Listing.State.SCHEDULED)
+        self.assertIsNone(listing.exposed_at)
+
+        pause_listing(listing.pk, now=base + timedelta(hours=1))
+        listing.refresh_from_db()
+        self.assertIsNone(listing.exposed_at)
+
+        after = start + timedelta(hours=1)
+        with patch("django.utils.timezone.now", return_value=after):
+            response, _ = self.get_json(f"/api/listings/{listing.slug}/")
+            self.assertEqual(response.status_code, 404)
+            _, data = self.get_json("/api/listings/")
+            self.assertEqual(data["count"], 0)
+
+    def test_scheduled_ended_before_start_never_becomes_historical(self):
+        base = timezone.now()
+        start = base + timedelta(days=2)
+        listing, _, _ = self._scheduled("Faca Encerrada Antes", start)
+        end_listing(listing.pk)
+        listing.refresh_from_db()
+        self.assertIsNone(listing.exposed_at)
+
+        after = start + timedelta(hours=1)
+        with patch("django.utils.timezone.now", return_value=after):
+            response, _ = self.get_json(f"/api/listings/{listing.slug}/")
+            self.assertEqual(response.status_code, 404)
+
+    def test_product_or_category_disabled_before_first_exposure_is_404(self):
+        base = timezone.now()
+        start = base + timedelta(days=2)
+        listing, product, _ = self._scheduled(
+            "Faca Desativada Antes", start
+        )
+        product.is_active = False
+        product.save(update_fields=["is_active"])
+        after = start + timedelta(hours=1)
+        with patch("django.utils.timezone.now", return_value=after):
+            response, _ = self.get_json(f"/api/listings/{listing.slug}/")
+            self.assertEqual(response.status_code, 404)
+            listing.refresh_from_db()
+            self.assertIsNone(listing.exposed_at)
+
+        category = create_category(name="Outra", slug="outra-categoria")
+        product2 = create_product(name="Faca Cat Inativa", category=category.pk)
+        variant2 = create_variant(
+            product2.pk, sku="CAT-1", label="Padrão", base_price="100.00"
+        )
+        listing2 = create_listing(
+            product_id=product2.pk,
+            variants=[{"variant": variant2.pk}],
+            starts_at=start,
+        )
+        publish_listing(listing2.pk, now=base)
+        category.is_active = False
+        category.save(update_fields=["is_active"])
+        with patch("django.utils.timezone.now", return_value=after):
+            response, _ = self.get_json(f"/api/listings/{listing2.slug}/")
+            self.assertEqual(response.status_code, 404)
+
+    def test_campaign_exposed_inside_window_keeps_exposure(self):
+        base = timezone.now()
+        start = base + timedelta(days=2)
+        end = start + timedelta(days=1)
+        listing, product, _ = self._scheduled(
+            "Faca Exibida", start, end
+        )
+        after = start + timedelta(hours=1)
+        with patch("django.utils.timezone.now", return_value=after):
+            response, data = self.get_json(f"/api/listings/{listing.slug}/")
+            self.assertEqual(response.status_code, 200)
+            self.assertIsNone(data["listing"]["notice"])
+            listing.refresh_from_db()
+            self.assertIsNotNone(listing.exposed_at)
+
+            product.is_active = False
+            product.save(update_fields=["is_active"])
+            response, data = self.get_json(f"/api/listings/{listing.slug}/")
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(data["listing"]["notice"], "unavailable")
+            self.assertEqual(data["listing"]["variants"], [])
+
+    def test_pause_after_start_without_prior_read_is_historical(self):
+        base = timezone.now()
+        start = base + timedelta(days=2)
+        end = start + timedelta(days=1)
+        listing, _, _ = self._scheduled(
+            "Faca Pausada Depois", start, end
+        )
+        pause_listing(listing.pk, now=start + timedelta(hours=1))
+        listing.refresh_from_db()
+        self.assertIsNotNone(listing.exposed_at)
+
+        with patch(
+            "django.utils.timezone.now",
+            return_value=start + timedelta(hours=2),
+        ):
+            response, data = self.get_json(f"/api/listings/{listing.slug}/")
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(data["listing"]["notice"], "paused")
+
+    def test_end_after_start_without_prior_read_is_historical(self):
+        base = timezone.now()
+        start = base + timedelta(days=2)
+        listing, _, _ = self._scheduled("Faca Encerrada Depois", start)
+        with patch(
+            "django.utils.timezone.now",
+            return_value=start + timedelta(hours=1),
+        ):
+            end_listing(listing.pk)
+        listing.refresh_from_db()
+        self.assertIsNotNone(listing.exposed_at)
+        with patch(
+            "django.utils.timezone.now",
+            return_value=start + timedelta(hours=2),
+        ):
+            response, data = self.get_json(f"/api/listings/{listing.slug}/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(data["listing"]["notice"], "ended")
+
+    def test_natural_end_of_visible_campaign_is_historical(self):
+        now = timezone.now()
+        start = now - timedelta(hours=1)
+        end = now + timedelta(hours=1)
+        listing = self.campaign(starts_at=start, ends_at=end)
+        after = end + timedelta(minutes=1)
+        with patch("django.utils.timezone.now", return_value=after):
+            response, data = self.get_json(f"/api/listings/{listing.slug}/")
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(data["listing"]["notice"], "ended")
+            self.assertEqual(data["listing"]["variants"], [])
+            _, listed = self.get_json("/api/listings/")
+            self.assertEqual(listed["count"], 0)
+
+    def test_scheduled_untouched_window_end_is_historical_when_eligible(self):
+        base = timezone.now()
+        start = base + timedelta(days=1)
+        end = start + timedelta(days=1)
+        listing, _, _ = self._scheduled("Faca Sem Leitura", start, end)
+        with patch(
+            "django.utils.timezone.now",
+            return_value=end + timedelta(hours=1),
+        ):
+            response, data = self.get_json(f"/api/listings/{listing.slug}/")
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(data["listing"]["notice"], "ended")
+
+    def test_historical_unavailable_omits_current_description_and_media(self):
+        listing, product, _ = self.fresh_campaign(name="Faca Sem Midia")
+        product.description = "Descrição nova depois do encerramento"
+        product.save(update_fields=["description"])
+        end_listing(listing.pk)
+
+        response, data = self.get_json(f"/api/listings/{listing.slug}/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(data["listing"]["notice"], "ended")
+        self.assertEqual(data["listing"]["product"]["description"], "")
+        self.assertIsNone(data["listing"]["product"]["image"])
+        self.assertEqual(data["listing"]["variants"], [])
+        self.assertEqual(data["listing"]["options"], [])
+        self.assertNotIn("Descrição nova", response.content.decode())
+
+    def test_real_backend_responses_pass_the_client_validator(self):
+        node = shutil.which("node")
+        if node is None:
+            self.skipTest("node is not available")
+        validator = (
+            Path(settings.BASE_DIR).parent / "web/src/api/listings.js"
+        )
+        script = (
+            "import { validPublicDetail } from "
+            f"{json.dumps(validator.as_uri())};\n"
+            "let input = '';\n"
+            "process.stdin.on('data', chunk => { input += chunk; });\n"
+            "process.stdin.on('end', () => {\n"
+            "  const data = JSON.parse(input);\n"
+            "  console.log(validPublicDetail(data.listing) ? 'OK' : 'INVALID');\n"
+            "});\n"
+        )
+
+        def validate(response):
+            completed = subprocess.run(
+                [node, "--input-type=module", "-e", script],
+                input=response.content.decode(),
+                text=True,
+                capture_output=True,
+                timeout=20,
+            )
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            self.assertEqual(completed.stdout.strip(), "OK")
+
+        active, _, _ = self.fresh_campaign(name="Faca Contrato Ativo")
+        validate(self.client.get(f"/api/listings/{active.slug}/"))
+
+        end_listing(active.pk)
+        validate(self.client.get(f"/api/listings/{active.slug}/"))
+
+        other, other_product, _ = self.fresh_campaign(
+            name="Faca Contrato Indisponivel"
+        )
+        other_product.is_active = False
+        other_product.save(update_fields=["is_active"])
+        unavailable = self.client.get(f"/api/listings/{other.slug}/")
+        self.assertEqual(unavailable.status_code, 200)
+        self.assertEqual(
+            unavailable.json()["listing"]["notice"], "unavailable"
+        )
+        validate(unavailable)
+
+        draft, _, _ = self.fresh_campaign(
+            name="Faca Contrato Rascunho", publish=False
+        )
+        self.assertEqual(
+            self.client.get(f"/api/listings/{draft.slug}/").status_code,
+            404,
+        )
