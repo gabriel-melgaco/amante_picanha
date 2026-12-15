@@ -1,0 +1,166 @@
+from django.db import models
+
+from products.models import BASE_PRICE_DECIMAL_PLACES, BASE_PRICE_MAX_DIGITS
+
+
+class Listing(models.Model):
+    """A campaign for one product with a manually selected set of variants.
+
+    ``slug`` is stable: it is generated once and never rewritten when the
+    product is renamed, so public URLs keep working.
+    """
+
+    class State(models.TextChoices):
+        DRAFT = "draft", "Rascunho"
+        SCHEDULED = "scheduled", "Agendado"
+        PUBLISHED = "published", "Publicado"
+        PAUSED = "paused", "Pausado"
+        ENDED = "ended", "Encerrado"
+
+    product = models.ForeignKey(
+        "products.Product",
+        on_delete=models.PROTECT,
+        related_name="listings",
+    )
+    slug = models.SlugField(max_length=160, unique=True)
+    state = models.CharField(
+        max_length=12, choices=State.choices, default=State.DRAFT
+    )
+    starts_at = models.DateTimeField(null=True, blank=True)
+    ends_at = models.DateTimeField(null=True, blank=True)
+    published_at = models.DateTimeField(null=True, blank=True)
+    featured = models.BooleanField(default=False)
+    sort_order = models.PositiveIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("sort_order", "-published_at", "pk")
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    models.Q(starts_at__isnull=True)
+                    | models.Q(ends_at__isnull=True)
+                    | models.Q(ends_at__gt=models.F("starts_at"))
+                ),
+                name="listings_window_ordered",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=("product", "state"),
+                name="listings_product_state",
+            ),
+            models.Index(
+                fields=("state", "starts_at", "ends_at"),
+                name="listings_public_window",
+            ),
+            models.Index(
+                fields=("featured", "sort_order"),
+                name="listings_featured_order",
+            ),
+        ]
+
+    def __str__(self):
+        return self.slug
+
+
+class ListingVariant(models.Model):
+    listing = models.ForeignKey(
+        Listing, on_delete=models.CASCADE, related_name="variants"
+    )
+    variant = models.ForeignKey(
+        "products.Variant",
+        on_delete=models.PROTECT,
+        related_name="listing_entries",
+    )
+    sort_order = models.PositiveIntegerField(default=0)
+    offer_price = models.DecimalField(
+        max_digits=BASE_PRICE_MAX_DIGITS,
+        decimal_places=BASE_PRICE_DECIMAL_PLACES,
+        null=True,
+        blank=True,
+    )
+    # NULL means unlimited. Confirmed orders consume it and cancellations
+    # return it in the checkout phase; nothing consumes it yet.
+    commercial_limit = models.PositiveIntegerField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("sort_order", "pk")
+        constraints = [
+            models.UniqueConstraint(
+                fields=("listing", "variant"),
+                name="listings_variant_once_per_listing",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(offer_price__isnull=True)
+                    | models.Q(offer_price__gt=0)
+                ),
+                name="listings_variant_offer_positive",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(commercial_limit__isnull=True)
+                    | models.Q(commercial_limit__gte=1)
+                ),
+                name="listings_variant_limit_positive",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=("variant", "listing"),
+                name="listings_variant_lookup",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.listing_id}:{self.variant_id}"
+
+
+class ListingOption(models.Model):
+    class Kind(models.TextChoices):
+        SINGLE_CHOICE = "single_choice", "Escolha única"
+        FREE_TEXT = "free_text", "Texto livre"
+
+    listing = models.ForeignKey(
+        Listing, on_delete=models.CASCADE, related_name="options"
+    )
+    name = models.CharField(max_length=80)
+    kind = models.CharField(max_length=20, choices=Kind.choices)
+    required = models.BooleanField(default=False)
+    sort_order = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        ordering = ("sort_order", "pk")
+        constraints = [
+            models.UniqueConstraint(
+                fields=("listing", "name"),
+                name="listings_option_name_once",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.listing_id}:{self.name}"
+
+
+class ListingOptionChoice(models.Model):
+    option = models.ForeignKey(
+        ListingOption, on_delete=models.CASCADE, related_name="choices"
+    )
+    label = models.CharField(max_length=80)
+    sort_order = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        ordering = ("sort_order", "pk")
+        constraints = [
+            models.UniqueConstraint(
+                fields=("option", "label"),
+                name="listings_choice_label_once",
+            ),
+        ]
+
+    def __str__(self):
+        return self.label

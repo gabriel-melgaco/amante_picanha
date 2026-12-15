@@ -1,0 +1,217 @@
+import { useEffect, useState } from 'react'
+import { Link, useParams } from 'react-router-dom'
+import { fetchPublicListing } from '../api/listings.js'
+import { formatBRL } from '../lib/cart.js'
+
+const NOTICES = {
+  paused: 'Este anúncio está pausado no momento. Os dados abaixo são históricos e não há compra disponível.',
+  ended: 'Este anúncio foi encerrado. Os dados abaixo são históricos e não há compra disponível.',
+}
+
+const ERRORS = {
+  not_found: 'Anúncio não encontrado.',
+  unavailable: 'O catálogo está indisponível no momento.',
+  network: 'Não foi possível conectar ao catálogo.',
+  invalid_response: 'Não foi possível ler a resposta do catálogo.',
+}
+
+export default function ListingDetail() {
+  const { slug } = useParams()
+  const [state, setState] = useState({
+    status: 'loading',
+    listing: null,
+    error: null,
+  })
+  const [selected, setSelected] = useState(null)
+  const [attempt, setAttempt] = useState(0)
+  const [choices, setChoices] = useState({})
+  const [texts, setTexts] = useState({})
+
+  useEffect(() => {
+    const controller = new AbortController()
+    setState(current => ({
+      ...current,
+      status: current.listing ? 'ready' : 'loading',
+    }))
+    fetchPublicListing(slug, { signal: controller.signal }).then(
+      result => {
+        if (controller.signal.aborted) return
+        if (result.kind === 'ok') {
+          setState({ status: 'ready', listing: result.listing, error: null })
+          setSelected(current => (
+            result.listing.variants.some(item => item.id === current)
+              ? current
+              : result.listing.variants[0]?.id ?? null
+          ))
+          return
+        }
+        if (result.kind === 'aborted') return
+        setState({ status: 'error', listing: null, error: result.kind })
+      },
+      () => {
+        if (controller.signal.aborted) return
+        setState({ status: 'error', listing: null, error: 'network' })
+      },
+    )
+    return () => controller.abort()
+  }, [slug, attempt])
+
+  if (state.status === 'loading') {
+    return (
+      <section className="listing-page">
+        <p className="catalog-status" role="status">Carregando anúncio…</p>
+      </section>
+    )
+  }
+
+  if (state.status === 'error') {
+    return (
+      <section className="listing-page">
+        <p className="catalog-status" role="alert">
+          {ERRORS[state.error] ?? ERRORS.invalid_response}{' '}
+          <button type="button" onClick={() => setAttempt(value => value + 1)}>
+            Tentar de novo
+          </button>
+        </p>
+        <p>
+          <Link className="account-link" to="/">Voltar ao catálogo</Link>
+        </p>
+      </section>
+    )
+  }
+
+  const listing = state.listing
+  const variant = (
+    listing.variants.find(item => item.id === selected)
+    ?? listing.variants[0]
+    ?? null
+  )
+  const soldOut = listing.sold_out || !variant || variant.sold_out
+
+  return (
+    <section className="listing-page" aria-labelledby="listing-title">
+      <p className="eyebrow">
+        {listing.product.category.path || listing.product.category.name}
+      </p>
+      <h1 id="listing-title">{listing.product.name}</h1>
+      {listing.product.description && (
+        <p className="listing-description">{listing.product.description}</p>
+      )}
+
+      {listing.notice && (
+        <p className="listing-notice" role="status">{NOTICES[listing.notice]}</p>
+      )}
+
+      <div className="listing-layout">
+        <div className="listing-media" aria-hidden="true">Sem foto</div>
+        <div className="listing-info">
+          {listing.variants.length > 0 && (
+            <fieldset className="listing-variants">
+              <legend>Escolha a variante</legend>
+              <div className="listing-variant-grid">
+                {listing.variants.map(item => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className={item.id === variant?.id ? 'is-selected' : undefined}
+                    aria-pressed={item.id === variant?.id}
+                    onClick={() => setSelected(item.id)}
+                  >
+                    <strong>{item.label}</strong>
+                    <span>
+                      {item.effective_price
+                        ? formatBRL(item.effective_price)
+                        : 'Preço indisponível'}
+                    </span>
+                    {item.sold_out && <small>Esgotado</small>}
+                  </button>
+                ))}
+              </div>
+            </fieldset>
+          )}
+
+          {variant && (
+            <div className="listing-price" aria-live="polite">
+              {variant.offer_price && variant.base_price && (
+                <span className="listing-base">
+                  {formatBRL(variant.base_price)}
+                </span>
+              )}
+              <strong>
+                {variant.effective_price
+                  ? formatBRL(variant.effective_price)
+                  : 'Preço indisponível'}
+              </strong>
+              {variant.discount_percent && (
+                <span className="product-discount">
+                  -{variant.discount_percent}%
+                </span>
+              )}
+              <span className={soldOut ? 'product-soldout' : 'listing-available'}>
+                {soldOut ? 'Esgotado' : 'Disponível'}
+              </span>
+            </div>
+          )}
+
+          {variant?.purchase_limit !== null && variant?.purchase_limit !== undefined && (
+            <p className="field-hint">
+              Limite comercial de {variant.purchase_limit} unidade(s) por
+              variante. O limite não garante reserva de estoque.
+            </p>
+          )}
+
+          {listing.options.length > 0 && (
+            <div className="listing-options">
+              {listing.options.map((option, index) => (
+                <fieldset key={option.name}>
+                  <legend>
+                    {option.name}
+                    {option.required ? ' (obrigatória)' : ''}
+                  </legend>
+                  {option.kind === 'single_choice' ? (
+                    option.choices.map(choice => (
+                      <label key={choice.label} className="field field--check">
+                        <input
+                          type="radio"
+                          name={`listing-option-${index}`}
+                          checked={choices[option.name] === choice.label}
+                          onChange={() => setChoices(current => ({
+                            ...current,
+                            [option.name]: choice.label,
+                          }))}
+                        />
+                        {choice.label}
+                      </label>
+                    ))
+                  ) : (
+                    <input
+                      type="text"
+                      aria-label={option.name}
+                      maxLength="120"
+                      value={texts[option.name] ?? ''}
+                      onChange={event => setTexts(current => ({
+                        ...current,
+                        [option.name]: event.target.value,
+                      }))}
+                    />
+                  )}
+                </fieldset>
+              ))}
+              <p className="field-hint">
+                As opções são informativas nesta etapa e ainda não alteram o
+                preço.
+              </p>
+            </div>
+          )}
+
+          <p className="listing-note">
+            Compra online ainda não disponível para este anúncio.
+          </p>
+          <p>
+            <Link className="account-link" to="/">Voltar ao catálogo</Link>
+          </p>
+        </div>
+      </div>
+    </section>
+  )
+}

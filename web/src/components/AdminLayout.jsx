@@ -28,6 +28,15 @@ function ProductsIcon() {
   )
 }
 
+function ListingsIcon() {
+  return (
+    <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M4 5h16v4H4zM4 12h16v7H4z" />
+      <path d="M8 16h5" />
+    </svg>
+  )
+}
+
 function MenuIcon() {
   return (
     <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
@@ -135,6 +144,14 @@ export default function AdminLayout({ user, section, children }) {
             >
               <ProductsIcon />
               Produtos
+            </Link>
+            <Link
+              to="/management/listings"
+              aria-current={section === 'listings' ? 'page' : undefined}
+              onClick={() => setMenuOpen(false)}
+            >
+              <ListingsIcon />
+              Anúncios
             </Link>
           </nav>
           <div className="admin-sidebar-footer">

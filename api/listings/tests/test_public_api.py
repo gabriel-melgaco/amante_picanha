@@ -1,0 +1,318 @@
+from datetime import timedelta
+
+from django.test import TestCase
+from django.utils import timezone
+
+from categories.services import create_category
+from listings.services import (
+    create_listing,
+    end_listing,
+    pause_listing,
+    publish_listing,
+)
+from products.models import Variant
+from products.services import (
+    create_product,
+    create_variant,
+    update_product,
+)
+
+
+class PublicListingAPITests(TestCase):
+    def setUp(self):
+        self.category = create_category(name="Facas", slug="facas-publico")
+        self.product = create_product(
+            name="Faca Heineken", category=self.category.pk
+        )
+        self.variant = create_variant(
+            self.product.pk,
+            sku="HEI-9",
+            label="9 polegadas",
+            base_price="329.90",
+            attributes={"aço": "carbono"},
+        )
+        self.second = create_variant(
+            self.product.pk,
+            sku="HEI-10",
+            label="10 polegadas",
+            base_price="399.90",
+        )
+
+    def fresh_campaign(
+        self,
+        *,
+        name="Faca Heineken",
+        category=None,
+        base="329.90",
+        publish=True,
+        **kwargs,
+    ):
+        category = category or self.category
+        product = create_product(name=name, category=category.pk)
+        variant = create_variant(
+            product.pk,
+            sku=f"SKU-{product.pk}",
+            label="Padrão",
+            base_price=base,
+        )
+        listing = create_listing(
+            product_id=product.pk,
+            variants=[{"variant": variant.pk}],
+            **kwargs,
+        )
+        if publish:
+            listing = publish_listing(listing.pk)
+        return listing, product, variant
+
+    def campaign(self, *, variants=None, publish=True, **kwargs):
+        listing = create_listing(
+            product_id=self.product.pk,
+            variants=variants or [{"variant": self.variant.pk}],
+            **kwargs,
+        )
+        if publish:
+            listing = publish_listing(listing.pk)
+        return listing
+
+    def get_json(self, path):
+        response = self.client.get(path)
+        return response, (
+            response.json()
+            if response["Content-Type"].startswith("application/json")
+            else None
+        )
+
+    def test_only_public_in_window_campaigns_are_listed(self):
+        published, published_product, _ = self.fresh_campaign()
+        self.fresh_campaign(publish=False)
+        self.fresh_campaign(starts_at=timezone.now() + timedelta(days=2))
+        paused, _, _ = self.fresh_campaign()
+        pause_listing(paused.pk)
+        ended, _, _ = self.fresh_campaign()
+        end_listing(ended.pk)
+
+        response, data = self.get_json("/api/listings/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(data["count"], 1)
+        self.assertEqual(data["results"][0]["slug"], published.slug)
+
+        published_product.is_active = False
+        published_product.save(update_fields=["is_active"])
+        _, data = self.get_json("/api/listings/")
+        self.assertEqual(data["count"], 0)
+
+        published_product.is_active = True
+        published_product.save(update_fields=["is_active"])
+        self.category.is_active = False
+        self.category.save(update_fields=["is_active"])
+        _, data = self.get_json("/api/listings/")
+        self.assertEqual(data["count"], 0)
+
+    def test_sold_out_listing_stays_visible_and_variant_is_unavailable(self):
+        listing = self.campaign(
+            variants=[
+                {"variant": self.variant.pk},
+                {"variant": self.second.pk},
+            ]
+        )
+        Variant.objects.filter(pk=self.second.pk).update(stock_quantity=4)
+
+        _, data = self.get_json("/api/listings/")
+        self.assertEqual(data["count"], 1)
+        self.assertFalse(data["results"][0]["sold_out"])
+        self.assertEqual(data["results"][0]["variant_count"], 2)
+
+        detail = self.get_json(f"/api/listings/{listing.slug}/")[1]
+        by_label = {item["label"]: item for item in detail["listing"]["variants"]}
+        self.assertFalse(by_label["9 polegadas"]["available"])
+        self.assertTrue(by_label["9 polegadas"]["sold_out"])
+        self.assertTrue(by_label["10 polegadas"]["available"])
+        self.assertFalse(detail["listing"]["sold_out"])
+
+        Variant.objects.filter(pk=self.second.pk).update(stock_quantity=0)
+        detail = self.get_json(f"/api/listings/{listing.slug}/")[1]
+        self.assertTrue(detail["listing"]["sold_out"])
+        self.assertTrue(all(
+            item["sold_out"] for item in detail["listing"]["variants"]
+        ))
+
+    def test_offer_discount_is_computed_server_side(self):
+        listing = self.campaign(
+            variants=[
+                {"variant": self.variant.pk, "offer_price": "299.90"}
+            ]
+        )
+        _, data = self.get_json("/api/listings/")
+        item = data["results"][0]
+        self.assertEqual(item["product"]["name"], "Faca Heineken")
+        self.assertEqual(item["price_from"], "299.90")
+        self.assertEqual(item["base_price_from"], "329.90")
+        self.assertEqual(item["discount_percent"], "9.09")
+
+        detail = self.get_json(f"/api/listings/{listing.slug}/")[1]
+        variant = detail["listing"]["variants"][0]
+        self.assertEqual(variant["base_price"], "329.90")
+        self.assertEqual(variant["offer_price"], "299.90")
+        self.assertEqual(variant["effective_price"], "299.90")
+        self.assertEqual(variant["discount_percent"], "9.09")
+
+    def test_without_offer_the_base_price_is_effective(self):
+        self.campaign()
+        _, data = self.get_json("/api/listings/")
+        item = data["results"][0]
+        self.assertEqual(item["price_from"], "329.90")
+        self.assertEqual(item["base_price_from"], "329.90")
+        self.assertIsNone(item["discount_percent"])
+
+    def test_one_card_per_listing_even_with_two_variants(self):
+        self.campaign(
+            variants=[
+                {"variant": self.variant.pk},
+                {"variant": self.second.pk},
+            ]
+        )
+        _, data = self.get_json("/api/listings/")
+        self.assertEqual(data["count"], 1)
+        self.assertEqual(len(data["results"]), 1)
+        self.assertEqual(data["results"][0]["variant_count"], 2)
+
+    def test_featured_filter_and_order(self):
+        start = timezone.now() - timedelta(hours=1)
+        first, _, _ = self.fresh_campaign(
+            starts_at=start, featured=True, sort_order=5
+        )
+        second, _, _ = self.fresh_campaign(
+            starts_at=start, featured=True, sort_order=1
+        )
+        self.fresh_campaign(starts_at=start, featured=False)
+
+        _, data = self.get_json("/api/listings/?featured=true")
+        self.assertEqual(
+            [item["slug"] for item in data["results"]],
+            [second.slug, first.slug],
+        )
+
+    def test_search_category_filter_and_pagination(self):
+        self.fresh_campaign(name="Faca Heineken")
+        tabuas = create_category(name="Tábuas", slug="tabuas-publico")
+        self.fresh_campaign(
+            name="Tábua Boi", category=tabuas, base="249.00"
+        )
+
+        _, data = self.get_json("/api/listings/?q=heineken")
+        self.assertEqual(data["count"], 1)
+        _, data = self.get_json("/api/listings/?q=tabua")
+        self.assertEqual(data["count"], 1)
+        _, data = self.get_json("/api/listings/?category=tabuas-publico")
+        self.assertEqual(data["count"], 1)
+
+        _, data = self.get_json("/api/listings/?page_size=1&page=2")
+        self.assertEqual(data["count"], 2)
+        self.assertEqual(data["pages"], 2)
+        self.assertEqual(len(data["results"]), 1)
+
+        response, _ = self.get_json("/api/listings/?page=0")
+        self.assertEqual(response.status_code, 400)
+        response, _ = self.get_json("/api/listings/?page_size=101")
+        self.assertEqual(response.status_code, 400)
+        response, _ = self.get_json("/api/listings/?featured=maybe")
+        self.assertEqual(response.status_code, 400)
+
+    def test_detail_visibility_and_historical_notice(self):
+        draft, _, _ = self.fresh_campaign(publish=False)
+        scheduled, _, _ = self.fresh_campaign(
+            starts_at=timezone.now() + timedelta(days=2)
+        )
+        paused, _, _ = self.fresh_campaign()
+        pause_listing(paused.pk)
+        ended, _, _ = self.fresh_campaign()
+        end_listing(ended.pk)
+        published, _, _ = self.fresh_campaign()
+
+        response, _ = self.get_json(f"/api/listings/{draft.slug}/")
+        self.assertEqual(response.status_code, 404)
+        response, _ = self.get_json(f"/api/listings/{scheduled.slug}/")
+        self.assertEqual(response.status_code, 404)
+
+        response, data = self.get_json(f"/api/listings/{paused.slug}/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(data["listing"]["notice"], "paused")
+        response, data = self.get_json(f"/api/listings/{ended.slug}/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(data["listing"]["notice"], "ended")
+        response, data = self.get_json(f"/api/listings/{published.slug}/")
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(data["listing"]["notice"])
+        self.assertIsNone(data["listing"]["variants"][0]["purchase_limit"])
+
+        response, _ = self.get_json("/api/listings/nao-existe/")
+        self.assertEqual(response.status_code, 404)
+
+    def test_slug_is_stable_after_rename(self):
+        listing, product, _ = self.fresh_campaign()
+        update_product(product.pk, {"name": "Nome novo"})
+        response, data = self.get_json(f"/api/listings/{listing.slug}/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(data["listing"]["product"]["name"], "Nome novo")
+        self.assertEqual(data["listing"]["slug"], listing.slug)
+
+    def test_inactive_variant_is_not_public_and_limit_is_exposed(self):
+        listing = self.campaign(
+            variants=[
+                {"variant": self.variant.pk, "commercial_limit": 2},
+                {"variant": self.second.pk},
+            ]
+        )
+        Variant.objects.filter(pk=self.second.pk).update(is_active=False)
+        _, data = self.get_json(f"/api/listings/{listing.slug}/")
+        variants = data["listing"]["variants"]
+        self.assertEqual([item["label"] for item in variants], ["9 polegadas"])
+        self.assertEqual(variants[0]["purchase_limit"], 2)
+
+        Variant.objects.filter(pk=self.variant.pk).update(is_active=False)
+        _, data = self.get_json(f"/api/listings/{listing.slug}/")
+        self.assertEqual(data["listing"]["variants"], [])
+        self.assertTrue(data["listing"]["sold_out"])
+
+    def test_public_payload_never_exposes_private_data(self):
+        listing = self.campaign(
+            variants=[
+                {"variant": self.variant.pk, "offer_price": "299.90"}
+            ]
+        )
+        _, data = self.get_json(f"/api/listings/{listing.slug}/")
+        text = str(data)
+        for forbidden in (
+            "stock_quantity",
+            "is_active",
+            "created_at",
+            "updated_at",
+            "published_at",
+            "@example.com",
+            "commercial_limit",
+        ):
+            self.assertNotIn(forbidden, text)
+
+        def keys(value):
+            if isinstance(value, dict):
+                for key, item in value.items():
+                    yield key
+                    if key == "attributes":
+                        continue
+                    yield from keys(item)
+            elif isinstance(value, list):
+                for item in value:
+                    yield from keys(item)
+
+        allowed = {
+            "listing", "slug", "notice", "featured", "sold_out",
+            "variant_count", "price_from", "base_price_from",
+            "discount_percent", "starts_at", "ends_at", "sort_order",
+            "product", "id",
+            "name", "description", "category", "path", "variants", "label",
+            "attributes", "base_price", "offer_price", "effective_price",
+            "available", "purchase_limit", "options", "kind", "required",
+            "choices",
+        }
+        found = set(keys(data["listing"]))
+        self.assertTrue(found <= allowed, found - allowed)

@@ -4,6 +4,8 @@ import uuid
 from decimal import Decimal
 
 from django.db import IntegrityError, transaction
+from django.db.models import Q
+from django.utils import timezone
 
 from categories.selectors import category_node
 
@@ -376,6 +378,28 @@ def create_variant(
             raise
 
 
+def _active_offer_conflict(variant, new_base_price):
+    """Is an active campaign's offer invalidated by the new base price?
+
+    Callers must already hold the Product row lock: publication takes the
+    same lock before it validates offers, so the two cannot interleave.
+    """
+    from listings.models import ListingVariant
+    from listings.services import OCCUPYING_STATES
+
+    offers = ListingVariant.objects.filter(
+        variant_id=variant.pk,
+        offer_price__isnull=False,
+        listing__state__in=OCCUPYING_STATES,
+    ).filter(
+        Q(listing__ends_at__isnull=True)
+        | Q(listing__ends_at__gt=timezone.now())
+    )
+    if new_base_price is None:
+        return offers.exists()
+    return offers.filter(offer_price__gte=new_base_price).exists()
+
+
 def update_variant(product_id, variant_id, changes):
     unknown = set(changes) - VARIANT_FIELDS
     if unknown:
@@ -388,6 +412,15 @@ def update_variant(product_id, variant_id, changes):
         )
 
     with transaction.atomic():
+        if "base_price" in changes:
+            # Same lock order as listing publication: product, then variant.
+            if (
+                Product.objects.select_for_update()
+                .filter(pk=product_id)
+                .first()
+                is None
+            ):
+                raise VariantNotFound("variant not found")
         variant = (
             Variant.objects.select_for_update()
             .filter(pk=variant_id, product_id=product_id)
@@ -415,7 +448,17 @@ def update_variant(product_id, variant_id, changes):
         if "attributes" in changes:
             variant.attributes = _attributes(changes["attributes"])
         if "base_price" in changes:
-            variant.base_price = normalize_base_price(changes["base_price"])
+            new_base_price = normalize_base_price(changes["base_price"])
+            if _active_offer_conflict(variant, new_base_price):
+                raise ProductValidationError(
+                    {
+                        "base_price": [
+                            "O preço-base não pode ficar menor ou igual à "
+                            "oferta de um anúncio ativo."
+                        ]
+                    }
+                )
+            variant.base_price = new_base_price
         if "is_active" in changes:
             variant.is_active = _boolean(changes["is_active"], "is_active")
         try:

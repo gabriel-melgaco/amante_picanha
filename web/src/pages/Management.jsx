@@ -6,6 +6,7 @@ import AccountLayout from '../components/AccountLayout.jsx'
 import AdminLayout from '../components/AdminLayout.jsx'
 import AuthAlert from '../components/AuthAlert.jsx'
 import ManagementCategories from './ManagementCategories.jsx'
+import ManagementListings from './ManagementListings.jsx'
 import ManagementProducts from './ManagementProducts.jsx'
 
 function VerificationMessage() {
@@ -30,6 +31,7 @@ export default function Management() {
   const normalizedPath = pathname.replace(/\/+$/, '')
   const showCategories = normalizedPath === '/management/categories'
   const showProducts = normalizedPath === '/management/products'
+  const showListings = normalizedPath === '/management/listings'
   const [access, setAccess] = useState({ state: 'loading', key: null })
   const [attempt, setAttempt] = useState(0)
   const [pending, setPending] = useState(false)
@@ -244,7 +246,9 @@ export default function Management() {
           ? 'categories'
           : showProducts
             ? 'products'
-            : 'overview'
+            : showListings
+              ? 'listings'
+              : 'overview'
       }
     >
       {showCategories ? (
@@ -252,6 +256,8 @@ export default function Management() {
         <ManagementCategories key={accessKey} />
       ) : showProducts ? (
         <ManagementProducts key={accessKey} />
+      ) : showListings ? (
+        <ManagementListings key={accessKey} />
       ) : (
         <section className="admin-overview" aria-labelledby="admin-overview-title">
           <p className="eyebrow">Painel administrativo</p>
@@ -267,6 +273,9 @@ export default function Management() {
             </Link>
             <Link className="account-submit account-submit--link" to="/management/products">
               Gerenciar produtos
+            </Link>
+            <Link className="account-submit account-submit--link" to="/management/listings">
+              Gerenciar anúncios
             </Link>
           </div>
         </section>

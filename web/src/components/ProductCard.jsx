@@ -1,26 +1,53 @@
+import { Link } from 'react-router-dom'
 import { useCart } from '../lib/CartContext.jsx'
 import { formatBRL } from '../lib/cart.js'
 
 /**
- * @param {{ product: import('../data/mock-products.js').Product, position?: 'center'|'right'|'left'|'back', inert?: boolean }} props
+ * @param {{ product: import('../data/mock-products.js').Product & { listing?: boolean, soldOut?: boolean, discountPercent?: string|null }, position?: 'center'|'right'|'left'|'back', inert?: boolean }} props
  */
 export default function ProductCard({ product, position, inert }) {
   const { add } = useCart()
+  const isListing = Boolean(product.listing)
 
   return (
     <article className="card" data-position={position} inert={inert}>
-      <img loading="lazy" src={product.image} alt="" width="760" height="760" />
+      {product.image ? (
+        <img loading="lazy" src={product.image} alt="" width="760" height="760" />
+      ) : (
+        <div className="card-media card-media--empty" aria-hidden="true">
+          Sem foto
+        </div>
+      )}
       <div className="product-info">
         <small>{product.detail}</small>
-        <h3>{product.name}</h3>
+        <h3>
+          {isListing ? (
+            <Link to={`/produto/${product.slug}`}>{product.name}</Link>
+          ) : product.name}
+        </h3>
         <div className="product-action">
-          <strong>{formatBRL(product.price)}</strong>
-          <button
-            type="button"
-            data-product={product.slug}
-            aria-label={`Adicionar ao carrinho — ${product.name}, ${product.detail}`}
-            onClick={() => add(product)}
-          >+ carrinho</button>
+          <strong>
+            {product.price ? formatBRL(product.price) : 'Preço indisponível'}
+          </strong>
+          {product.discountPercent && (
+            <span className="product-discount">-{product.discountPercent}%</span>
+          )}
+          {isListing ? (
+            product.soldOut ? (
+              <span className="product-soldout">Esgotado</span>
+            ) : (
+              <Link className="product-more" to={`/produto/${product.slug}`}>
+                Ver opções
+              </Link>
+            )
+          ) : (
+            <button
+              type="button"
+              data-product={product.slug}
+              aria-label={`Adicionar ao carrinho — ${product.name}, ${product.detail}`}
+              onClick={() => add(product)}
+            >+ carrinho</button>
+          )}
         </div>
       </div>
     </article>

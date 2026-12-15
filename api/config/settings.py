@@ -20,6 +20,7 @@ ALLOWED_HOSTS = [h.strip() for h in os.environ.get('DJANGO_ALLOWED_HOSTS', 'loca
 INSTALLED_APPS = [
     'categories',
     'products',
+    'listings',
     'accounts',
     'clients',
     'django.contrib.admin',
@@ -91,6 +92,10 @@ CATEGORIES_API_MAX_BODY_BYTES = int(
 # Administrative product/variant/stock JSON writes.
 PRODUCTS_API_MAX_BODY_BYTES = int(
     os.environ.get('PRODUCTS_API_MAX_BODY_BYTES', '16384')
+)
+# Administrative listing JSON writes.
+LISTINGS_API_MAX_BODY_BYTES = int(
+    os.environ.get('LISTINGS_API_MAX_BODY_BYTES', '16384')
 )
 # Product/variant image uploads are decoded by Pillow before being stored.
 PRODUCTS_IMAGE_MAX_BYTES = int(

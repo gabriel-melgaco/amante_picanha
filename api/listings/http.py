@@ -1,0 +1,420 @@
+import json
+from decimal import Decimal
+
+from django.conf import settings
+from django.core.exceptions import RequestDataTooBig
+from django.http import JsonResponse
+
+from accounts.views import private_json
+from categories.selectors import category_node, path_label
+from products.http import paginate
+
+from .services import effective_pricing
+
+CREATE_FIELDS = frozenset(
+    {
+        "product",
+        "variants",
+        "options",
+        "starts_at",
+        "ends_at",
+        "featured",
+        "sort_order",
+    }
+)
+KNOWN_ERROR_FIELDS = frozenset(
+    {
+        "product",
+        "variants",
+        "options",
+        "starts_at",
+        "ends_at",
+        "featured",
+        "sort_order",
+        "variant",
+        "offer_price",
+        "commercial_limit",
+        "name",
+        "kind",
+        "required",
+        "choices",
+        "label",
+        "slug",
+        "state",
+        "q",
+        "category",
+        "page",
+        "page_size",
+        "non_field_errors",
+    }
+)
+UNKNOWN_MESSAGE = "Campo desconhecido."
+
+
+def _safe_fields(fields):
+    safe = {}
+    for field, messages in fields.items():
+        key = field if field in KNOWN_ERROR_FIELDS else "non_field_errors"
+        bucket = safe.setdefault(key, [])
+        for message in messages:
+            if message not in bucket:
+                bucket.append(message)
+    return safe
+
+
+def error_response(status, code, detail, fields=None, **extra):
+    data = {"code": code, "detail": detail}
+    if fields is not None:
+        data["fields"] = _safe_fields(fields)
+    data.update(extra)
+    return private_json(data, status=status)
+
+
+def field_error_response(fields):
+    return error_response(
+        400, "validation_error", "Dados inválidos.", fields=fields
+    )
+
+
+def public_error(status, code, detail, fields=None):
+    data = {"code": code, "detail": detail}
+    if fields is not None:
+        data["fields"] = _safe_fields(fields)
+    return JsonResponse(data, status=status)
+
+
+def _payload_too_large():
+    return error_response(
+        413, "payload_too_large", "Corpo da requisição muito grande."
+    )
+
+
+def parse_json_object(request):
+    content_type = (request.content_type or "").split(";", 1)[0].strip().lower()
+    if content_type != "application/json":
+        return None, error_response(
+            415,
+            "unsupported_media_type",
+            "Envie o corpo como application/json.",
+        )
+
+    limit = getattr(settings, "LISTINGS_API_MAX_BODY_BYTES", 16384)
+    raw_length = request.META.get("CONTENT_LENGTH")
+    if raw_length not in (None, ""):
+        try:
+            length = int(raw_length)
+        except (TypeError, ValueError):
+            return None, error_response(
+                400, "invalid_json", "Corpo JSON inválido."
+            )
+        if length < 0:
+            return None, error_response(
+                400, "invalid_json", "Corpo JSON inválido."
+            )
+        if length > limit:
+            return None, _payload_too_large()
+
+    try:
+        body = request.body
+    except RequestDataTooBig:
+        return None, _payload_too_large()
+    if len(body) > limit:
+        return None, _payload_too_large()
+    if not body:
+        return None, error_response(400, "invalid_json", "Corpo JSON inválido.")
+
+    try:
+        data = json.loads(body)
+    except (ValueError, RecursionError):
+        return None, error_response(400, "invalid_json", "Corpo JSON inválido.")
+    if not isinstance(data, dict):
+        return None, error_response(
+            400, "invalid_payload", "O corpo deve ser um objeto JSON."
+        )
+    return data, None
+
+
+def validate_create_payload(data):
+    if set(data) - CREATE_FIELDS:
+        return {"non_field_errors": [UNKNOWN_MESSAGE]}
+    errors = {}
+    product = data.get("product")
+    if product is None:
+        errors["product"] = ["Este campo é obrigatório."]
+    elif (
+        not isinstance(product, int)
+        or isinstance(product, bool)
+        or not 1 <= product <= 2**63 - 1
+    ):
+        errors["product"] = ["ID inválido."]
+    for field in ("variants", "options"):
+        if field in data and not isinstance(data[field], list):
+            errors[field] = ["Envie uma lista."]
+    return errors
+
+
+def parse_pagination(request):
+    raw_page = request.GET.get("page", "1")
+    raw_size = request.GET.get("page_size", "20")
+    try:
+        page = int(raw_page)
+        page_size = int(raw_size)
+    except (TypeError, ValueError):
+        return None, None, {
+            "page": ["Use números inteiros para página e tamanho."]
+        }
+    if page < 1:
+        return None, None, {"page": ["A página deve ser no mínimo 1."]}
+    if not 1 <= page_size <= 100:
+        return None, None, {"page_size": ["Use um tamanho entre 1 e 100."]}
+    return page, page_size, None
+
+
+def _query_bool(request, name):
+    raw = request.GET.get(name)
+    if raw is None:
+        return None, None
+    if raw == "true":
+        return True, None
+    if raw == "false":
+        return False, None
+    return None, {name: ["Use true ou false."]}
+
+
+def _iso(value):
+    return value.isoformat() if value is not None else None
+
+
+def _money(value):
+    return format(value, ".2f") if value is not None else None
+
+
+def _percent(value):
+    return format(value, ".2f") if value is not None else None
+
+
+def _category_payload(product, *, public=False):
+    node = category_node(product.category_id)
+    if node is None:
+        return {
+            "id": None,
+            "name": "Categoria indisponível",
+            "path": "",
+            "effective_active": False,
+            "blocked_by": None,
+        }
+    blocked = node.blocked_by
+    payload = {
+        "id": node.category.pk,
+        "name": node.category.name,
+        "path": path_label(node),
+        "effective_active": node.effective_active,
+        "blocked_by": (
+            {"id": blocked.pk, "name": blocked.name}
+            if blocked is not None
+            else None
+        ),
+    }
+    if public:
+        payload["slug"] = node.category.slug
+        payload.pop("blocked_by")
+        payload.pop("effective_active")
+    return payload
+
+
+def _public_variant(entry):
+    variant = entry.variant
+    if not variant.is_active or variant.base_price is None:
+        return None
+    base, offer, effective, percent = effective_pricing(
+        variant.base_price, entry.offer_price
+    )
+    limit_ok = entry.commercial_limit is None or entry.commercial_limit > 0
+    available = variant.stock_quantity > 0 and limit_ok
+    return {
+        "id": variant.pk,
+        "label": variant.label,
+        "attributes": variant.attributes or {},
+        "base_price": _money(base),
+        "offer_price": _money(offer),
+        "effective_price": _money(effective),
+        "discount_percent": _percent(percent),
+        "available": available,
+        "sold_out": not available,
+        "purchase_limit": entry.commercial_limit,
+    }
+
+
+def public_variants(listing):
+    entries = (entry for entry in listing.variants.all())
+    variants = [payload for entry in entries if (payload := _public_variant(entry))]
+    return variants
+
+
+def _listing_sold_out(variants):
+    return not variants or all(item["sold_out"] for item in variants)
+
+
+def _summary_prices(variants):
+    if not variants:
+        return None, None, None
+    cheapest = min(
+        variants,
+        key=lambda item: (Decimal(item["effective_price"]), item["id"]),
+    )
+    return (
+        cheapest["effective_price"],
+        cheapest["base_price"],
+        cheapest["discount_percent"],
+    )
+
+
+def _base_payload(listing):
+    return {
+        "slug": listing.slug,
+        "featured": listing.featured,
+        "sort_order": listing.sort_order,
+        "starts_at": _iso(listing.starts_at),
+        "ends_at": _iso(listing.ends_at),
+    }
+
+
+def _public_product(product):
+    return {
+        "id": product.pk,
+        "name": product.name,
+        "description": product.description,
+        "category": _category_payload(product, public=True),
+    }
+
+
+def serialize_public_summary(listing, *, variants=None):
+    variants = variants if variants is not None else public_variants(listing)
+    price_from, base_from, percent = _summary_prices(variants)
+    payload = _base_payload(listing)
+    payload.update(
+        {
+            "product": _public_product(listing.product),
+            "variant_count": len(variants),
+            "sold_out": _listing_sold_out(variants),
+            "price_from": price_from,
+            "base_price_from": base_from,
+            "discount_percent": percent,
+        }
+    )
+    return payload
+
+
+def serialize_public_detail(listing, *, notice=None):
+    variants = public_variants(listing)
+    payload = serialize_public_summary(listing, variants=variants)
+    payload["notice"] = notice
+    payload["variants"] = variants
+    payload["options"] = [
+        {
+            "name": option.name,
+            "kind": option.kind,
+            "required": option.required,
+            "choices": [
+                {"label": choice.label} for choice in option.choices.all()
+            ],
+        }
+        for option in listing.options.all()
+    ]
+    return payload
+
+
+def serialize_management_variant(entry):
+    variant = entry.variant
+    base, offer, effective, percent = effective_pricing(
+        variant.base_price, entry.offer_price
+    )
+    limit_ok = entry.commercial_limit is None or entry.commercial_limit > 0
+    available = (
+        variant.is_active
+        and variant.base_price is not None
+        and variant.stock_quantity > 0
+        and limit_ok
+    )
+    return {
+        "id": entry.pk,
+        "variant_id": variant.pk,
+        "sku": variant.sku,
+        "label": variant.label,
+        "attributes": variant.attributes or {},
+        "base_price": _money(variant.base_price),
+        "is_active": variant.is_active,
+        "stock_quantity": variant.stock_quantity,
+        "offer_price": _money(entry.offer_price),
+        "commercial_limit": entry.commercial_limit,
+        "sort_order": entry.sort_order,
+        "effective_price": _money(effective),
+        "discount_percent": _percent(percent),
+        "available": available,
+    }
+
+
+def serialize_management_summary(listing):
+    variants = public_variants(listing)
+    price_from, _, percent = _summary_prices(variants)
+    return {
+        "id": listing.pk,
+        "slug": listing.slug,
+        "state": listing.state,
+        "featured": listing.featured,
+        "sort_order": listing.sort_order,
+        "starts_at": _iso(listing.starts_at),
+        "ends_at": _iso(listing.ends_at),
+        "published_at": _iso(listing.published_at),
+        "product": {
+            "id": listing.product.pk,
+            "name": listing.product.name,
+            "description": listing.product.description,
+            "is_active": listing.product.is_active,
+            "category": _category_payload(listing.product),
+        },
+        "variant_count": len(listing.variants.all()),
+        "sold_out": _listing_sold_out(variants),
+        "price_from": price_from,
+        "discount_percent": percent,
+        "created_at": listing.created_at.isoformat(),
+        "updated_at": listing.updated_at.isoformat(),
+    }
+
+
+def serialize_management(listing):
+    payload = serialize_management_summary(listing)
+    payload["variants"] = [
+        serialize_management_variant(entry) for entry in listing.variants.all()
+    ]
+    payload["options"] = [
+        {
+            "id": option.pk,
+            "name": option.name,
+            "kind": option.kind,
+            "required": option.required,
+            "sort_order": option.sort_order,
+            "choices": [
+                {
+                    "id": choice.pk,
+                    "label": choice.label,
+                    "sort_order": choice.sort_order,
+                }
+                for choice in option.choices.all()
+            ],
+        }
+        for option in listing.options.all()
+    ]
+    payload["editable"] = listing.state == listing.State.DRAFT
+    return payload
+
+
+def paginated_payload(queryset, page, page_size, serializer):
+    count, pages, items = paginate(queryset, page, page_size)
+    return {
+        "count": count,
+        "page": page,
+        "page_size": page_size,
+        "pages": pages,
+        "results": [serializer(item) for item in items],
+    }

@@ -1,0 +1,18 @@
+from django.db import connection
+from django.db.migrations.executor import MigrationExecutor
+from django.test import TestCase
+
+from listings.models import Listing, ListingOption, ListingVariant
+
+INITIAL = ("listings", "0001_initial")
+
+
+class ListingMigrationTests(TestCase):
+    def test_initial_migration_is_applied(self):
+        executor = MigrationExecutor(connection)
+        self.assertIn(INITIAL, executor.loader.applied_migrations)
+
+    def test_migration_does_not_create_listings(self):
+        self.assertEqual(Listing.objects.count(), 0)
+        self.assertEqual(ListingVariant.objects.count(), 0)
+        self.assertEqual(ListingOption.objects.count(), 0)

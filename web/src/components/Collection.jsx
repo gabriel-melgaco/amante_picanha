@@ -123,7 +123,14 @@ export default function Collection({ slug, title, products, searchHit }) {
       aria-roledescription={carousel ? 'carrossel' : undefined}
       onKeyDown={handleKeyDown}
     >
-      <header><h2>{title}</h2><p>Catálogo demonstrativo · Preços ilustrativos</p></header>
+      <header>
+        <h2>{title}</h2>
+        <p>
+          {products.some(product => product.listing)
+            ? 'Preços e disponibilidade sujeitos a confirmação.'
+            : 'Catálogo demonstrativo · Preços ilustrativos'}
+        </p>
+      </header>
       {carousel ? (
         <>
           <div className="carousel-stage">

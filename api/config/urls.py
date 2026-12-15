@@ -18,4 +18,9 @@ urlpatterns = [
         'api/management/products/',
         include('products.management_urls'),
     ),
+    path('api/listings/', include('listings.urls')),
+    path(
+        'api/management/listings/',
+        include('listings.management_urls'),
+    ),
 ]

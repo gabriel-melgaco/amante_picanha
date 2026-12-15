@@ -1,0 +1,315 @@
+from django.db import DatabaseError
+from django.db.models import Q
+from django.http import JsonResponse
+from django.utils import timezone
+from django.views import View
+
+from accounts.admin_access import admin_user_or_error
+from accounts.views import private_json
+
+from .http import (
+    error_response,
+    field_error_response,
+    paginated_payload,
+    parse_json_object,
+    parse_pagination,
+    public_error,
+    serialize_management,
+    serialize_management_summary,
+    serialize_public_detail,
+    serialize_public_summary,
+    validate_create_payload,
+    _query_bool,
+)
+from .models import Listing
+from .selectors import (
+    is_publicly_eligible,
+    management_list_queryset,
+    management_listing,
+    public_list_queryset,
+    public_listing_by_slug,
+)
+from .services import (
+    ListingConflict,
+    ListingNotFound,
+    ListingValidationError,
+    create_listing,
+    end_listing,
+    pause_listing,
+    publish_listing,
+    resume_listing,
+    update_listing,
+)
+
+ACTIONS = {
+    "publish": publish_listing,
+    "pause": pause_listing,
+    "resume": resume_listing,
+    "end": end_listing,
+}
+
+
+def _service_error(exc):
+    if isinstance(exc, ListingValidationError):
+        return field_error_response(exc.fields)
+    if isinstance(exc, ListingNotFound):
+        return error_response(
+            404, "listing_not_found", "Anúncio não encontrado."
+        )
+    if isinstance(exc, ListingConflict):
+        return error_response(409, exc.code, exc.detail)
+    if isinstance(exc, DatabaseError):
+        return error_response(
+            409,
+            "request_conflict",
+            "Não foi possível concluir a operação.",
+        )
+    raise exc
+
+
+def _method_not_allowed():
+    return error_response(405, "method_not_allowed", "Método não permitido.")
+
+
+def _admin_dispatch(view, request, *args, **kwargs):
+    user, error = admin_user_or_error(request)
+    if error is not None:
+        return error
+    if request.method.lower() not in view.http_method_names:
+        return _method_not_allowed()
+    view.user = user
+    return View.dispatch(view, request, *args, **kwargs)
+
+
+class ManagementListingListView(View):
+    http_method_names = ["get", "post"]
+
+    def dispatch(self, request, *args, **kwargs):
+        return _admin_dispatch(self, request, *args, **kwargs)
+
+    def get(self, request):
+        query = request.GET.get("q", "").strip()
+        if len(query) > 120:
+            return field_error_response({"q": ["Busca muito longa."]})
+        state = request.GET.get("state", "").strip()
+        if state and state not in Listing.State.values:
+            return field_error_response({"state": ["Estado inválido."]})
+        featured, error = _query_bool(request, "featured")
+        if error is not None:
+            return field_error_response(error)
+        page, page_size, errors = parse_pagination(request)
+        if errors is not None:
+            return field_error_response(errors)
+
+        listings = management_list_queryset()
+        if state:
+            listings = listings.filter(state=state)
+        if featured is not None:
+            listings = listings.filter(featured=featured)
+        if query:
+            listings = listings.filter(
+                Q(product__name__icontains=query)
+                | Q(slug__icontains=query)
+                | Q(product__category__name__icontains=query)
+            )
+        return private_json(
+            paginated_payload(
+                listings, page, page_size, serialize_management_summary
+            )
+        )
+
+    def post(self, request):
+        data, error = parse_json_object(request)
+        if error is not None:
+            return error
+        errors = validate_create_payload(data)
+        if errors:
+            return field_error_response(errors)
+        try:
+            listing = create_listing(
+                product_id=data["product"],
+                variants=data.get("variants"),
+                options=data.get("options"),
+                starts_at=data.get("starts_at"),
+                ends_at=data.get("ends_at"),
+                featured=data.get("featured", False),
+                sort_order=data.get("sort_order", 0),
+            )
+        except (
+            ListingValidationError,
+            ListingNotFound,
+            ListingConflict,
+            DatabaseError,
+        ) as exc:
+            return _service_error(exc)
+        listing = management_listing(listing.pk)
+        if listing is None:
+            return error_response(
+                404, "listing_not_found", "Anúncio não encontrado."
+            )
+        return private_json(
+            {"listing": serialize_management(listing)}, status=201
+        )
+
+
+class ManagementListingDetailView(View):
+    http_method_names = ["get", "patch"]
+
+    def dispatch(self, request, *args, **kwargs):
+        return _admin_dispatch(self, request, *args, **kwargs)
+
+    def get(self, request, listing_id):
+        listing = management_listing(listing_id)
+        if listing is None:
+            return error_response(
+                404, "listing_not_found", "Anúncio não encontrado."
+            )
+        return private_json({"listing": serialize_management(listing)})
+
+    def patch(self, request, listing_id):
+        data, error = parse_json_object(request)
+        if error is not None:
+            return error
+        try:
+            listing = update_listing(listing_id, data)
+        except (
+            ListingValidationError,
+            ListingNotFound,
+            ListingConflict,
+            DatabaseError,
+        ) as exc:
+            return _service_error(exc)
+        listing = management_listing(listing.pk)
+        if listing is None:
+            return error_response(
+                404, "listing_not_found", "Anúncio não encontrado."
+            )
+        return private_json({"listing": serialize_management(listing)})
+
+
+class ManagementListingActionView(View):
+    http_method_names = ["post"]
+    action = None
+
+    def dispatch(self, request, *args, **kwargs):
+        return _admin_dispatch(self, request, *args, **kwargs)
+
+    def post(self, request, listing_id):
+        handler = ACTIONS.get(self.action)
+        if handler is None:
+            return _method_not_allowed()
+        try:
+            listing = handler(listing_id)
+        except (
+            ListingValidationError,
+            ListingNotFound,
+            ListingConflict,
+            DatabaseError,
+        ) as exc:
+            return _service_error(exc)
+        listing = management_listing(listing.pk)
+        if listing is None:
+            return error_response(
+                404, "listing_not_found", "Anúncio não encontrado."
+            )
+        return private_json({"listing": serialize_management(listing)})
+
+
+class PublicListingListView(View):
+    http_method_names = ["get"]
+
+    def dispatch(self, request, *args, **kwargs):
+        if request.method.lower() not in self.http_method_names:
+            return public_error(
+                405, "method_not_allowed", "Método não permitido."
+            )
+        return super().dispatch(request, *args, **kwargs)
+
+    def get(self, request):
+        query = request.GET.get("q", "").strip()
+        if len(query) > 120:
+            return public_error(
+                400, "validation_error", "Dados inválidos.",
+                {"q": ["Busca muito longa."]},
+            )
+        category = request.GET.get("category", "").strip()
+        if len(category) > 80:
+            return public_error(
+                400, "validation_error", "Dados inválidos.",
+                {"category": ["Categoria inválida."]},
+            )
+        featured, errors = _query_bool(request, "featured")
+        if errors is not None:
+            return public_error(
+                400, "validation_error", "Dados inválidos.", errors
+            )
+        page, page_size, errors = parse_pagination(request)
+        if errors is not None:
+            return public_error(
+                400, "validation_error", "Dados inválidos.", errors
+            )
+
+        listings = public_list_queryset()
+        if category:
+            listings = listings.filter(product__category__slug=category)
+        if query:
+            listings = listings.filter(
+                Q(product__name__icontains=query)
+                | Q(product__description__icontains=query)
+                | Q(slug__icontains=query)
+            )
+        if featured is True:
+            listings = listings.filter(featured=True).order_by(
+                "sort_order", "-published_at", "pk"
+            )
+        elif featured is False:
+            listings = listings.filter(featured=False).order_by(
+                "-published_at", "-pk"
+            )
+        else:
+            listings = listings.order_by("-published_at", "-pk")
+        return JsonResponse(
+            paginated_payload(
+                listings, page, page_size, serialize_public_summary
+            )
+        )
+
+
+class PublicListingDetailView(View):
+    http_method_names = ["get"]
+
+    def dispatch(self, request, *args, **kwargs):
+        if request.method.lower() not in self.http_method_names:
+            return public_error(
+                405, "method_not_allowed", "Método não permitido."
+            )
+        return super().dispatch(request, *args, **kwargs)
+
+    def get(self, request, slug):
+        listing = public_listing_by_slug(slug)
+        if listing is None or not is_publicly_eligible(listing):
+            return public_error(
+                404, "listing_not_found", "Anúncio não encontrado."
+            )
+
+        notice = None
+        if listing.state in (Listing.State.PAUSED, Listing.State.ENDED):
+            notice = listing.state
+        else:
+            now = timezone.now()
+            visible = (
+                listing.state
+                in (Listing.State.SCHEDULED, Listing.State.PUBLISHED)
+                and listing.starts_at is not None
+                and listing.starts_at <= now
+                and (
+                    listing.ends_at is None or now < listing.ends_at
+                )
+            )
+            if not visible:
+                return public_error(
+                    404, "listing_not_found", "Anúncio não encontrado."
+                )
+        return JsonResponse(
+            {"listing": serialize_public_detail(listing, notice=notice)}
+        )

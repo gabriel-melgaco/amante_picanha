@@ -1,0 +1,344 @@
+import { act, render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import ManagementListings from './ManagementListings.jsx'
+
+let auth
+
+vi.mock('../auth/useAuth.js', () => ({
+  useAuth: () => auth,
+}))
+
+vi.mock('../api/managementListings.js', () => ({
+  fetchListings: vi.fn(),
+  fetchListing: vi.fn(),
+  createListing: vi.fn(),
+  updateListing: vi.fn(),
+  runListingAction: vi.fn(),
+}))
+
+vi.mock('../api/managementProducts.js', () => ({
+  fetchProducts: vi.fn(),
+  fetchProduct: vi.fn(),
+}))
+
+import {
+  createListing,
+  fetchListing,
+  fetchListings,
+  runListingAction,
+  updateListing,
+} from '../api/managementListings.js'
+import { fetchProduct, fetchProducts } from '../api/managementProducts.js'
+
+function deferred() {
+  let resolve
+  let reject
+  const promise = new Promise((resolveFn, rejectFn) => {
+    resolve = resolveFn
+    reject = rejectFn
+  })
+  return { promise, resolve, reject }
+}
+
+function summary(overrides = {}) {
+  return {
+    id: 1,
+    slug: 'faca-heineken',
+    state: 'draft',
+    featured: false,
+    sort_order: 0,
+    starts_at: null,
+    ends_at: null,
+    published_at: null,
+    product: {
+      id: 1,
+      name: 'Faca Heineken',
+      description: 'Cabo de madeira',
+      is_active: true,
+      category: {
+        id: 1,
+        name: 'Facas',
+        path: 'Facas',
+        effective_active: true,
+        blocked_by: null,
+      },
+    },
+    variant_count: 1,
+    sold_out: false,
+    price_from: '329.90',
+    created_at: '2026-12-15T12:00:00+00:00',
+    updated_at: '2026-12-15T12:00:00+00:00',
+    ...overrides,
+  }
+}
+
+function detail(overrides = {}) {
+  return {
+    ...summary(),
+    variants: [
+      {
+        id: 11,
+        variant_id: 3,
+        sku: 'HEI-9',
+        label: '9 polegadas',
+        attributes: {},
+        base_price: '329.90',
+        is_active: true,
+        stock_quantity: 0,
+        offer_price: null,
+        commercial_limit: null,
+        sort_order: 0,
+        effective_price: '329.90',
+        discount_percent: null,
+        available: false,
+      },
+    ],
+    options: [],
+    editable: true,
+    ...overrides,
+  }
+}
+
+function page(items = [], overrides = {}) {
+  return {
+    kind: 'ok',
+    status: 200,
+    listings: items,
+    count: items.length,
+    page: 1,
+    pageSize: 20,
+    pages: items.length ? 1 : 0,
+    ...overrides,
+  }
+}
+
+const productSummary = {
+  id: 1,
+  name: 'Faca Heineken',
+  description: '',
+  category: {
+    id: 1,
+    name: 'Facas',
+    path: 'Facas',
+    effective_active: true,
+    blocked_by: null,
+  },
+  image: null,
+  is_active: true,
+  variant_count: 2,
+  created_at: '2026-12-15T12:00:00+00:00',
+  updated_at: '2026-12-15T12:00:00+00:00',
+}
+
+const productDetail = {
+  ...productSummary,
+  variants: [
+    {
+      id: 3,
+      product_id: 1,
+      sku: 'HEI-9',
+      label: '9 polegadas',
+      attributes: {},
+      base_price: '329.90',
+      is_active: true,
+      stock_quantity: 0,
+      image: null,
+      created_at: '2026-12-15T12:00:00+00:00',
+      updated_at: '2026-12-15T12:00:00+00:00',
+    },
+    {
+      id: 4,
+      product_id: 1,
+      sku: 'HEI-10',
+      label: '10 polegadas',
+      attributes: {},
+      base_price: '399.90',
+      is_active: true,
+      stock_quantity: 5,
+      image: null,
+      created_at: '2026-12-15T12:00:00+00:00',
+      updated_at: '2026-12-15T12:00:00+00:00',
+    },
+  ],
+}
+
+beforeEach(() => {
+  vi.resetAllMocks()
+  auth = {
+    status: 'authenticated',
+    user: { id: 1, email: 'admin@example.com', display_name: 'Admin' },
+    capabilities: { can_access_admin: true },
+    verificationRequired: false,
+    refresh: vi.fn(),
+    logout: vi.fn(),
+  }
+  fetchListings.mockResolvedValue(page([summary()]))
+  fetchProducts.mockResolvedValue({ kind: 'ok', products: [productSummary] })
+  fetchProduct.mockResolvedValue({ kind: 'ok', product: productDetail })
+  createListing.mockResolvedValue({ kind: 'ok', listing: detail() })
+  updateListing.mockResolvedValue({ kind: 'ok', listing: detail() })
+  runListingAction.mockResolvedValue({ kind: 'ok', listing: detail({ state: 'published' }) })
+})
+
+async function openEditorForNewListing(user) {
+  await user.click(screen.getByRole('button', { name: 'Novo anúncio' }))
+  await user.click(await screen.findByRole('button', { name: 'Selecionar' }))
+}
+
+async function selectBothVariants(user) {
+  await user.click(await screen.findByRole('checkbox', { name: /HEI-9/ }))
+  await user.click(screen.getByRole('checkbox', { name: /HEI-10/ }))
+}
+
+describe('ManagementListings', () => {
+  it('lists, searches and filters by state', async () => {
+    const user = userEvent.setup()
+    render(<ManagementListings />)
+
+    expect(await screen.findByText('Faca Heineken')).toBeInTheDocument()
+    expect(screen.getByText('faca-heineken')).toBeInTheDocument()
+
+    await user.type(screen.getByLabelText('Buscar anúncios'), 'heineken')
+    await user.selectOptions(screen.getByLabelText('Situação'), 'draft')
+    await user.click(screen.getByRole('button', { name: 'Buscar' }))
+
+    await waitFor(() => {
+      expect(fetchListings).toHaveBeenLastCalledWith(
+        expect.objectContaining({ q: 'heineken', state: 'draft', page: 1 }),
+      )
+    })
+  })
+
+  it('shows an authorization error', async () => {
+    fetchListings.mockResolvedValue({ kind: 'denied', status: 403 })
+    render(<ManagementListings />)
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Acesso administrativo negado.',
+    )
+  })
+
+  it('ignores a late list response after switching users', async () => {
+    const first = deferred()
+    const second = deferred()
+    fetchListings.mockReset()
+    fetchListings
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise)
+    auth.user = { id: 1, email: 'a@example.com', display_name: 'A' }
+
+    const { rerender } = render(<ManagementListings />)
+    auth.user = { id: 2, email: 'b@example.com', display_name: 'B' }
+    rerender(<ManagementListings key="user-b" />)
+
+    expect(fetchListings).toHaveBeenCalledTimes(2)
+    await act(async () => {
+      second.resolve(page([summary({ id: 2, slug: 'anuncio-b' })]))
+    })
+    expect(await screen.findByText('anuncio-b')).toBeInTheDocument()
+
+    await act(async () => {
+      first.resolve(page([summary({ id: 1, slug: 'anuncio-a' })]))
+    })
+    expect(screen.queryByText('anuncio-a')).not.toBeInTheDocument()
+  })
+
+  it('saves offer and commercial limit per SKU', async () => {
+    const user = userEvent.setup()
+    render(<ManagementListings />)
+
+    await openEditorForNewListing(user)
+    await selectBothVariants(user)
+    await user.click(screen.getByRole('tab', { name: 'Preço e limite' }))
+
+    await user.type(
+      screen.getByLabelText('Preço de oferta (HEI-9)'), '299,90',
+    )
+    await user.type(
+      screen.getByLabelText('Limite comercial de unidades (HEI-9)'), '2',
+    )
+    await user.click(screen.getByRole('button', { name: 'Salvar rascunho' }))
+
+    await waitFor(() => expect(createListing).toHaveBeenCalledTimes(1))
+    const payload = createListing.mock.calls[0][0]
+    expect(payload.product).toBe(1)
+    expect(payload.variants).toEqual([
+      { variant: 3, offer_price: '299.90', commercial_limit: 2, sort_order: 0 },
+      { variant: 4, offer_price: null, commercial_limit: null, sort_order: 1 },
+    ])
+    expect(await screen.findByText('Rascunho criado.')).toBeInTheDocument()
+  })
+
+  it('blocks an offer at or above the base price before calling the API', async () => {
+    const user = userEvent.setup()
+    render(<ManagementListings />)
+
+    await openEditorForNewListing(user)
+    await user.click(await screen.findByRole('checkbox', { name: /HEI-9/ }))
+    await user.click(screen.getByRole('tab', { name: 'Preço e limite' }))
+    await user.type(
+      screen.getByLabelText('Preço de oferta (HEI-9)'), '400,00',
+    )
+    await user.click(screen.getByRole('button', { name: 'Salvar rascunho' }))
+
+    expect(
+      await screen.findByText('A oferta deve ser menor que o preço-base.'),
+    ).toBeInTheDocument()
+    expect(createListing).not.toHaveBeenCalled()
+  })
+
+  it('shows a server validation error without losing the draft', async () => {
+    const user = userEvent.setup()
+    createListing.mockResolvedValue({
+      kind: 'validation',
+      status: 400,
+      fields: { offer_price: ['A oferta deve ser menor que o preço-base.'] },
+    })
+    render(<ManagementListings />)
+
+    await openEditorForNewListing(user)
+    await user.click(await screen.findByRole('checkbox', { name: /HEI-9/ }))
+    await user.click(screen.getByRole('tab', { name: 'Preço e limite' }))
+    await user.type(
+      screen.getByLabelText('Preço de oferta (HEI-9)'), '299,90',
+    )
+    await user.click(screen.getByRole('button', { name: 'Salvar rascunho' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'A oferta deve ser menor que o preço-base.',
+    )
+    expect(
+      screen.getByLabelText('Preço de oferta (HEI-9)'),
+    ).toHaveValue('299,90')
+  })
+
+  it('pauses and resumes an existing campaign', async () => {
+    const user = userEvent.setup()
+    fetchListings.mockResolvedValue(page([summary({ state: 'published' })]))
+    fetchListing.mockResolvedValue({
+      kind: 'ok',
+      status: 200,
+      listing: detail({
+        state: 'published',
+        editable: false,
+        published_at: '2026-12-15T13:00:00+00:00',
+      }),
+    })
+    runListingAction
+      .mockResolvedValueOnce({ kind: 'ok', listing: detail({ state: 'paused', editable: false }) })
+      .mockResolvedValueOnce({ kind: 'ok', listing: detail({ state: 'published', editable: false }) })
+    render(<ManagementListings />)
+
+    await user.click(await screen.findByRole('button', { name: 'Editar' }))
+    await user.click(await screen.findByRole('button', { name: 'Pausar' }))
+    await waitFor(() => {
+      expect(runListingAction).toHaveBeenCalledWith(1, 'pause')
+    })
+    expect(await screen.findByText('Anúncio pausado.')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Retomar' }))
+    await waitFor(() => {
+      expect(runListingAction).toHaveBeenLastCalledWith(1, 'resume')
+    })
+  })
+})

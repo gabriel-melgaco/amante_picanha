@@ -9,6 +9,7 @@ import { useProducts } from './hooks/useProducts.js'
 import { useCategories } from './hooks/useCategories.js'
 import { AuthProvider } from './auth/AuthContext.jsx'
 import HomePage from './pages/HomePage.jsx'
+import ListingDetail from './pages/ListingDetail.jsx'
 import AccountLogin from './pages/AccountLogin.jsx'
 import AccountSignup from './pages/AccountSignup.jsx'
 import VerifyEmail from './pages/VerifyEmail.jsx'
@@ -22,6 +23,8 @@ import Management from './pages/Management.jsx'
 import GoogleReturn from './pages/GoogleReturn.jsx'
 import PreCheckout from './pages/PreCheckout.jsx'
 import AccountPanel from './components/AccountPanel.jsx'
+
+const MOCK_CATALOG = (import.meta.env.VITE_USE_MOCKS ?? 'true') !== 'false'
 
 export default function App() {
   const { products, status, retry } = useProducts()
@@ -58,8 +61,10 @@ export default function App() {
     })
   }
 
+  // With the listings catalog, legacy cart slugs are kept untouched:
+  // no automatic migration and no pruning until an explicit decision.
   return (
-    <CartProvider products={products} productsLoaded={status === 'success'}>
+    <CartProvider products={products} productsLoaded={status === 'success' && MOCK_CATALOG}>
       <AuthProvider>
         <SvgDefs />
         {!adminRoute && (
@@ -86,6 +91,7 @@ export default function App() {
               />
             )}
           />
+          <Route path="/produto/:slug" element={<ListingDetail />} />
           <Route path="/account/login" element={<AccountLogin />} />
           <Route path="/account/signup" element={<AccountSignup />} />
           <Route path="/account/verify-email" element={<VerifyEmail />} />
@@ -104,6 +110,7 @@ export default function App() {
           <Route path="/management" element={<Management />} />
           <Route path="/management/categories" element={<Management />} />
           <Route path="/management/products" element={<Management />} />
+          <Route path="/management/listings" element={<Management />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
         <CartDialog status={status} onRetry={retry} />

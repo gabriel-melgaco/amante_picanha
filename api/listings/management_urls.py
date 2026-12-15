@@ -1,0 +1,34 @@
+from django.urls import path
+
+from . import views
+
+app_name = "listings_management"
+
+urlpatterns = [
+    path("", views.ManagementListingListView.as_view(), name="list"),
+    path(
+        "<int:listing_id>/",
+        views.ManagementListingDetailView.as_view(),
+        name="detail",
+    ),
+    path(
+        "<int:listing_id>/publish/",
+        views.ManagementListingActionView.as_view(action="publish"),
+        name="publish",
+    ),
+    path(
+        "<int:listing_id>/pause/",
+        views.ManagementListingActionView.as_view(action="pause"),
+        name="pause",
+    ),
+    path(
+        "<int:listing_id>/resume/",
+        views.ManagementListingActionView.as_view(action="resume"),
+        name="resume",
+    ),
+    path(
+        "<int:listing_id>/end/",
+        views.ManagementListingActionView.as_view(action="end"),
+        name="end",
+    ),
+]

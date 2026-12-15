@@ -1,0 +1,289 @@
+import { useEffect, useRef, useState } from 'react'
+import { useAuth } from '../auth/useAuth.js'
+import { fetchListings } from '../api/managementListings.js'
+import AuthAlert from '../components/AuthAlert.jsx'
+import FormField from '../components/FormField.jsx'
+import ListingEditor, { STATE_LABELS } from '../components/ListingEditor.jsx'
+import ProductEditorModal from '../components/ProductEditorModal.jsx'
+import { adminErrorMessage } from '../components/managementMessages.js'
+
+const PAGE_SIZE = 20
+
+function formatWindow(listing) {
+  if (!listing.starts_at && !listing.ends_at) return 'Sem janela'
+  const format = value => (
+    value ? new Date(value).toLocaleString('pt-BR') : 'sem fim'
+  )
+  return `${format(listing.starts_at)} → ${format(listing.ends_at)}`
+}
+
+export default function ManagementListings() {
+  const { refresh } = useAuth()
+  const [listings, setListings] = useState([])
+  const [list, setList] = useState({ count: 0, page: 1, pages: 0 })
+  const [query, setQuery] = useState('')
+  const [filterState, setFilterState] = useState('')
+  const [filters, setFilters] = useState({ q: '', state: '' })
+  const [page, setPage] = useState(1)
+  const [status, setStatus] = useState('loading')
+  const [loadError, setLoadError] = useState(null)
+  const [refreshing, setRefreshing] = useState(false)
+  const [attempt, setAttempt] = useState(0)
+  const [editor, setEditor] = useState(null)
+  const [editorBusy, setEditorBusy] = useState(false)
+  const request = useRef(null)
+  const mounted = useRef(true)
+
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+      request.current?.abort()
+    }
+  }, [])
+
+  useEffect(() => {
+    request.current?.abort()
+    const controller = new AbortController()
+    request.current = controller
+    setRefreshing(true)
+    fetchListings({
+      q: filters.q,
+      state: filters.state,
+      page,
+      pageSize: PAGE_SIZE,
+      signal: controller.signal,
+    }).then(
+      result => {
+        if (!mounted.current || controller.signal.aborted) return
+        setRefreshing(false)
+        if (result.kind === 'ok') {
+          setListings(result.listings)
+          setList({ count: result.count, page: result.page, pages: result.pages })
+          setStatus('ready')
+          setLoadError(null)
+          return
+        }
+        if (result.kind === 'aborted') return
+        setLoadError(result)
+        setStatus(current => (current === 'ready' ? 'ready' : 'error'))
+        if (result.kind === 'anonymous') refresh({ quiet: true })
+      },
+      () => {
+        if (!mounted.current || controller.signal.aborted) return
+        setRefreshing(false)
+        setLoadError({ kind: 'network' })
+        setStatus(current => (current === 'ready' ? 'ready' : 'error'))
+      },
+    )
+    return () => controller.abort()
+  }, [filters, page, attempt, refresh])
+
+  function reload() {
+    setAttempt(value => value + 1)
+  }
+
+  function closeEditor() {
+    setEditor(null)
+    setEditorBusy(false)
+  }
+
+  function search(event) {
+    event.preventDefault()
+    setFilters({ q: query.trim(), state: filterState })
+    setPage(1)
+  }
+
+  function clearSearch() {
+    setQuery('')
+    setFilterState('')
+    setFilters({ q: '', state: '' })
+    setPage(1)
+  }
+
+  const stateCounts = listings.reduce((counts, item) => {
+    counts[item.state] = (counts[item.state] ?? 0) + 1
+    return counts
+  }, {})
+
+  return (
+    <section className="account-section admin-listings" aria-labelledby="listings-title">
+      <div className="account-toolbar category-toolbar">
+        <div>
+          <p className="eyebrow">Catálogo</p>
+          <h2 id="listings-title">Anúncios</h2>
+          <p className="field-hint">
+            Um anúncio é uma campanha de um produto com variantes escolhidas.
+            Rascunhos não aparecem na vitrine.
+          </p>
+        </div>
+        <button
+          className="account-submit"
+          type="button"
+          onClick={() => setEditor({ key: Date.now(), id: null })}
+          disabled={Boolean(editor)}
+        >
+          Novo anúncio
+        </button>
+      </div>
+
+      <form className="account-form product-search" role="search" onSubmit={search}>
+        <FormField
+          id="listing-search"
+          label="Buscar anúncios"
+          type="search"
+          value={query}
+          onChange={event => setQuery(event.target.value)}
+          placeholder="Produto, slug ou categoria"
+          autoComplete="off"
+        />
+        <FormField
+          id="listing-filter-state"
+          label="Situação"
+          as="select"
+          value={filterState}
+          onChange={event => setFilterState(event.target.value)}
+        >
+          <option value="">Todas</option>
+          {Object.entries(STATE_LABELS).map(([value, label]) => (
+            <option key={value} value={value}>{label}</option>
+          ))}
+        </FormField>
+        <div className="account-actions">
+          <button className="account-secondary" type="submit">Buscar</button>
+          {(query || filterState || filters.q || filters.state) && (
+            <button
+              className="account-secondary"
+              type="button"
+              onClick={clearSearch}
+            >
+              Limpar
+            </button>
+          )}
+        </div>
+      </form>
+
+      {status === 'ready' && (
+        <div className="listing-summary" aria-live="polite">
+          <strong>{list.count}</strong> anúncio(s)
+          {Object.entries(stateCounts).map(([state, count]) => (
+            <span key={state} className={`listing-badge listing-badge--${state}`}>
+              {STATE_LABELS[state]}: {count}
+            </span>
+          ))}
+          <span className="field-hint">contagem da página atual</span>
+        </div>
+      )}
+
+      {status === 'loading' && (
+        <p className="account-pending" role="status">Carregando anúncios…</p>
+      )}
+      {status === 'error' && (
+        <>
+          <AuthAlert tone="error">{adminErrorMessage(loadError?.kind)}</AuthAlert>
+          <button className="account-secondary" type="button" onClick={reload}>
+            Tentar de novo
+          </button>
+        </>
+      )}
+
+      {status === 'ready' && listings.length === 0 && (
+        <p className="account-pending">
+          {filters.q || filters.state
+            ? 'Nenhum anúncio encontrado para estes filtros.'
+            : 'Nenhum anúncio cadastrado ainda.'}
+        </p>
+      )}
+
+      {status === 'ready' && listings.length > 0 && (
+        <>
+          <div className="product-table listing-table">
+            <div className="product-table-header" aria-hidden="true">
+              <span>Anúncio</span>
+              <span>Categoria</span>
+              <span>Variantes</span>
+              <span>Janela</span>
+              <span>Situação</span>
+              <span>Ações</span>
+            </div>
+            {listings.map(listing => (
+              <div className="product-row" key={listing.id}>
+                <div className="product-identity">
+                  <div className="product-identity__text">
+                    <strong>{listing.product.name}</strong>
+                    <span>{listing.slug}</span>
+                  </div>
+                </div>
+                <div className="product-category">
+                  <span>
+                    {listing.product.category.path
+                      || listing.product.category.name}
+                  </span>
+                  {!listing.product.category.effective_active && (
+                    <span className="category-blocked-reason">Bloqueada</span>
+                  )}
+                </div>
+                <p className="product-variant-count">
+                  <strong>{listing.variant_count}</strong>
+                  <span>{listing.variant_count === 1 ? 'variante' : 'variantes'}</span>
+                </p>
+                <p className="listing-window">{formatWindow(listing)}</p>
+                <span className={`listing-badge listing-badge--${listing.state}`}>
+                  {STATE_LABELS[listing.state]}
+                </span>
+                <div className="product-actions">
+                  <button
+                    className="account-secondary"
+                    type="button"
+                    onClick={() => setEditor({ key: Date.now(), id: listing.id })}
+                    disabled={Boolean(editor)}
+                  >
+                    Editar
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+          <div className="pagination">
+            <button
+              className="account-secondary"
+              type="button"
+              onClick={() => setPage(value => Math.max(1, value - 1))}
+              disabled={page <= 1 || refreshing}
+            >
+              Anterior
+            </button>
+            <span>
+              Página {list.page} de {Math.max(1, list.pages)} · {list.count} anúncio(s)
+            </span>
+            <button
+              className="account-secondary"
+              type="button"
+              onClick={() => setPage(value => value + 1)}
+              disabled={page >= list.pages || refreshing}
+            >
+              Próxima
+            </button>
+          </div>
+        </>
+      )}
+
+      {editor && (
+        <ProductEditorModal
+          title={editor.id ? 'Editar anúncio' : 'Novo anúncio'}
+          eyebrow="Anúncio"
+          onClose={closeEditor}
+          closeDisabled={editorBusy}
+          productPanel={(
+            <ListingEditor
+              key={editor.key}
+              listingId={editor.id}
+              onChanged={reload}
+              onBusyChange={setEditorBusy}
+            />
+          )}
+        />
+      )}
+    </section>
+  )
+}

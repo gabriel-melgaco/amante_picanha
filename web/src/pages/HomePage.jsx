@@ -3,10 +3,12 @@ import BackToTop from '../components/BackToTop.jsx'
 import Backdrop from '../components/Backdrop.jsx'
 import Catalog from '../components/Catalog.jsx'
 import Chapters from '../components/Chapters.jsx'
+import Collection from '../components/Collection.jsx'
 import HashScroller from '../components/HashScroller.jsx'
 import KnifeScene from '../components/KnifeScene.jsx'
 import Loader from '../components/Loader.jsx'
 import Socials from '../components/Socials.jsx'
+import { featuredProducts } from '../lib/catalog.js'
 
 export default function HomePage({
   products,
@@ -19,6 +21,7 @@ export default function HomePage({
 }) {
   const [sceneReady, setSceneReady] = useState(false)
   const [loaderGone, setLoaderGone] = useState(false)
+  const featured = featuredProducts(products)
 
   useEffect(() => {
     if (!sceneReady || loaderGone) return
@@ -37,6 +40,14 @@ export default function HomePage({
         ready={status === 'success' && categoriesStatus === 'success'}
       />
       <main id="story" />
+      {status === 'success' && featured.length > 0 && (
+        <Collection
+          slug="destaques"
+          title="Destaques"
+          products={featured}
+          searchHit={search?.result}
+        />
+      )}
       <Catalog
         products={products}
         status={status}
