@@ -367,6 +367,39 @@ describe('ListingDetail', () => {
     }
   })
 
+  it('styles detail panels white with 3D depth and readable light-theme controls', async () => {
+    renderPage()
+
+    await screen.findByRole('heading', { name: 'Faca Heineken' })
+    expect(styles).toMatch(
+      /\.listing-media\{[^}]*background:linear-gradient\(150deg,#fff 0%,#f2ede3 100%\)/,
+    )
+    expect(styles).toMatch(
+      /\.listing-media\{[^}]*box-shadow:[^}]*#d9d2c5/,
+    )
+    expect(styles).toMatch(
+      /\.listing-media img\{[^}]*perspective\([^}]*filter:url\(#recorte-catalogo\)/,
+    )
+    expect(styles).toMatch(
+      /\.listing-info\{[^}]*background:linear-gradient\(155deg,#fff 0%,#f5f1e8 100%\)/,
+    )
+    expect(styles).toMatch(/\.listing-info\{[^}]*color-scheme:light/)
+    expect(styles).toMatch(
+      /\.listing-info\{[^}]*box-shadow:[^}]*#d9d2c5/,
+    )
+    expect(styles).toMatch(
+      /\.listing-variant-grid button\{[^}]*background:#fff[^}]*color:#16242f/,
+    )
+    expect(styles).toMatch(
+      /\.listing-variant-grid button\.is-selected\{[^}]*background:#e8f4fb/,
+    )
+    expect(styles).toMatch(/\.listing-info \.field-hint\{color:#516372\}/)
+    expect(styles).toMatch(/\.listing-info \.account-link\{color:#0e5f8e\}/)
+    expect(styles).toMatch(
+      /\.listing-price-values strong\{[^}]*color:#16242f/,
+    )
+  })
+
   it('reports a missing listing', async () => {
     fetchPublicListing.mockResolvedValue({ kind: 'not_found', status: 404 })
     renderPage()

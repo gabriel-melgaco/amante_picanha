@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useCart } from '../lib/CartContext.jsx'
 import { formatBRL } from '../lib/cart.js'
@@ -8,11 +9,33 @@ import { formatBRL } from '../lib/cart.js'
 export default function ProductCard({ product, position, inert }) {
   const { add } = useCart()
   const isListing = Boolean(product.listing)
+  const [loadedSrc, setLoadedSrc] = useState(null)
+  const [failedSrc, setFailedSrc] = useState(null)
+  const src = product.image ?? null
+  const loaded = Boolean(src) && loadedSrc === src
+  const failed = Boolean(src) && failedSrc === src
 
   return (
-    <article className="card" data-position={position} inert={inert}>
-      {product.image ? (
-        <img loading="lazy" src={product.image} alt="" width="760" height="760" />
+    <article
+      className={isListing ? 'card card--listing' : 'card'}
+      data-position={position}
+      inert={inert}
+    >
+      {src && !failed ? (
+        <div className="card-media">
+          {!loaded && (
+            <span className="card-media__loading" aria-hidden="true" />
+          )}
+          <img
+            loading="lazy"
+            src={src}
+            alt=""
+            width="760"
+            height="760"
+            onLoad={() => setLoadedSrc(src)}
+            onError={() => setFailedSrc(src)}
+          />
+        </div>
       ) : (
         <div className="card-media card-media--empty" aria-hidden="true">
           Sem foto

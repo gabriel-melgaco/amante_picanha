@@ -1,9 +1,13 @@
-import { render, screen } from '@testing-library/react'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { describe, expect, it } from 'vitest'
 import { CartProvider } from '../lib/CartContext.jsx'
 import { featuredProducts } from '../lib/catalog.js'
 import Collection from './Collection.jsx'
+
+const styles = readFileSync(resolve(process.cwd(), 'src/styles.css'), 'utf8')
 
 function listingProduct(overrides = {}) {
   return {
@@ -56,6 +60,77 @@ describe('listing catalog', () => {
     expect(
       screen.getByText('Preços e disponibilidade sujeitos a confirmação.'),
     ).toBeInTheDocument()
+  })
+
+  it('styles listing cards white with 3D depth and keeps line items distinct', () => {
+    const { container } = renderCollection([listingProduct()])
+    const card = container.querySelector('article.card')
+
+    expect(card).toHaveClass('card--listing')
+    expect(card).not.toHaveClass('card--mock')
+    expect(screen.getByText('Sem foto')).toBeInTheDocument()
+
+    expect(styles).toMatch(
+      /\.card\.card--listing\{[^}]*linear-gradient\(150deg,#fff/,
+    )
+    expect(styles).toMatch(
+      /\.card\.card--listing\{[^}]*box-shadow:[^}]*rgba/,
+    )
+    expect(styles).toMatch(
+      /@media\(prefers-reduced-motion:no-preference\)\{\s*\.card\.card--listing:hover\{[^}]*perspective\(/,
+    )
+    expect(styles).toMatch(
+      /#destaques\{[^}]*width:min\(1380px,calc\(100% - 12vw\)\)[^}]*margin-inline:auto/,
+    )
+  })
+
+  it('shows a shimmer until the listing image loads', () => {
+    const { container } = renderCollection([
+      listingProduct({ image: '/media/faca-times.png' }),
+    ])
+    const media = container.querySelector('.card-media')
+    const img = media.querySelector('img')
+
+    expect(media.querySelector('.card-media__loading')).toBeInTheDocument()
+    expect(screen.queryByText('Sem foto')).not.toBeInTheDocument()
+
+    fireEvent.load(img)
+
+    expect(media.querySelector('.card-media__loading')).not.toBeInTheDocument()
+    expect(img).toHaveAttribute('src', '/media/faca-times.png')
+    expect(styles).toMatch(/\.card-media__loading\{[^}]*background:linear-gradient\(100deg/)
+    expect(styles).toMatch(
+      /@media \(prefers-reduced-motion:no-preference\)\{\s*\.card-media__loading\{animation:product-thumb-shimmer/,
+    )
+  })
+
+  it('falls back to Sem foto when the listing image fails', () => {
+    const { container } = renderCollection([
+      listingProduct({ image: '/media/broken.png' }),
+    ])
+    const img = container.querySelector('.card-media img')
+
+    fireEvent.error(img)
+
+    const media = container.querySelector('.card-media')
+    expect(media).toHaveTextContent('Sem foto')
+    expect(media.querySelector('img')).toBeNull()
+    expect(media.querySelector('.card-media__loading')).toBeNull()
+  })
+
+  it('keeps the legacy catalog card without listing 3D styling', () => {
+    renderCollection([
+      listingProduct({
+        listing: false,
+        image: null,
+        detail: 'Unidade',
+        discountPercent: null,
+        basePrice: null,
+        variantCount: 1,
+      }),
+    ])
+
+    expect(screen.getByRole('article')).not.toHaveClass('card--listing')
   })
 
   it('marks a sold out listing without a purchase path', () => {
