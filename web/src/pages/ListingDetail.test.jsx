@@ -249,6 +249,33 @@ describe('ListingDetail', () => {
     )
   })
 
+  it('marks a sold out variant with a muted red treatment when selected', async () => {
+    const user = userEvent.setup()
+    renderPage()
+
+    const available = await screen.findByRole('button', { name: /9 polegadas/ })
+    const soldOut = screen.getByRole('button', { name: /10 polegadas/ })
+    expect(available).not.toHaveClass('is-sold-out')
+    expect(soldOut).toHaveClass('is-sold-out')
+
+    await user.click(soldOut)
+    expect(soldOut).toHaveClass('is-selected')
+    expect(soldOut).toHaveClass('is-sold-out')
+    expect(within(soldOut).getByText('Esgotado')).toBeInTheDocument()
+    expect(styles).toMatch(
+      /\.listing-variant-grid button\.is-sold-out\{[^}]*border-color:rgba\(161,38,38,\.4\)[^}]*background:rgba\(161,38,38,\.06\)/,
+    )
+    expect(styles).toMatch(
+      /\.listing-variant-grid button\.is-sold-out\.is-selected\{[^}]*border-color:#a12626[^}]*background:rgba\(161,38,38,\.14\)/,
+    )
+    expect(styles).toMatch(
+      /\.listing-variant-grid button\.is-sold-out \.listing-variant-thumb\{[^}]*opacity:\.55/,
+    )
+    expect(styles).toMatch(
+      /\.listing-variant-grid button\.is-sold-out small\{[^}]*color:#a12626/,
+    )
+  })
+
   it('marks the selected variant visually and accessibly', async () => {
     const user = userEvent.setup()
     renderPage()
@@ -476,7 +503,10 @@ describe('ListingDetail', () => {
       /\.listing-media\{[^}]*box-shadow:[^}]*#d9d2c5/,
     )
     expect(styles).toMatch(
-      /\.listing-media img\{[^}]*perspective\([^}]*filter:url\(#recorte-catalogo\)/,
+      /\.listing-media img\{[^}]*perspective\([^}]*filter:none[^}]*box-shadow:/,
+    )
+    expect(styles).not.toMatch(
+      /\.listing-media img\{[^}]*url\(#recorte-catalogo\)/,
     )
     expect(styles).toMatch(
       /\.listing-info\{[^}]*background:linear-gradient\(155deg,#fff 0%,#f5f1e8 100%\)/,

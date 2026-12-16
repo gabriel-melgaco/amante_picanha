@@ -147,7 +147,12 @@ export default function ListingDetail() {
                     <button
                       key={item.id}
                       type="button"
-                      className={item.id === variant?.id ? 'is-selected' : undefined}
+                      className={
+                        [
+                          item.id === variant?.id && 'is-selected',
+                          item.sold_out && 'is-sold-out',
+                        ].filter(Boolean).join(' ') || undefined
+                      }
                       aria-pressed={item.id === variant?.id}
                       onClick={() => setSelected(item.id)}
                     >

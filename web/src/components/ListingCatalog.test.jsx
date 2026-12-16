@@ -84,6 +84,20 @@ describe('listing catalog', () => {
     )
   })
 
+  it('uses CSS elevation instead of SVG filter on 3D listing images', () => {
+    renderCollection([listingProduct({ image: '/media/faca.jpg' })])
+
+    expect(styles).toMatch(
+      /\.card--listing \.card-media img\{[^}]*filter:none[^}]*box-shadow:/,
+    )
+    expect(styles).not.toMatch(
+      /\.card--listing \.card-media img\{[^}]*url\(#recorte-catalogo\)/,
+    )
+    expect(styles).not.toMatch(
+      /\.card--listing:hover \.card-media img\{[^}]*url\(#recorte-catalogo\)/,
+    )
+  })
+
   it('shows a shimmer until the listing image loads', () => {
     const { container } = renderCollection([
       listingProduct({ image: '/media/faca-times.png' }),
