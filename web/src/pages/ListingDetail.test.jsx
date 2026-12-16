@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Link, MemoryRouter, Route, Routes } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -495,6 +495,48 @@ describe('ListingDetail', () => {
     expect(styles).toMatch(/\.listing-info \.account-link\{color:#0e5f8e\}/)
     expect(styles).toMatch(
       /\.listing-price-values strong\{[^}]*color:#16242f/,
+    )
+  })
+
+  it('darkens the shared header while scrolling the listing page', async () => {
+    const { unmount } = renderPage()
+    await screen.findByRole('heading', { name: 'Faca Heineken' })
+
+    try {
+      expect(document.body).not.toHaveClass('listing-scrolled')
+
+      Object.defineProperty(window, 'scrollY', {
+        value: 120,
+        configurable: true,
+      })
+      fireEvent.scroll(window)
+      expect(document.body).toHaveClass('listing-scrolled')
+
+      Object.defineProperty(window, 'scrollY', {
+        value: 0,
+        configurable: true,
+      })
+      fireEvent.scroll(window)
+      expect(document.body).not.toHaveClass('listing-scrolled')
+
+      Object.defineProperty(window, 'scrollY', {
+        value: 120,
+        configurable: true,
+      })
+      fireEvent.scroll(window)
+      expect(document.body).toHaveClass('listing-scrolled')
+
+      unmount()
+      expect(document.body).not.toHaveClass('listing-scrolled')
+    } finally {
+      Object.defineProperty(window, 'scrollY', {
+        value: 0,
+        configurable: true,
+      })
+    }
+
+    expect(styles).toMatch(
+      /body\.listing-scrolled nav\{[^}]*background:rgba\(16,28,38,\.96\)/,
     )
   })
 

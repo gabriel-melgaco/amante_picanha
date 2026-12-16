@@ -29,6 +29,21 @@ export default function ListingDetail() {
   const [texts, setTexts] = useState({})
 
   useEffect(() => {
+    const updateHeader = () => {
+      document.body.classList.toggle(
+        'listing-scrolled',
+        window.scrollY > 24,
+      )
+    }
+    updateHeader()
+    window.addEventListener('scroll', updateHeader, { passive: true })
+    return () => {
+      window.removeEventListener('scroll', updateHeader)
+      document.body.classList.remove('listing-scrolled')
+    }
+  }, [slug])
+
+  useEffect(() => {
     const controller = new AbortController()
     setState(current => ({
       ...current,
