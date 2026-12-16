@@ -83,10 +83,18 @@ describe('listing catalog', () => {
       /\.card\.card--listing\{[^}]*box-shadow:[^}]*rgba/,
     )
     expect(styles).toMatch(
-      /@media\(prefers-reduced-motion:no-preference\)\{\s*\.card\.card--listing:hover\{[^}]*perspective\(/,
+      /@media\(prefers-reduced-motion:no-preference\)\{\s*\.card\.card--listing:not\(\[data-position="left"\]\):not\(\[data-position="right"\]\):hover\{[^}]*perspective\(/,
     )
     expect(styles).toMatch(
       /#destaques\{[^}]*width:min\(1380px,calc\(100% - 12vw\)\)[^}]*margin-inline:auto/,
+    )
+  })
+
+  it('does not lift lateral carousel cards on hover', () => {
+    expect(styles).not.toMatch(/\.card\.card--listing:hover\{/)
+    expect(styles).not.toMatch(/\.card--listing:hover \.card-media img\{/)
+    expect(styles).toMatch(
+      /\.card--listing:not\(\[data-position="left"\]\):not\(\[data-position="right"\]\):hover \.card-media img\{/,
     )
   })
 

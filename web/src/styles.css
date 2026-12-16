@@ -565,8 +565,8 @@ body.dialog-open{overflow:hidden}
 .card--listing h3 a:focus-visible,.card--listing .product-more:focus-visible{outline:2px solid #1b6f9c;outline-offset:3px}
 @media(hover:hover) and (pointer:fine){
   @media(prefers-reduced-motion:no-preference){
-    .card.card--listing:hover{transform:perspective(1100px) translateY(-.45rem) rotateX(1.6deg);box-shadow:0 1px 0 rgba(255,255,255,.9) inset,0 13px 0 -3px #d9d2c5,0 22px 0 -7px #b9b0a1,0 34px 48px rgba(3,9,15,.5)}
-    .card--listing:hover .card-media img{transform:perspective(1000px) rotateX(1.6deg) translateY(-.5rem);box-shadow:0 24px 20px rgb(3 10 16 / .38)}
+    .card.card--listing:not([data-position="left"]):not([data-position="right"]):hover{transform:perspective(1100px) translateY(-.45rem) rotateX(1.6deg);box-shadow:0 1px 0 rgba(255,255,255,.9) inset,0 13px 0 -3px #d9d2c5,0 22px 0 -7px #b9b0a1,0 34px 48px rgba(3,9,15,.5)}
+    .card--listing:not([data-position="left"]):not([data-position="right"]):hover .card-media img{transform:perspective(1000px) rotateX(1.6deg) translateY(-.5rem);box-shadow:0 24px 20px rgb(3 10 16 / .38)}
   }
 }
 @media (prefers-reduced-motion:reduce){
