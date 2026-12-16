@@ -3,6 +3,7 @@ import { resetAuthApiForTests } from './accounts.js'
 import {
   ENDPOINTS,
   createListing,
+  deleteListing,
   fetchListing,
   fetchListingOperation,
   fetchListings,
@@ -102,6 +103,31 @@ describe('management listings API', () => {
       '/api/management/listings/?q=faca&state=draft&page=1&page_size=20',
       expect.objectContaining({ method: 'GET' }),
     )
+  })
+
+  it('filters listing groups and deletes an ended listing', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({
+      count: 0,
+      page: 1,
+      page_size: 20,
+      pages: 0,
+      results: [],
+    }))
+    const grouped = await fetchListings({ group: 'ended', page: 1 })
+    expect(grouped.kind).toBe('ok')
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/management/listings/?group=ended&page=1&page_size=20',
+      expect.objectContaining({ method: 'GET' }),
+    )
+
+    queueCsrf()
+    fetchMock.mockResolvedValueOnce(jsonResponse({ deleted: true, id: 1 }))
+    const deleted = await deleteListing(1)
+    expect(deleted).toEqual({ kind: 'ok', status: 200 })
+    const [path, options] = fetchMock.mock.calls[2]
+    expect(path).toBe('/api/management/listings/1/')
+    expect(options.method).toBe('DELETE')
+    expect(options.headers['X-CSRFToken']).toBe('tok-1')
   })
 
   it('rejects an invalid list payload', async () => {

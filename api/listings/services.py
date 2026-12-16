@@ -1120,6 +1120,76 @@ def resume_listing(listing_id, *, now=None, operation_id=None):
         )
 
 
+def republish_listing(listing_id, *, now=None, operation_id=None):
+    now = now or timezone.now()
+    signature = _action_intent_signature("republish", listing_id)
+    with transaction.atomic():
+        listing = _lock_listing(listing_id)
+        replay, operation = _operation_receipt(
+            listing, "republish", operation_id, signature
+        )
+        if replay is not None:
+            return replay
+        if listing.state != Listing.State.ENDED:
+            raise ListingConflict(
+                "listing_state_conflict",
+                "Somente anúncios encerrados podem ser publicados novamente.",
+            )
+        starts = listing.starts_at
+        ends = listing.ends_at
+        if ends is not None and ends <= now:
+            starts = now
+            ends = None
+        if starts is None:
+            starts = now
+        _window(starts, ends)
+        _ensure_product_eligible(listing.product)
+        _ensure_publishable_variants(listing)
+        _ensure_publishable_options(listing)
+        if _overlaps(listing, starts, ends):
+            raise ListingConflict(
+                "listing_overlap",
+                "Já existe uma campanha deste produto neste período.",
+            )
+        listing.starts_at = starts
+        listing.ends_at = ends
+        listing.state = (
+            Listing.State.SCHEDULED
+            if starts > now
+            else Listing.State.PUBLISHED
+        )
+        if listing.published_at is None:
+            listing.published_at = now
+        if listing.state == Listing.State.PUBLISHED:
+            _mark_exposed(listing, now)
+        return _finish_operation(
+            listing,
+            "republish",
+            operation,
+            fields=[
+                "state",
+                "starts_at",
+                "ends_at",
+                "published_at",
+                "exposed_at",
+            ],
+            intent_signature=signature,
+        )
+
+
+def delete_listing(listing_id):
+    with transaction.atomic():
+        listing = _lock_listing(listing_id)
+        if listing.state != Listing.State.ENDED:
+            raise ListingConflict(
+                "listing_state_conflict",
+                "Somente anúncios encerrados podem ser excluídos.",
+            )
+        deleted_id = listing.pk
+        listing.delete()
+        return deleted_id
+
+
 def end_listing(listing_id, *, operation_id=None):
     now = timezone.now()
     signature = _action_intent_signature("end", listing_id)

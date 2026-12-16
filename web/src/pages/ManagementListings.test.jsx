@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ManagementListings from './ManagementListings.jsx'
@@ -15,6 +15,7 @@ vi.mock('../api/managementListings.js', () => ({
   fetchListingOperation: vi.fn(),
   createListing: vi.fn(),
   updateListing: vi.fn(),
+  deleteListing: vi.fn(),
   runListingAction: vi.fn(),
 }))
 
@@ -28,6 +29,7 @@ const OPERATION = '99999999-9999-4999-8999-999999999999'
 
 import {
   createListing,
+  deleteListing,
   fetchListing,
   fetchListingOperation,
   fetchListings,
@@ -192,6 +194,7 @@ beforeEach(() => {
   fetchProduct.mockResolvedValue({ kind: 'ok', product: productDetail })
   createListing.mockResolvedValue({ kind: 'ok', listing: detail() })
   updateListing.mockResolvedValue({ kind: 'ok', listing: detail() })
+  deleteListing.mockResolvedValue({ kind: 'ok', status: 200 })
   runListingAction.mockResolvedValue({ kind: 'ok', listing: detail({ state: 'published' }) })
 })
 
@@ -210,22 +213,29 @@ async function selectBothVariants(user) {
 }
 
 describe('ManagementListings', () => {
-  it('lists, searches and filters by state', async () => {
+  it('lists, searches and switches between listing tabs', async () => {
     const user = userEvent.setup()
     render(<ManagementListings />)
 
     expect(await screen.findByText('Faca Heineken')).toBeInTheDocument()
     expect(screen.getByText('faca-heineken')).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'Publicados' }))
+      .toHaveAttribute('aria-selected', 'true')
+    expect(fetchListings).toHaveBeenCalledWith(
+      expect.objectContaining({ group: 'published', page: 1 }),
+    )
 
     await user.type(screen.getByLabelText('Buscar anúncios'), 'heineken')
-    await user.selectOptions(screen.getByLabelText('Situação'), 'draft')
+    await user.click(screen.getByRole('tab', { name: 'Rascunhos' }))
     await user.click(screen.getByRole('button', { name: 'Buscar' }))
 
     await waitFor(() => {
       expect(fetchListings).toHaveBeenLastCalledWith(
-        expect.objectContaining({ q: 'heineken', state: 'draft', page: 1 }),
+        expect.objectContaining({ q: 'heineken', group: 'drafts', page: 1 }),
       )
     })
+    expect(screen.getByRole('tab', { name: 'Rascunhos' }))
+      .toHaveAttribute('aria-selected', 'true')
   })
 
   it('shows an authorization error', async () => {
@@ -1117,6 +1127,79 @@ describe('ManagementListings', () => {
     ).toBeInTheDocument()
     expect(createListing).toHaveBeenCalledTimes(1)
     expect(runListingAction).not.toHaveBeenCalled()
+  })
+
+  it('offers to republish an ended listing', async () => {
+    const user = userEvent.setup()
+    fetchListings.mockResolvedValue(page([summary({ state: 'published' })]))
+    fetchListing.mockResolvedValue({
+      kind: 'ok',
+      status: 200,
+      listing: detail({ state: 'published', editable: false }),
+    })
+    runListingAction
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        listing: detail({ state: 'ended', editable: false }),
+      })
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        listing: detail({ state: 'published', editable: false }),
+      })
+    render(<ManagementListings />)
+
+    await user.click(await screen.findByRole('button', { name: 'Editar' }))
+    await user.click(await screen.findByRole('button', { name: 'Encerrar' }))
+    expect(await screen.findByRole('button', { name: 'Publicar novamente' }))
+      .toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Excluir' })).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Publicar novamente' }))
+    await waitFor(() => {
+      expect(runListingAction).toHaveBeenLastCalledWith(
+        1, 'republish', expect.objectContaining({ operationId: OPERATION }),
+      )
+    })
+    expect(await screen.findByText('Anúncio publicado novamente.'))
+      .toBeInTheDocument()
+  })
+
+  it('confirms deletion of an ended listing and closes the editor', async () => {
+    const user = userEvent.setup()
+    fetchListings.mockResolvedValue(page([summary({ state: 'ended' })]))
+    fetchListing.mockResolvedValue({
+      kind: 'ok',
+      status: 200,
+      listing: detail({ state: 'ended', editable: false }),
+    })
+    render(<ManagementListings />)
+
+    await user.click(await screen.findByRole('button', { name: 'Editar' }))
+    await user.click(await screen.findByRole('button', { name: 'Excluir' }))
+    const confirmation = screen.getByRole('group', {
+      name: 'Confirmar exclusão do anúncio',
+    })
+    expect(confirmation).toHaveTextContent(
+      'Excluir “Faca Heineken”? Esta ação não pode ser desfeita.',
+    )
+    await user.click(within(confirmation).getByRole('button', { name: 'Cancelar' }))
+    expect(deleteListing).not.toHaveBeenCalled()
+    expect(screen.queryByRole('group', {
+      name: 'Confirmar exclusão do anúncio',
+    })).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Excluir' }))
+    const confirmAgain = screen.getByRole('group', {
+      name: 'Confirmar exclusão do anúncio',
+    })
+    await user.click(within(confirmAgain).getByRole('button', {
+      name: 'Confirmar exclusão',
+    }))
+    await waitFor(() => expect(deleteListing).toHaveBeenCalledWith(1))
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+    expect(fetchListings).toHaveBeenCalledTimes(2)
   })
 
   it('pauses and resumes an existing campaign', async () => {

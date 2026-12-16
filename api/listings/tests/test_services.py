@@ -5,15 +5,22 @@ from django.test import TestCase
 from django.utils import timezone
 
 from categories.services import create_category
-from listings.models import Listing, ListingOption, ListingVariant
+from listings.models import (
+    Listing,
+    ListingOperation,
+    ListingOption,
+    ListingVariant,
+)
 from listings.services import (
     ListingConflict,
     ListingNotFound,
     ListingValidationError,
     create_listing,
+    delete_listing,
     end_listing,
     pause_listing,
     publish_listing,
+    republish_listing,
     resume_listing,
     update_listing,
 )
@@ -366,6 +373,53 @@ class ListingServiceTests(TestCase):
                 expected_version=listing.version,
             )
         self.assertEqual(caught.exception.code, "listing_not_editable")
+
+    def test_republish_ended_listing_restarts_expired_window(self):
+        listing = self.draft()
+        publish_listing(listing.pk)
+        end_listing(listing.pk)
+        Listing.objects.filter(pk=listing.pk).update(
+            starts_at=timezone.now() - timedelta(days=3),
+            ends_at=timezone.now() - timedelta(days=1),
+        )
+        republished = republish_listing(listing.pk)
+        self.assertEqual(republished.state, Listing.State.PUBLISHED)
+        self.assertIsNone(republished.ends_at)
+        self.assertGreaterEqual(republished.starts_at, timezone.now() - timedelta(seconds=5))
+        self.assertIsNotNone(republished.published_at)
+
+    def test_republish_requires_ended_state_and_checks_overlap(self):
+        draft = self.draft()
+        with self.assertRaises(ListingConflict) as caught:
+            republish_listing(draft.pk)
+        self.assertEqual(caught.exception.code, "listing_state_conflict")
+
+        listing = self.draft()
+        publish_listing(listing.pk)
+        end_listing(listing.pk)
+        active = create_listing(
+            product_id=self.product.pk,
+            variants=[{"variant": self.variant.pk}],
+        )
+        publish_listing(active.pk)
+        with self.assertRaises(ListingConflict) as caught:
+            republish_listing(listing.pk)
+        self.assertEqual(caught.exception.code, "listing_overlap")
+
+    def test_delete_only_ended_listing_and_removes_it(self):
+        draft = self.draft()
+        with self.assertRaises(ListingConflict) as caught:
+            delete_listing(draft.pk)
+        self.assertEqual(caught.exception.code, "listing_state_conflict")
+        self.assertTrue(Listing.objects.filter(pk=draft.pk).exists())
+
+        publish_listing(draft.pk)
+        with self.assertRaises(ListingConflict):
+            delete_listing(draft.pk)
+        end_listing(draft.pk)
+        deleted_id = delete_listing(draft.pk)
+        self.assertEqual(deleted_id, draft.pk)
+        self.assertFalse(Listing.objects.filter(pk=draft.pk).exists())
 
     def test_update_replaces_variants_and_keeps_limits_independent(self):
         listing = self.draft()

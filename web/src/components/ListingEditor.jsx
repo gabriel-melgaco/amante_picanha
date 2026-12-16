@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import {
   createListing,
+  deleteListing,
   fetchListing,
   fetchListingOperation,
   runListingAction,
@@ -49,6 +50,7 @@ const ACTION_MESSAGES = {
   publish: 'Anúncio publicado.',
   pause: 'Anúncio pausado.',
   resume: 'Anúncio retomado.',
+  republish: 'Anúncio publicado novamente.',
   end: 'Anúncio encerrado.',
 }
 
@@ -118,6 +120,7 @@ export default function ListingEditor({
   userId = null,
   initialPending = null,
   onChanged,
+  onDeleted,
   onBusyChange,
   onPendingChange,
 }) {
@@ -146,6 +149,7 @@ export default function ListingEditor({
   const [formErrors, setFormErrors] = useState({})
   const [alert, setAlert] = useState(null)
   const [pending, setPending] = useState(false)
+  const [confirmDelete, setConfirmDelete] = useState(false)
   const [uncertain, setUncertain] = useState(restoredPending ?? null)
   const [reconciled, setReconciled] = useState(false)
   const [receiptConfirmed, setReceiptConfirmed] = useState(false)
@@ -675,6 +679,56 @@ export default function ListingEditor({
     } finally {
       if (mounted.current) setPending(false)
     }
+  }
+
+  async function handleDelete() {
+    if (pending || !listing) return
+    setPending(true)
+    setAlert(null)
+    let result
+    try {
+      result = await deleteListing(listing.id)
+    } catch {
+      result = { kind: 'uncertain', status: 0 }
+    }
+    if (!mounted.current) return
+    if (result.kind === 'ok' || result.kind === 'not_found') {
+      setPending(false)
+      setConfirmDelete(false)
+      onDeleted?.(listing.id)
+      return
+    }
+    if (isIndeterminate(result)) {
+      let check
+      try {
+        check = await fetchListing(listing.id)
+      } catch {
+        check = { kind: 'network' }
+      }
+      if (!mounted.current) return
+      setPending(false)
+      if (check.kind === 'not_found') {
+        setConfirmDelete(false)
+        onDeleted?.(listing.id)
+        return
+      }
+      if (check.kind === 'ok') {
+        setAlert({
+          tone: 'error',
+          text: 'Não foi possível excluir o anúncio. Ele continua cadastrado.',
+        })
+        return
+      }
+      setAlert({
+        tone: 'error',
+        text:
+          'Não foi possível confirmar a exclusão. Atualize a lista antes de '
+          + 'tentar novamente.',
+      })
+      return
+    }
+    setPending(false)
+    handleFailure(result)
   }
 
   function receiptMatches(uncertainState, operation) {
@@ -1211,6 +1265,7 @@ export default function ListingEditor({
         </section>
       )}
 
+      {!(confirmDelete && listing?.state === 'ended' && !uncertain) && (
       <div className="account-actions listing-editor__actions">
         {uncertain ? (
           <>
@@ -1294,9 +1349,59 @@ export default function ListingEditor({
                 </button>
               </>
             )}
+            {listing?.state === 'ended' && (
+              <>
+                <button
+                  className="account-submit"
+                  type="button"
+                  onClick={() => handleAction('republish')}
+                  disabled={pending}
+                >
+                  Publicar novamente
+                </button>
+                <button
+                  className="account-secondary listing-delete-button"
+                  type="button"
+                  onClick={() => setConfirmDelete(true)}
+                  disabled={pending}
+                >
+                  Excluir
+                </button>
+              </>
+            )}
           </>
         )}
       </div>
+      )}
+      {confirmDelete && listing?.state === 'ended' && !uncertain && (
+        <div
+          className="listing-confirm"
+          role="group"
+          aria-label="Confirmar exclusão do anúncio"
+        >
+          <p>
+            Excluir “{listing.product.name}”? Esta ação não pode ser desfeita.
+          </p>
+          <div className="account-actions">
+            <button
+              className="account-secondary"
+              type="button"
+              onClick={() => setConfirmDelete(false)}
+              disabled={pending}
+            >
+              Cancelar
+            </button>
+            <button
+              className="account-submit listing-danger"
+              type="button"
+              onClick={handleDelete}
+              disabled={pending}
+            >
+              {pending ? 'Excluindo…' : 'Confirmar exclusão'}
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

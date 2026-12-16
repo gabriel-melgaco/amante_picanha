@@ -14,7 +14,7 @@ export const ENDPOINTS = {
 }
 
 export const STATES = ['draft', 'scheduled', 'published', 'paused', 'ended']
-export const ACTIONS = ['publish', 'pause', 'resume', 'end']
+export const ACTIONS = ['publish', 'pause', 'resume', 'republish', 'end']
 
 const PRICE_MAX = '9999999999.99'
 
@@ -282,6 +282,7 @@ async function mutate(path, method, payload, { signal } = {}) {
 export async function fetchListings({
   q = '',
   state = '',
+  group = '',
   featured = '',
   operationId = '',
   page = 1,
@@ -291,6 +292,7 @@ export async function fetchListings({
   const query = new URLSearchParams()
   if (q) query.set('q', q)
   if (state) query.set('state', state)
+  if (group) query.set('group', group)
   if (featured !== '') query.set('featured', String(featured))
   if (operationId) query.set('operation_id', operationId)
   if (page) query.set('page', String(page))
@@ -375,6 +377,19 @@ export async function updateListing(id, payload, { signal } = {}) {
   if (result.kind) return result
   if (validListing(result.data?.listing)) {
     return { kind: 'ok', status: result.status, listing: result.data.listing }
+  }
+  return { kind: 'invalid_response', status: result.status }
+}
+
+export async function deleteListing(id, { signal } = {}) {
+  const result = await mutate(ENDPOINTS.listing(id), 'DELETE', undefined, { signal })
+  if (result.kind) return result
+  if (
+    result.ok
+    && result.data?.deleted === true
+    && result.data?.id === id
+  ) {
+    return { kind: 'ok', status: result.status }
   }
   return { kind: 'invalid_response', status: result.status }
 }

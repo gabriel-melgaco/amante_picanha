@@ -38,9 +38,11 @@ from .services import (
     ListingNotFound,
     ListingValidationError,
     create_listing,
+    delete_listing,
     end_listing,
     pause_listing,
     publish_listing,
+    republish_listing,
     resume_listing,
     update_listing,
 )
@@ -49,7 +51,18 @@ ACTIONS = {
     "publish": publish_listing,
     "pause": pause_listing,
     "resume": resume_listing,
+    "republish": republish_listing,
     "end": end_listing,
+}
+
+LISTING_GROUPS = {
+    "published": (
+        Listing.State.SCHEDULED,
+        Listing.State.PUBLISHED,
+        Listing.State.PAUSED,
+    ),
+    "drafts": (Listing.State.DRAFT,),
+    "ended": (Listing.State.ENDED,),
 }
 
 
@@ -98,6 +111,9 @@ class ManagementListingListView(View):
         state = request.GET.get("state", "").strip()
         if state and state not in Listing.State.values:
             return field_error_response({"state": ["Estado inválido."]})
+        group = request.GET.get("group", "").strip()
+        if group and group not in LISTING_GROUPS:
+            return field_error_response({"group": ["Grupo inválido."]})
         featured, error = _query_bool(request, "featured")
         if error is not None:
             return field_error_response(error)
@@ -116,6 +132,8 @@ class ManagementListingListView(View):
         listings = management_list_queryset()
         if state:
             listings = listings.filter(state=state)
+        if group:
+            listings = listings.filter(state__in=LISTING_GROUPS[group])
         if featured is not None:
             listings = listings.filter(featured=featured)
         if operation:
@@ -168,7 +186,7 @@ class ManagementListingListView(View):
 
 
 class ManagementListingDetailView(View):
-    http_method_names = ["get", "patch"]
+    http_method_names = ["get", "patch", "delete"]
 
     def dispatch(self, request, *args, **kwargs):
         return _admin_dispatch(self, request, *args, **kwargs)
@@ -180,6 +198,18 @@ class ManagementListingDetailView(View):
                 404, "listing_not_found", "Anúncio não encontrado."
             )
         return private_json({"listing": serialize_management(listing)})
+
+    def delete(self, request, listing_id):
+        try:
+            deleted_id = delete_listing(listing_id)
+        except (
+            ListingValidationError,
+            ListingNotFound,
+            ListingConflict,
+            DatabaseError,
+        ) as exc:
+            return _service_error(exc)
+        return private_json({"deleted": True, "id": deleted_id})
 
     def patch(self, request, listing_id):
         data, error = parse_json_object(request)

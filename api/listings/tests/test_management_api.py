@@ -472,5 +472,109 @@ class ManagementListingAPITests(ListingsAPITestCase):
 
     def test_unknown_method_is_refused(self):
         listing = self.create_draft()
-        response = self.delete(self.listing_url(listing["id"]))
+        response = self.put_json(self.listing_url(listing["id"]), {})
         self.assertEqual(response.status_code, 405)
+
+    def test_republish_ended_listing_with_receipt_replay(self):
+        listing = self.create_draft()
+        self.post_json(self.action_url(listing["id"], "publish"), {})
+        self.post_json(self.action_url(listing["id"], "end"), {})
+        operation = "77777777-7777-4777-8777-777777777777"
+        response = self.post_json(
+            self.action_url(listing["id"], "republish"),
+            {"operation_id": operation},
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(response.json()["listing"]["state"], "published")
+
+        replay = self.post_json(
+            self.action_url(listing["id"], "republish"),
+            {"operation_id": operation},
+        )
+        self.assertEqual(replay.status_code, 200)
+        self.assertEqual(replay.json()["listing"]["state"], "published")
+        receipt = self.client.get(
+            f"{self.list_url}operations/{operation}/"
+        ).json()["operation"]
+        self.assertEqual(receipt["action"], "republish")
+        self.assertEqual(
+            ListingOperation.objects.filter(operation_id=operation).count(), 1
+        )
+
+        draft = self.create_draft(
+            product=self.make_product(category=self.category, name="Rascunho"),
+            variants=[],
+        )
+        response = self.post_json(
+            self.action_url(draft["id"], "republish"), {}
+        )
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()["code"], "listing_state_conflict")
+
+    def test_delete_only_ended_listing_and_require_csrf(self):
+        listing = self.create_draft()
+        response = self.delete(self.listing_url(listing["id"]))
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()["code"], "listing_state_conflict")
+        self.assertTrue(Listing.objects.filter(pk=listing["id"]).exists())
+
+        self.post_json(self.action_url(listing["id"], "publish"), {})
+        response = self.delete(self.listing_url(listing["id"]))
+        self.assertEqual(response.status_code, 409)
+        self.assertTrue(Listing.objects.filter(pk=listing["id"]).exists())
+
+        self.post_json(self.action_url(listing["id"], "end"), {})
+        response = self.client.delete(self.listing_url(listing["id"]))
+        self.assertEqual(response.status_code, 403)
+        self.assertTrue(Listing.objects.filter(pk=listing["id"]).exists())
+
+        response = self.delete(self.listing_url(listing["id"]))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {
+            "deleted": True,
+            "id": listing["id"],
+        })
+        self.assertFalse(Listing.objects.filter(pk=listing["id"]).exists())
+        response = self.delete(self.listing_url(listing["id"]))
+        self.assertEqual(response.status_code, 404)
+
+    def test_list_group_filters(self):
+        draft = self.create_draft(variants=[{"variant": self.variant.pk}])
+        other_product = self.make_product(
+            category=self.category, name="Publicado"
+        )
+        other_variant = self.make_variant(
+            other_product, sku="PUB-1", base_price="50.00"
+        )
+        published = self.create_draft(
+            product=other_product,
+            variants=[{"variant": other_variant.pk}],
+        )
+        self.post_json(self.action_url(published["id"], "publish"), {})
+        ended_product = self.make_product(
+            category=self.category, name="Encerrado"
+        )
+        ended_variant = self.make_variant(
+            ended_product, sku="END-1", base_price="60.00"
+        )
+        ended = self.create_draft(
+            product=ended_product,
+            variants=[{"variant": ended_variant.pk}],
+        )
+        self.post_json(self.action_url(ended["id"], "publish"), {})
+        self.post_json(self.action_url(ended["id"], "end"), {})
+
+        for group, expected_id in (
+            ("published", published["id"]),
+            ("drafts", draft["id"]),
+            ("ended", ended["id"]),
+        ):
+            response = self.client.get(f"{self.list_url}?group={group}")
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(
+                [item["id"] for item in response.json()["results"]],
+                [expected_id],
+            )
+
+        response = self.client.get(f"{self.list_url}?group=bogus")
+        self.assertEqual(response.status_code, 400)

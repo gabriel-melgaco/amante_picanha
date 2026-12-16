@@ -10,6 +10,11 @@ import ProductEditorModal from '../components/ProductEditorModal.jsx'
 import { adminErrorMessage } from '../components/managementMessages.js'
 
 const PAGE_SIZE = 20
+const LISTING_TABS = [
+  { id: 'published', label: 'Publicados' },
+  { id: 'drafts', label: 'Rascunhos' },
+  { id: 'ended', label: 'Encerrados' },
+]
 
 function formatWindow(listing) {
   if (!listing.starts_at && !listing.ends_at) return 'Sem janela'
@@ -27,8 +32,7 @@ export default function ManagementListings() {
   const [listings, setListings] = useState([])
   const [list, setList] = useState({ count: 0, page: 1, pages: 0 })
   const [query, setQuery] = useState('')
-  const [filterState, setFilterState] = useState('')
-  const [filters, setFilters] = useState({ q: '', state: '' })
+  const [filters, setFilters] = useState({ q: '', group: 'published' })
   const [page, setPage] = useState(1)
   const [status, setStatus] = useState('loading')
   const [loadError, setLoadError] = useState(null)
@@ -54,7 +58,7 @@ export default function ManagementListings() {
     setRefreshing(true)
     fetchListings({
       q: filters.q,
-      state: filters.state,
+      group: filters.group,
       page,
       pageSize: PAGE_SIZE,
       signal: controller.signal,
@@ -102,16 +106,24 @@ export default function ManagementListings() {
 
   function search(event) {
     event.preventDefault()
-    setFilters({ q: query.trim(), state: filterState })
+    setFilters(current => ({ ...current, q: query.trim() }))
     setPage(1)
   }
 
   function clearSearch() {
     setQuery('')
-    setFilterState('')
-    setFilters({ q: '', state: '' })
+    setFilters(current => ({ ...current, q: '' }))
     setPage(1)
   }
+
+  function selectGroup(group) {
+    setFilters(current => ({ ...current, group }))
+    setPage(1)
+  }
+
+  const activeTab = (
+    LISTING_TABS.find(tab => tab.id === filters.group) ?? LISTING_TABS[0]
+  )
 
   const stateCounts = listings.reduce((counts, item) => {
     counts[item.state] = (counts[item.state] ?? 0) + 1
@@ -149,6 +161,24 @@ export default function ManagementListings() {
         </AuthAlert>
       )}
 
+      <div
+        className="listing-tabs"
+        role="tablist"
+        aria-label="Situação dos anúncios"
+      >
+        {LISTING_TABS.map(tab => (
+          <button
+            key={tab.id}
+            type="button"
+            role="tab"
+            aria-selected={filters.group === tab.id}
+            onClick={() => selectGroup(tab.id)}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
       <form className="account-form product-search" role="search" onSubmit={search}>
         <FormField
           id="listing-search"
@@ -159,21 +189,9 @@ export default function ManagementListings() {
           placeholder="Produto, slug ou categoria"
           autoComplete="off"
         />
-        <FormField
-          id="listing-filter-state"
-          label="Situação"
-          as="select"
-          value={filterState}
-          onChange={event => setFilterState(event.target.value)}
-        >
-          <option value="">Todas</option>
-          {Object.entries(STATE_LABELS).map(([value, label]) => (
-            <option key={value} value={value}>{label}</option>
-          ))}
-        </FormField>
         <div className="account-actions">
           <button className="account-secondary" type="submit">Buscar</button>
-          {(query || filterState || filters.q || filters.state) && (
+          {(query || filters.q) && (
             <button
               className="account-secondary"
               type="button"
@@ -211,9 +229,9 @@ export default function ManagementListings() {
 
       {status === 'ready' && listings.length === 0 && (
         <p className="account-pending">
-          {filters.q || filters.state
-            ? 'Nenhum anúncio encontrado para estes filtros.'
-            : 'Nenhum anúncio cadastrado ainda.'}
+          {filters.q
+            ? `Nenhum anúncio encontrado em ${activeTab.label.toLowerCase()}.`
+            : `Nenhum anúncio em ${activeTab.label.toLowerCase()}.`}
         </p>
       )}
 
@@ -319,6 +337,10 @@ export default function ManagementListings() {
               userId={user?.id}
               initialPending={pendingOperation}
               onChanged={reload}
+              onDeleted={() => {
+                closeEditor()
+                reload()
+              }}
               onBusyChange={setEditorBusy}
               onPendingChange={setPendingOperation}
             />

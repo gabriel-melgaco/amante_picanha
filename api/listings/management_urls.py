@@ -32,6 +32,11 @@ urlpatterns = [
         name="resume",
     ),
     path(
+        "<int:listing_id>/republish/",
+        views.ManagementListingActionView.as_view(action="republish"),
+        name="republish",
+    ),
+    path(
         "<int:listing_id>/end/",
         views.ManagementListingActionView.as_view(action="end"),
         name="end",
