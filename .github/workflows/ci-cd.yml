@@ -40,7 +40,9 @@ jobs:
         working-directory: api
     services:
       postgres:
-        image: postgres:17-alpine
+        # Espelho oficial no ECR Público evita o 429 anônimo do Docker Hub
+        # em runners hospedados.
+        image: public.ecr.aws/docker/library/postgres:17-alpine
         env:
           POSTGRES_DB: amante_picanha
           POSTGRES_USER: amante
