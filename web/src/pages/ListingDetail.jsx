@@ -152,22 +152,30 @@ export default function ListingDetail() {
 
           {variant && (
             <div className="listing-price" aria-live="polite">
-              {variant.offer_price && variant.base_price && (
-                <span className="listing-base">
-                  {formatBRL(variant.base_price)}
-                </span>
-              )}
-              <strong>
-                {variant.effective_price
-                  ? formatBRL(variant.effective_price)
-                  : 'Preço indisponível'}
-              </strong>
-              {variant.discount_percent && (
-                <span className="product-discount">
-                  -{variant.discount_percent}%
-                </span>
-              )}
-              <span className={purchasable ? 'listing-available' : 'product-soldout'}>
+              <div className="listing-price-values">
+                {variant.offer_price && variant.base_price && (
+                  <span className="listing-base">
+                    {formatBRL(variant.base_price)}
+                  </span>
+                )}
+                <strong>
+                  {variant.effective_price
+                    ? formatBRL(variant.effective_price)
+                    : 'Preço indisponível'}
+                </strong>
+                {variant.discount_percent && (
+                  <span className="product-discount">
+                    -{variant.discount_percent}%
+                  </span>
+                )}
+              </div>
+              <span className={
+                blocked
+                  ? 'listing-status listing-status--unavailable'
+                  : purchasable
+                    ? 'listing-status listing-status--available'
+                    : 'listing-status listing-status--soldout'
+              }>
                 {blocked ? 'Indisponível' : purchasable ? 'Disponível' : 'Esgotado'}
               </span>
             </div>

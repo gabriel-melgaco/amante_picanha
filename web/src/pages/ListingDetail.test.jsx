@@ -1,6 +1,8 @@
-import { render, screen } from '@testing-library/react'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { Link, MemoryRouter, Route, Routes } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import ListingDetail from './ListingDetail.jsx'
 
@@ -9,6 +11,8 @@ vi.mock('../api/listings.js', () => ({
 }))
 
 import { fetchPublicListing } from '../api/listings.js'
+
+const styles = readFileSync(resolve(process.cwd(), 'src/styles.css'), 'utf8')
 
 function listing(overrides = {}) {
   return {
@@ -118,6 +122,121 @@ describe('ListingDetail', () => {
     ).toBeInTheDocument()
   })
 
+  it('keeps a 1600x1600 image inside the media panel with contained responsive CSS', async () => {
+    const image = {
+      url: '/media/faca-times-1600.png',
+      width: 1600,
+      height: 1600,
+    }
+    fetchPublicListing.mockResolvedValue({
+      kind: 'ok',
+      listing: listing({
+        product: { ...listing().product, image },
+        variants: listing().variants.map((item, index) => ({
+          ...item,
+          image: index === 0 ? image : null,
+        })),
+      }),
+    })
+    const { container } = renderPage()
+
+    expect(
+      await screen.findByRole('heading', { name: 'Faca Heineken' }),
+    ).toBeInTheDocument()
+    const media = container.querySelector('.listing-media')
+    const img = media.querySelector('img')
+    expect(img).toHaveAttribute('src', image.url)
+    expect(img).toHaveAttribute('width', '1600')
+    expect(img).toHaveAttribute('height', '1600')
+    expect(media).toContainElement(img)
+    expect(media.parentElement).toHaveClass('listing-layout')
+    expect(container.querySelector('.listing-info')).toBeInTheDocument()
+
+    expect(styles).toMatch(
+      /\.listing-media\{[^}]*aspect-ratio:1;max-height:min\(72vh,32rem\)/,
+    )
+    expect(styles).toMatch(
+      /\.listing-media img\{[^}]*width:100%;height:auto;max-width:100%;max-height:100%;object-fit:contain/,
+    )
+    expect(styles).toMatch(
+      /\.listing-layout\{[^}]*grid-template-columns:minmax\(0,[^)]*\) minmax\(0,[^)]*\)/,
+    )
+    expect(styles).toMatch(
+      /@media\(max-width:820px\)\{\s*\.listing-layout\{grid-template-columns:minmax\(0,1fr\)\}/,
+    )
+    expect(styles).toMatch(/\.listing-variant-grid button\{[^}]*min-width:0/)
+  })
+
+  it('renders a fallback panel when the listing has no image', async () => {
+    const { container } = renderPage()
+
+    await screen.findByRole('heading', { name: 'Faca Heineken' })
+    const media = container.querySelector('.listing-media')
+    expect(media).toHaveTextContent('Sem foto')
+    expect(media.querySelector('img')).toBeNull()
+    expect(container.querySelector('.listing-layout')).toContainElement(media)
+    expect(container.querySelector('.listing-info')).toBeInTheDocument()
+  })
+
+  it('separates price, discount and availability into aligned accessible groups', async () => {
+    const { container } = renderPage()
+
+    await screen.findByRole('heading', { name: 'Faca Heineken' })
+    const price = container.querySelector('.listing-price')
+    const values = price.querySelector('.listing-price-values')
+    expect(within(values).getByText('R$ 329,90')).toHaveClass('listing-base')
+    expect(within(values).getByText('R$ 299,90')).toBeInTheDocument()
+    expect(within(values).getByText('-9.09%')).toHaveClass('product-discount')
+    const availability = within(price).getByText('Disponível')
+    expect(availability).toHaveClass('listing-status--available')
+    expect(values).not.toContainElement(availability)
+    expect(styles).toMatch(/\.listing-status--available\{/)
+    expect(styles).toMatch(/\.listing-status--soldout\{/)
+    expect(styles).toMatch(/\.listing-status--unavailable\{/)
+  })
+
+  it('marks the selected variant visually and accessibly', async () => {
+    const user = userEvent.setup()
+    renderPage()
+
+    const first = await screen.findByRole('button', { name: /9 polegadas/ })
+    const second = screen.getByRole('button', { name: /10 polegadas/ })
+    expect(first).toHaveAttribute('aria-pressed', 'true')
+    expect(first).toHaveClass('is-selected')
+    expect(second).toHaveAttribute('aria-pressed', 'false')
+    expect(second).not.toHaveClass('is-selected')
+
+    await user.click(second)
+    expect(second).toHaveAttribute('aria-pressed', 'true')
+    expect(second).toHaveClass('is-selected')
+    expect(first).toHaveAttribute('aria-pressed', 'false')
+    expect(first).not.toHaveClass('is-selected')
+  })
+
+  it('keeps a sold out listing visible without a purchase button', async () => {
+    const base = listing().variants[0]
+    fetchPublicListing.mockResolvedValue({
+      kind: 'ok',
+      listing: listing({
+        sold_out: true,
+        variants: [
+          { ...base, available: false, sold_out: true },
+        ],
+      }),
+    })
+    const { container } = renderPage()
+
+    expect(await screen.findAllByText('Esgotado')).not.toHaveLength(0)
+    expect(container.querySelector('.listing-status--soldout')).toHaveTextContent('Esgotado')
+    expect(screen.getByRole('button', { name: /9 polegadas/ })).toBeVisible()
+    expect(
+      screen.queryByRole('button', { name: /comprar|carrinho/i }),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.getByText('Compra online ainda não disponível para este anúncio.'),
+    ).toBeInTheDocument()
+  })
+
   it('shows the historical notice for a paused campaign', async () => {
     fetchPublicListing.mockResolvedValue({
       kind: 'ok',
@@ -165,6 +284,7 @@ describe('ListingDetail', () => {
     renderPage()
 
     expect(await screen.findByText('Indisponível')).toBeInTheDocument()
+    expect(screen.getByText('Indisponível')).toHaveClass('listing-status--unavailable')
     expect(screen.queryByText('Disponível')).not.toBeInTheDocument()
   })
 
@@ -187,16 +307,64 @@ describe('ListingDetail', () => {
         },
       }),
     })
-    renderPage()
+    const { container } = renderPage()
 
     expect(
       await screen.findByText(/indisponível no momento/i),
     ).toBeInTheDocument()
     expect(screen.queryByText(/R\$/, { selector: 'strong' })).not.toBeInTheDocument()
     expect(screen.queryByText(/Escolha a variante/)).not.toBeInTheDocument()
+    expect(container.querySelector('.listing-media img')).toBeNull()
+    expect(container.querySelector('.listing-media')).toHaveTextContent('Sem foto')
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
+    expect(screen.queryByRole('radio')).not.toBeInTheDocument()
     expect(
       screen.queryByRole('button', { name: /comprar|carrinho/i }),
     ).not.toBeInTheDocument()
+  })
+
+  it('navigates catalog to detail, switches variant and returns without console errors', async () => {
+    const user = userEvent.setup()
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    try {
+      render(
+        <MemoryRouter initialEntries={['/']}>
+          <Routes>
+            <Route
+              path="/"
+              element={(
+                <>
+                  <h1>Catálogo</h1>
+                  <Link to="/produto/faca-times">Abrir anúncio</Link>
+                </>
+              )}
+            />
+            <Route path="/produto/:slug" element={<ListingDetail />} />
+          </Routes>
+        </MemoryRouter>,
+      )
+
+      await user.click(screen.getByRole('link', { name: 'Abrir anúncio' }))
+      expect(
+        await screen.findByRole('heading', { name: 'Faca Heineken' }),
+      ).toBeInTheDocument()
+      expect(fetchPublicListing).toHaveBeenCalledWith(
+        'faca-times',
+        expect.anything(),
+      )
+
+      await user.click(screen.getByRole('button', { name: /10 polegadas/ }))
+      expect(screen.getAllByText('Esgotado').length).toBeGreaterThan(0)
+
+      await user.click(screen.getByRole('link', { name: 'Voltar ao catálogo' }))
+      expect(
+        await screen.findByRole('heading', { name: 'Catálogo' }),
+      ).toBeInTheDocument()
+      expect(errorSpy).not.toHaveBeenCalled()
+    } finally {
+      errorSpy.mockRestore()
+    }
   })
 
   it('reports a missing listing', async () => {
