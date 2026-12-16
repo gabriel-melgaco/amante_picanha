@@ -4,9 +4,9 @@ import { useCart } from '../lib/CartContext.jsx'
 import { formatBRL } from '../lib/cart.js'
 
 /**
- * @param {{ product: import('../data/mock-products.js').Product & { listing?: boolean, soldOut?: boolean, discountPercent?: string|null }, position?: 'center'|'right'|'left'|'back', inert?: boolean, onSelect?: () => void }} props
+ * @param {{ product: import('../data/mock-products.js').Product & { listing?: boolean, soldOut?: boolean, discountPercent?: string|null }, position?: 'center'|'right'|'left'|'back', inert?: boolean, collectionSlug?: string, onSelect?: () => void }} props
  */
-export default function ProductCard({ product, position, inert, onSelect }) {
+export default function ProductCard({ product, position, inert, collectionSlug, onSelect }) {
   const { add } = useCart()
   const isListing = Boolean(product.listing)
   const [loadedSrc, setLoadedSrc] = useState(null)
@@ -14,6 +14,9 @@ export default function ProductCard({ product, position, inert, onSelect }) {
   const src = product.image ?? null
   const loaded = Boolean(src) && loadedSrc === src
   const failed = Boolean(src) && failedSrc === src
+  const detailState = collectionSlug
+    ? { catalogHit: { slug: collectionSlug, productSlug: product.slug } }
+    : undefined
 
   function handleSelect(event) {
     event.preventDefault()
@@ -52,7 +55,7 @@ export default function ProductCard({ product, position, inert, onSelect }) {
         <small>{product.detail}</small>
         <h3>
           {isListing ? (
-            <Link to={`/produto/${product.slug}`}>{product.name}</Link>
+            <Link to={`/produto/${product.slug}`} state={detailState}>{product.name}</Link>
           ) : product.name}
         </h3>
         <div className="product-action">
@@ -66,7 +69,11 @@ export default function ProductCard({ product, position, inert, onSelect }) {
             product.soldOut ? (
               <span className="product-soldout">Esgotado</span>
             ) : (
-              <Link className="product-more" to={`/produto/${product.slug}`}>
+              <Link
+                className="product-more"
+                to={`/produto/${product.slug}`}
+                state={detailState}
+              >
                 Ver opções
               </Link>
             )

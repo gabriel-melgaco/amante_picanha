@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { Link, MemoryRouter, Route, Routes } from 'react-router-dom'
+import { Link, MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import ListingDetail from './ListingDetail.jsx'
 
@@ -79,6 +79,15 @@ function listing(overrides = {}) {
   }
 }
 
+function HomeProbe() {
+  const location = useLocation()
+  return (
+    <p data-testid="home-location">
+      {location.pathname}|{location.hash}|{JSON.stringify(location.state)}
+    </p>
+  )
+}
+
 function renderPage() {
   return render(
     <MemoryRouter initialEntries={['/produto/faca-heineken']}>
@@ -120,6 +129,53 @@ describe('ListingDetail', () => {
     expect(
       screen.getByText('Compra online ainda não disponível para este anúncio.'),
     ).toBeInTheDocument()
+  })
+
+  it('offers a back button beside the title returning to the exact home card', async () => {
+    const user = userEvent.setup()
+    render(
+      <MemoryRouter
+        initialEntries={[{
+          pathname: '/produto/faca-heineken',
+          state: {
+            catalogHit: { slug: 'destaques', productSlug: 'faca-heineken' },
+          },
+        }]}
+      >
+        <Routes>
+          <Route path="/produto/:slug" element={<ListingDetail />} />
+          <Route path="/" element={<HomeProbe />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    const title = await screen.findByRole('heading', { name: 'Faca Heineken' })
+    const heading = title.parentElement
+    expect(heading).toHaveClass('listing-heading')
+    const back = within(heading).getByRole('link', { name: 'Voltar' })
+    expect(back).toHaveClass('listing-back')
+    expect(back.querySelector('svg')).toBeInTheDocument()
+    expect(styles).toMatch(
+      /\.listing-heading\{[^}]*display:flex[^}]*align-items:center/,
+    )
+    expect(styles).toMatch(
+      /\.listing-back\{[^}]*min-height:44px[^}]*background:linear-gradient\(150deg,#fff/,
+    )
+
+    await user.click(back)
+
+    expect(await screen.findByTestId('home-location')).toHaveTextContent(
+      '/|#destaques|{"catalogHit":{"slug":"destaques","productSlug":"faca-heineken"}}',
+    )
+  })
+
+  it('falls back to the category carousel when the listing was opened directly', async () => {
+    const user = userEvent.setup()
+    renderPage()
+
+    await screen.findByRole('heading', { name: 'Faca Heineken' })
+    const back = screen.getByRole('link', { name: 'Voltar' })
+    expect(back).toHaveAttribute('href', '/#facas')
   })
 
   it('keeps a 1600x1600 image inside the media panel with contained responsive CSS', async () => {

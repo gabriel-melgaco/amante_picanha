@@ -150,6 +150,7 @@ export default function Collection({ slug, title, products, searchHit }) {
                     product={product}
                     position={position}
                     inert={position === 'back'}
+                    collectionSlug={slug}
                     onSelect={selectable ? () => setCurrent(index) : undefined}
                   />
                 )
@@ -166,7 +167,13 @@ export default function Collection({ slug, title, products, searchHit }) {
         </>
       ) : (
         <div className="grid">
-          {products.map(product => <ProductCard key={product.slug} product={product} />)}
+          {products.map(product => (
+            <ProductCard
+              key={product.slug}
+              product={product}
+              collectionSlug={slug}
+            />
+          ))}
         </div>
       )}
     </section>

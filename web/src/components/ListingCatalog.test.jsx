@@ -1,14 +1,15 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, useLocation } from 'react-router-dom'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { CartProvider } from '../lib/CartContext.jsx'
 import { featuredProducts } from '../lib/catalog.js'
 import Collection from './Collection.jsx'
 
 const styles = readFileSync(resolve(process.cwd(), 'src/styles.css'), 'utf8')
+const html = readFileSync(resolve(process.cwd(), 'index.html'), 'utf8')
 
 function listingProduct(overrides = {}) {
   return {
@@ -31,10 +32,16 @@ function listingProduct(overrides = {}) {
 }
 
 function CurrentPath() {
-  return <span data-testid="current-path">{useLocation().pathname}</span>
+  const location = useLocation()
+  return (
+    <>
+      <span data-testid="current-path">{location.pathname}</span>
+      <span data-testid="current-state">{JSON.stringify(location.state)}</span>
+    </>
+  )
 }
 
-function renderCollection(products) {
+function renderCollection(products, searchHit = null) {
   return render(
     <MemoryRouter>
       <CurrentPath />
@@ -43,7 +50,7 @@ function renderCollection(products) {
           slug="facas"
           title="Facas"
           products={products}
-          searchHit={null}
+          searchHit={searchHit}
         />
       </CartProvider>
     </MemoryRouter>,
@@ -98,9 +105,34 @@ describe('listing catalog', () => {
     )
   })
 
+  it('uses rustic slab headings and geometric body typography across the site', () => {
+    expect(styles).toMatch(/--font-display:'Roboto Slab',Georgia,serif/)
+    expect(styles).toMatch(/--font-body:'DM Sans',system-ui,sans-serif/)
+    expect(styles).toMatch(/body\{[^}]*font-family:var\(--font-body\)/)
+    expect(styles).toMatch(
+      /\.chap h1,\.chap h2,#catalog h2\{[^}]*font-family:var\(--font-display\)/,
+    )
+    expect(styles).not.toMatch(/Cormorant Garamond|Inter,system-ui/)
+    expect(html).toContain('family=DM+Sans:wght@400;500;700')
+    expect(html).toContain('family=Roboto+Slab:wght@700')
+  })
+
+  it('keeps 3D listing photos clipped inside the white card frame', () => {
+    expect(styles).toMatch(/\.card\.card--listing\{[^}]*overflow:hidden/)
+    expect(styles).toMatch(
+      /\.card--listing \.card-media\{[^}]*margin:[^}]*overflow:hidden[^}]*border-radius:/,
+    )
+    expect(styles).toMatch(
+      /\.card--listing \.card-media img\{[^}]*border-radius:inherit[^}]*transform:perspective\(/,
+    )
+  })
+
   it('uses CSS elevation instead of SVG filter on 3D listing images', () => {
     renderCollection([listingProduct({ image: '/media/faca.jpg' })])
 
+    expect(styles).toMatch(
+      /\.card--listing \.card-media\{[^}]*box-shadow:/,
+    )
     expect(styles).toMatch(
       /\.card--listing \.card-media img\{[^}]*filter:none[^}]*box-shadow:/,
     )
@@ -171,6 +203,46 @@ describe('listing catalog', () => {
     expect(
       screen.queryByRole('button', { name: /carrinho/i }),
     ).not.toBeInTheDocument()
+  })
+
+  it('passes the collection and listing when opening the detail page', async () => {
+    const user = userEvent.setup()
+    renderCollection([listingProduct()])
+
+    await user.click(screen.getByRole('link', { name: 'Ver opções' }))
+
+    expect(screen.getByTestId('current-path')).toHaveTextContent(
+      '/produto/faca-heineken',
+    )
+    expect(JSON.parse(screen.getByTestId('current-state').textContent)).toEqual({
+      catalogHit: { slug: 'facas', productSlug: 'faca-heineken' },
+    })
+  })
+
+  it('selects and scrolls to the exact listing card when returning from detail', async () => {
+    const scrollIntoView = vi.fn()
+    Element.prototype.scrollIntoView = scrollIntoView
+    try {
+      renderCollection(
+        [
+          listingProduct({ id: 1, slug: 'faca-a', name: 'Faca A' }),
+          listingProduct({ id: 2, slug: 'faca-b', name: 'Faca B' }),
+          listingProduct({ id: 3, slug: 'faca-c', name: 'Faca C' }),
+        ],
+        { slug: 'facas', productSlug: 'faca-b' },
+      )
+
+      await waitFor(() => {
+        expect(screen.getByRole('status')).toHaveTextContent('2 de 3')
+      })
+      expect(screen.getAllByRole('article')[1]).toHaveAttribute(
+        'data-position',
+        'center',
+      )
+      expect(scrollIntoView).toHaveBeenCalled()
+    } finally {
+      delete Element.prototype.scrollIntoView
+    }
   })
 
   it('rotates the carousel to a side card when it is clicked', async () => {

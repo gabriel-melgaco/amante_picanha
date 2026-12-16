@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { useLocation } from 'react-router-dom'
 import BackToTop from '../components/BackToTop.jsx'
 import Backdrop from '../components/Backdrop.jsx'
 import Catalog from '../components/Catalog.jsx'
@@ -21,7 +22,9 @@ export default function HomePage({
 }) {
   const [sceneReady, setSceneReady] = useState(false)
   const [loaderGone, setLoaderGone] = useState(false)
+  const location = useLocation()
   const featured = featuredProducts(products)
+  const catalogHit = location.state?.catalogHit ?? search?.result ?? null
 
   useEffect(() => {
     if (!sceneReady || loaderGone) return
@@ -45,14 +48,14 @@ export default function HomePage({
           slug="destaques"
           title="Destaques"
           products={featured}
-          searchHit={search?.result}
+          searchHit={catalogHit}
         />
       )}
       <Catalog
         products={products}
         status={status}
         retry={retry}
-        searchHit={search?.result}
+        searchHit={catalogHit}
         categories={categories}
         categoriesStatus={categoriesStatus}
         retryCategories={retryCategories}

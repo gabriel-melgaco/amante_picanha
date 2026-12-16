@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Link, useParams } from 'react-router-dom'
+import { Link, useLocation, useParams } from 'react-router-dom'
 import { fetchPublicListing } from '../api/listings.js'
 import { formatBRL } from '../lib/cart.js'
 
@@ -18,6 +18,7 @@ const ERRORS = {
 
 export default function ListingDetail() {
   const { slug } = useParams()
+  const location = useLocation()
   const [state, setState] = useState({
     status: 'loading',
     listing: null,
@@ -100,6 +101,15 @@ export default function ListingDetail() {
   }
 
   const listing = state.listing
+  const fromCatalog = location.state?.catalogHit
+  const backHit = fromCatalog?.slug
+    ? { slug: fromCatalog.slug, productSlug: listing.slug }
+    : listing.product.category?.slug
+      ? { slug: listing.product.category.slug, productSlug: listing.slug }
+      : null
+  const backTo = backHit
+    ? { pathname: '/', hash: `#${backHit.slug}` }
+    : '/'
   const variant = (
     listing.variants.find(item => item.id === selected)
     ?? listing.variants[0]
@@ -119,7 +129,20 @@ export default function ListingDetail() {
       <p className="eyebrow">
         {listing.product.category.path || listing.product.category.name}
       </p>
-      <h1 id="listing-title">{listing.product.name}</h1>
+      <div className="listing-heading">
+        <Link
+          className="listing-back"
+          to={backTo}
+          state={backHit ? { catalogHit: backHit } : undefined}
+        >
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M10 6 5 11l5 5" />
+            <path d="M5 11h8.5a5.5 5.5 0 0 1 5.5 5.5V19" />
+          </svg>
+          <span>Voltar</span>
+        </Link>
+        <h1 id="listing-title">{listing.product.name}</h1>
+      </div>
 
       {listing.notice && (
         <p className="listing-notice" role="status">{NOTICES[listing.notice]}</p>
