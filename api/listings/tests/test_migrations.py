@@ -7,6 +7,10 @@ from listings.models import Listing, ListingOption, ListingVariant
 INITIAL = ("listings", "0001_initial")
 OPERATIONS = ("listings", "0002_listingoperation_listing_operation_id_and_more")
 EXPOSURE = ("listings", "0003_listing_exposed_at_and_more")
+INTENT_SIGNATURE = (
+    "listings",
+    "0004_listingoperation_intent_signature_and_more",
+)
 
 
 class ListingMigrationTests(TestCase):
@@ -21,6 +25,12 @@ class ListingMigrationTests(TestCase):
     def test_exposure_migration_is_applied(self):
         executor = MigrationExecutor(connection)
         self.assertIn(EXPOSURE, executor.loader.applied_migrations)
+
+    def test_intent_signature_migration_is_applied(self):
+        executor = MigrationExecutor(connection)
+        self.assertIn(
+            INTENT_SIGNATURE, executor.loader.applied_migrations
+        )
 
     def test_migration_does_not_create_listings(self):
         self.assertEqual(Listing.objects.count(), 0)

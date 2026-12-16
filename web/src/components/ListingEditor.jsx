@@ -462,6 +462,9 @@ export default function ListingEditor({
         'Esta operação já foi usada em outra ação. Verifique o estado antes '
         + 'de tentar de novo.',
       not_found: 'Anúncio não encontrado.',
+      invalid_response:
+        'Resposta da gravação inválida ou incompleta. Não é possível '
+        + 'confirmar o commit; verifique o estado antes de tentar novamente.',
       uncertain: 'Não foi possível confirmar a gravação. Confira a lista antes de tentar de novo.',
     }
     setAlert({
@@ -471,8 +474,9 @@ export default function ListingEditor({
   }
 
   function persistPending(record) {
-    savePending(userId, record)
+    if (!savePending(userId, record)) return false
     onPendingChange?.(record)
+    return true
   }
 
   function clearPersistedPending() {
@@ -481,17 +485,40 @@ export default function ListingEditor({
   }
 
   function pendingRecord(mode, operationId, extra = {}) {
+    const snapshotListing = extra.snapshotListing !== undefined
+      ? extra.snapshotListing
+      : listing
+    const snapshotForm = extra.snapshotForm !== undefined
+      ? extra.snapshotForm
+      : form
+    const snapshotAvailable = extra.snapshotAvailable !== undefined
+      ? extra.snapshotAvailable
+      : available
+    const snapshotStep = extra.snapshotStep !== undefined
+      ? extra.snapshotStep
+      : step
     return {
       operationId,
       mode,
       action: extra.action ?? null,
-      listingId: extra.listingId ?? listing?.id ?? null,
-      baseVersion: extra.baseVersion ?? listing?.version ?? null,
-      form,
-      available,
-      listing,
-      step,
+      listingId: extra.listingId ?? snapshotListing?.id ?? null,
+      baseVersion: extra.baseVersion ?? snapshotListing?.version ?? null,
+      form: snapshotForm,
+      available: snapshotAvailable,
+      listing: snapshotListing,
+      step: snapshotStep,
     }
+  }
+
+  const STORAGE_ERROR =
+    'Não foi possível registrar a operação pendente neste navegador. '
+    + 'Nada foi enviado; o rascunho foi preservado. Libere o armazenamento '
+    + 'local e tente novamente.'
+
+  function isIndeterminate(result) {
+    return ['uncertain', 'timeout', 'network', 'invalid_response'].includes(
+      result.kind,
+    )
   }
 
   async function persist(operationOverride = null) {
@@ -514,9 +541,13 @@ export default function ListingEditor({
       savingExisting ? 'update' : 'create',
       operationId,
     )
-    // Persist before sending: navigation or reload during the request must
-    // keep the same operation key and form snapshot.
-    persistPending(record)
+    // Persist and verify read-back before sending: navigation or reload
+    // during the request must keep the same key and snapshot; otherwise fail
+    // closed without sending anything.
+    if (!persistPending(record)) {
+      setAlert({ tone: 'error', text: STORAGE_ERROR })
+      return null
+    }
     const writePayload = savingExisting
       ? {
         ...payload,
@@ -548,7 +579,7 @@ export default function ListingEditor({
       return result.listing
     }
     if (result.kind === 'aborted') return null
-    if (['uncertain', 'timeout', 'network'].includes(result.kind)) {
+    if (isIndeterminate(result)) {
       persistPending(record)
       setUncertain(record)
       setReconciled(false)
@@ -580,7 +611,11 @@ export default function ListingEditor({
     setPending(true)
     try {
       let current = listing
-      if (action === 'publish' && (!current || current.state === 'draft')) {
+      if (
+        !operationOverride
+        && action === 'publish'
+        && (!current || current.state === 'draft')
+      ) {
         const saved = await persist()
         if (!saved) return
         current = saved
@@ -589,12 +624,23 @@ export default function ListingEditor({
       const token = writeToken.current + 1
       writeToken.current = token
       const operationId = operationOverride ?? newOperationId()
+      const snapshotListing = current
+      const snapshotForm = formFromListing(current)
+      const snapshotAvailable = available.length
+        ? available
+        : availableFromProduct(current.variants ?? [])
       const record = pendingRecord('action', operationId, {
         action,
         listingId: current.id,
         baseVersion: current.version,
+        snapshotListing,
+        snapshotForm,
+        snapshotAvailable,
       })
-      persistPending(record)
+      if (!persistPending(record)) {
+        setAlert({ tone: 'error', text: STORAGE_ERROR })
+        return
+      }
       let result
       try {
         result = await runListingAction(current.id, action, { operationId })
@@ -615,7 +661,7 @@ export default function ListingEditor({
         return
       }
       if (result.kind === 'aborted') return
-      if (['uncertain', 'timeout', 'network'].includes(result.kind)) {
+      if (isIndeterminate(result)) {
         persistPending(record)
         setUncertain(record)
         setReconciled(false)

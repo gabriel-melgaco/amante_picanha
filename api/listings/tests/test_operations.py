@@ -40,6 +40,69 @@ class ListingOperationTests(TestCase):
         self.assertEqual(first.pk, second.pk)
         self.assertEqual(Listing.objects.count(), 1)
 
+    def test_create_replay_with_different_payload_conflicts(self):
+        operation = str(uuid.uuid4())
+        first = self.draft(operation_id=operation, featured=False)
+        with self.assertRaises(ListingConflict) as caught:
+            self.draft(operation_id=operation, featured=True)
+        self.assertEqual(caught.exception.code, "operation_conflict")
+        self.assertEqual(Listing.objects.count(), 1)
+        self.assertFalse(first.featured)
+        first.refresh_from_db()
+        self.assertFalse(first.featured)
+
+    def test_same_key_cannot_collide_between_create_and_transition(self):
+        listing = self.draft()
+        operation = str(uuid.uuid4())
+        publish_listing(listing.pk, operation_id=operation)
+        with self.assertRaises(ListingConflict) as caught:
+            create_listing(
+                product_id=self.product.pk,
+                variants=[{"variant": self.variant.pk}],
+                operation_id=operation,
+            )
+        self.assertEqual(caught.exception.code, "operation_conflict")
+        self.assertEqual(ListingOperation.objects.filter(operation_id=operation).count(), 1)
+
+        listing_b = self.draft()
+        create_operation = str(uuid.uuid4())
+        self.draft(operation_id=create_operation)
+        with self.assertRaises(ListingConflict) as caught:
+            publish_listing(listing_b.pk, operation_id=create_operation)
+        self.assertEqual(caught.exception.code, "operation_conflict")
+        self.assertEqual(
+            ListingOperation.objects.filter(operation_id=create_operation).count(), 1
+        )
+
+    def test_legacy_unsigned_receipt_is_not_considered_equivalent(self):
+        listing = self.draft()
+        operation = str(uuid.uuid4())
+        ListingOperation.objects.create(
+            listing=listing,
+            action="publish",
+            operation_id=operation,
+            intent_signature=None,
+        )
+        with self.assertRaises(ListingConflict) as caught:
+            publish_listing(listing.pk, operation_id=operation)
+        self.assertEqual(caught.exception.code, "operation_conflict")
+
+        create_listing_row = self.draft()
+        create_operation = str(uuid.uuid4())
+        ListingOperation.objects.create(
+            listing=create_listing_row,
+            action="create",
+            operation_id=create_operation,
+            intent_signature=None,
+        )
+        with self.assertRaises(ListingConflict) as caught:
+            create_listing(
+                product_id=self.product.pk,
+                variants=[{"variant": self.variant.pk}],
+                operation_id=create_operation,
+            )
+        self.assertEqual(caught.exception.code, "operation_conflict")
+
     def test_same_operation_with_another_product_conflicts(self):
         operation = str(uuid.uuid4())
         self.draft(operation_id=operation)
@@ -101,14 +164,33 @@ class ListingOperationTests(TestCase):
         self.assertEqual(receipt.action, "update")
         self.assertEqual(receipt.resulting_version, 1)
 
-        # Replaying the same receipt never re-applies over a newer edit.
+        # Replaying the same intent (same payload and base version) is a
+        # receipt hit, never a second application.
         second = update_listing(
             listing.pk,
-            {"featured": False, "sort_order": 9},
+            {"featured": True, "sort_order": 3},
             expected_version=0,
             operation_id=operation,
         )
         self.assertEqual(second.pk, first.pk)
+        listing.refresh_from_db()
+        self.assertTrue(listing.featured)
+        self.assertEqual(listing.sort_order, 3)
+        self.assertEqual(listing.version, 1)
+
+        # A divergent payload or base version with the same key is refused.
+        for changes, version in (
+            ({"featured": False, "sort_order": 9}, 0),
+            ({"featured": True, "sort_order": 3}, 1),
+        ):
+            with self.assertRaises(ListingConflict) as caught:
+                update_listing(
+                    listing.pk,
+                    changes,
+                    expected_version=version,
+                    operation_id=operation,
+                )
+            self.assertEqual(caught.exception.code, "operation_conflict")
         listing.refresh_from_db()
         self.assertTrue(listing.featured)
         self.assertEqual(listing.sort_order, 3)

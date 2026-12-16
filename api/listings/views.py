@@ -259,22 +259,11 @@ class ManagementListingOperationView(View):
         return _admin_dispatch(self, request, *args, **kwargs)
 
     def get(self, request, operation_id):
-        created = Listing.objects.filter(operation_id=operation_id).first()
-        if created is not None:
-            return private_json(
-                {
-                    "operation": {
-                        "operation_id": str(operation_id),
-                        "kind": "create",
-                        "action": "create",
-                        "listing_id": created.pk,
-                        "resulting_version": None,
-                    }
-                }
-            )
-        receipt = ListingOperation.objects.filter(
-            operation_id=operation_id
-        ).first()
+        receipt = (
+            ListingOperation.objects.select_related("listing")
+            .filter(operation_id=operation_id)
+            .first()
+        )
         if receipt is None:
             return error_response(
                 404,
@@ -285,7 +274,7 @@ class ManagementListingOperationView(View):
             {
                 "operation": {
                     "operation_id": str(operation_id),
-                    "kind": "action",
+                    "kind": "create" if receipt.action == "create" else "action",
                     "action": receipt.action,
                     "listing_id": receipt.listing_id,
                     "resulting_version": receipt.resulting_version,
@@ -383,11 +372,10 @@ def public_access(listing, now=None):
     )
     if active_state and not window_ended and eligible:
         return None, False
-    exposed = listing.exposed_at is not None
-    if active_state and not exposed and window_ended and eligible:
-        # It stayed active through the whole window while eligible.
-        exposed = True
-    if not exposed:
+    # Only a recorded exposure unlocks history. Never infer prior exposure
+    # from the current eligibility after the window ended: a product/category
+    # may have been inactive during the entire window and reactivated later.
+    if listing.exposed_at is None:
         return None
     if listing.state == Listing.State.ENDED or window_ended:
         return "ended", True

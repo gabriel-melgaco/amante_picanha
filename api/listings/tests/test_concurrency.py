@@ -7,7 +7,7 @@ from django.db import close_old_connections
 from django.test import TransactionTestCase
 
 from categories.services import create_category
-from listings.models import Listing, ListingVariant
+from listings.models import Listing, ListingOperation, ListingVariant
 from listings.services import (
     ListingConflict,
     ListingValidationError,
@@ -99,6 +99,89 @@ class ListingConcurrencyTests(TransactionTestCase):
 
         self.assertEqual(len(set(results)), 1)
         self.assertEqual(Listing.objects.count(), 1)
+
+    def test_same_create_operation_on_different_products_has_one_winner(self):
+        from products.services import create_product as make_product
+
+        other = make_product(name="Tábua concorrente", category=self.category.pk)
+        operation = str(uuid.uuid4())
+        barrier = threading.Barrier(2)
+
+        def create(product_id):
+            close_old_connections()
+            try:
+                barrier.wait(timeout=10)
+                try:
+                    listing = create_listing(
+                        product_id=product_id,
+                        variants=[],
+                        operation_id=operation,
+                    )
+                    return ("ok", listing.pk)
+                except ListingConflict:
+                    return ("conflict", None)
+            finally:
+                close_old_connections()
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            futures = [
+                executor.submit(create, self.product.pk),
+                executor.submit(create, other.pk),
+            ]
+            results = [future.result(timeout=30) for future in futures]
+
+        self.assertEqual(sorted(result[0] for result in results), ["conflict", "ok"])
+        winner = next(result[1] for result in results if result[0] == "ok")
+        self.assertEqual(Listing.objects.count(), 1)
+        self.assertEqual(
+            ListingOperation.objects.filter(operation_id=operation).count(), 1
+        )
+        receipt = ListingOperation.objects.get(operation_id=operation)
+        self.assertEqual(receipt.listing_id, winner)
+        self.assertEqual(receipt.action, "create")
+        self.assertIsNotNone(receipt.intent_signature)
+
+    def test_same_update_operation_with_divergent_payload_has_one_winner(self):
+        listing = create_listing(
+            product_id=self.product.pk,
+            variants=[{"variant": self.variant.pk}],
+        )
+        operation = str(uuid.uuid4())
+        barrier = threading.Barrier(2)
+
+        def edit(featured):
+            close_old_connections()
+            try:
+                barrier.wait(timeout=10)
+                try:
+                    update_listing(
+                        listing.pk,
+                        {"featured": featured},
+                        expected_version=0,
+                        operation_id=operation,
+                    )
+                    return "ok"
+                except ListingConflict:
+                    return "conflict"
+            finally:
+                close_old_connections()
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            futures = [
+                executor.submit(edit, True),
+                executor.submit(edit, False),
+            ]
+            results = [future.result(timeout=30) for future in futures]
+
+        self.assertEqual(sorted(results), ["conflict", "ok"])
+        listing.refresh_from_db()
+        self.assertEqual(listing.version, 1)
+        self.assertEqual(
+            ListingOperation.objects.filter(operation_id=operation).count(), 1
+        )
+        receipt = ListingOperation.objects.get(operation_id=operation)
+        self.assertEqual(receipt.action, "update")
+        self.assertEqual(receipt.resulting_version, 1)
 
     def test_stale_editor_cannot_overwrite(self):
         listing = create_listing(

@@ -50,6 +50,27 @@ ativado por opt-in explícito (`VITE_USE_MOCKS=true`).
 - Carrinho antigo (se houver slugs no `localStorage`): itens legados aparecem
   bloqueados e “Continuar compra” fica desabilitado, sem poda automática.
 
+## Exposição histórica e revisão de legado
+
+A migração `listings.0004` faz backfill de `exposed_at` apenas quando existe
+prova demonstrável no legado: campanha publicada imediatamente
+(`published_at >= starts_at` e janela aberta nesse instante), que o serviço
+validava e tornava pública na mesma transação. Campanhas agendadas, pausadas
+ou encerradas antes do início, ou sem exposição observada dentro da janela,
+permanecem com `exposed_at=NULL` e URL histórica fechada (404); nenhuma data
+é adivinhada.
+
+Para revisão operacional (somente leitura, sem alterar dados):
+
+```bash
+python manage.py revisar_exposicao_anuncios
+python manage.py revisar_exposicao_anuncios --json
+```
+
+O relatório lista os anúncios não-rascunho com `exposed_at` nulo. Só reabra
+um histórico após evidência externa demonstrável (por exemplo, registro de
+visita/publicação comprovado); o comando não altera o banco.
+
 ## Rollback
 
 Restaurar no `.env` ativo os valores anteriores (`VITE_USE_MOCKS=true`,

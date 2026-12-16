@@ -1,5 +1,7 @@
+import hashlib
+import json
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone as dt_timezone
 from decimal import ROUND_HALF_UP, Decimal
 
 from django.db import IntegrityError, transaction
@@ -199,15 +201,21 @@ def _window(starts_at, ends_at):
         )
 
 
-def _offer_price(value, base_price):
+def _parse_offer(value):
     if value is None:
         return None
     try:
-        parsed = normalize_base_price(value)
+        return normalize_base_price(value)
     except ProductValidationError as exc:
         raise ListingValidationError(
             {"offer_price": exc.fields.get("base_price", ["Oferta inválida."])}
         ) from exc
+
+
+def _offer_price(value, base_price):
+    parsed = _parse_offer(value)
+    if parsed is None:
+        return None
     if base_price is None:
         raise ListingValidationError(
             {
@@ -221,6 +229,28 @@ def _offer_price(value, base_price):
             {"offer_price": ["A oferta deve ser menor que o preço-base."]}
         )
     return parsed
+
+
+def _canonical_moment(value):
+    parsed = value if isinstance(value, datetime) else _moment(value, "starts_at")
+    if parsed is None:
+        return None
+    if timezone.is_aware(parsed):
+        parsed = parsed.astimezone(dt_timezone.utc)
+    return parsed.isoformat()
+
+
+def _hash_intent(payload):
+    encoded = json.dumps(
+        payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _action_intent_signature(action, listing_id):
+    return _hash_intent(
+        {"action": action, "target": {"listing_id": listing_id}}
+    )
 
 
 def effective_pricing(base_price, offer_price):
@@ -292,23 +322,12 @@ def _create_with_slug(product, operation_id=None, **values):
                     **values,
                 )
         except IntegrityError:
-            if operation_id is not None:
-                existing = Listing.objects.filter(
-                    operation_id=operation_id
-                ).first()
-                if existing is not None:
-                    if existing.product_id == product.pk:
-                        return existing
-                    raise ListingConflict(
-                        "operation_conflict",
-                        "Esta operação já foi usada em outro anúncio.",
-                    )
             suffix += 1
             if suffix > 1000:
                 raise
 
 
-def _replace_variants(listing, product, payload):
+def _canonical_variants(payload):
     if payload is None:
         payload = []
     if not isinstance(payload, list):
@@ -319,8 +338,7 @@ def _replace_variants(listing, product, payload):
         raise ListingValidationError(
             {"variants": [f"Selecione no máximo {MAX_VARIANTS} variantes."]}
         )
-
-    cleaned = []
+    entries = []
     seen = set()
     for index, item in enumerate(payload):
         if not isinstance(item, dict):
@@ -337,21 +355,11 @@ def _replace_variants(listing, product, payload):
                 {"variants": ["Variante repetida."]}
             )
         seen.add(variant_id)
-        variant = (
-            Variant.objects.filter(pk=variant_id, product_id=product.pk)
-            .only("pk", "base_price")
-            .first()
-        )
-        if variant is None:
-            raise ListingValidationError(
-                {"variants": ["A variante não pertence a este produto."]}
-            )
-        cleaned.append(
+        offer = _parse_offer(item.get("offer_price"))
+        entries.append(
             {
-                "variant_id": variant.pk,
-                "offer_price": _offer_price(
-                    item.get("offer_price"), variant.base_price
-                ),
+                "variant_id": variant_id,
+                "offer_price": format(offer, ".2f") if offer is not None else None,
                 "commercial_limit": _commercial_limit(
                     item.get("commercial_limit")
                 ),
@@ -360,20 +368,71 @@ def _replace_variants(listing, product, payload):
                 ),
             }
         )
+    return entries
 
+
+def _replace_variants(listing, product, payload, *, cleaned=None):
+    entries = cleaned if cleaned is not None else _canonical_variants(payload)
+    resolved = []
+    for entry in entries:
+        variant = (
+            Variant.objects.filter(
+                pk=entry["variant_id"], product_id=product.pk
+            )
+            .only("pk", "base_price")
+            .first()
+        )
+        if variant is None:
+            raise ListingValidationError(
+                {"variants": ["A variante não pertence a este produto."]}
+            )
+        if entry["offer_price"] is not None:
+            offer = Decimal(entry["offer_price"])
+            if variant.base_price is None:
+                raise ListingValidationError(
+                    {
+                        "offer_price": [
+                            "A variante precisa de preço-base para receber "
+                            "uma oferta."
+                        ]
+                    }
+                )
+            if offer >= variant.base_price:
+                raise ListingValidationError(
+                    {
+                        "offer_price": [
+                            "A oferta deve ser menor que o preço-base."
+                        ]
+                    }
+                )
+        resolved.append(
+            {
+                "variant_id": variant.pk,
+                "offer_price": (
+                    Decimal(entry["offer_price"])
+                    if entry["offer_price"] is not None
+                    else None
+                ),
+                "commercial_limit": entry["commercial_limit"],
+                "sort_order": entry["sort_order"],
+            }
+        )
     ListingVariant.objects.filter(listing=listing).delete()
     ListingVariant.objects.bulk_create(
         [
-            ListingVariant(listing=listing, variant_id=entry["variant_id"],
-                           offer_price=entry["offer_price"],
-                           commercial_limit=entry["commercial_limit"],
-                           sort_order=entry["sort_order"])
-            for entry in cleaned
+            ListingVariant(
+                listing=listing,
+                variant_id=entry["variant_id"],
+                offer_price=entry["offer_price"],
+                commercial_limit=entry["commercial_limit"],
+                sort_order=entry["sort_order"],
+            )
+            for entry in resolved
         ]
     )
 
 
-def _replace_options(listing, payload):
+def _canonical_options(payload):
     if payload is None:
         payload = []
     if not isinstance(payload, list):
@@ -491,9 +550,13 @@ def _replace_options(listing, payload):
                 "choices": choices,
             }
         )
+    return cleaned
 
+
+def _replace_options(listing, payload, *, cleaned=None):
+    entries = cleaned if cleaned is not None else _canonical_options(payload)
     ListingOption.objects.filter(listing=listing).delete()
-    for entry in cleaned:
+    for entry in entries:
         option = ListingOption.objects.create(
             listing=listing,
             name=entry["name"],
@@ -528,6 +591,22 @@ def create_listing(
     _window(starts, ends)
     featured = _boolean(featured, "featured")
     sort_order = _nonnegative_int(sort_order, "sort_order")
+    cleaned_variants = _canonical_variants(variants)
+    cleaned_options = _canonical_options(options)
+    signature = _hash_intent(
+        {
+            "action": "create",
+            "target": {"product_id": product_id},
+            "payload": {
+                "variants": cleaned_variants,
+                "options": cleaned_options,
+                "starts_at": _canonical_moment(starts),
+                "ends_at": _canonical_moment(ends),
+                "featured": featured,
+                "sort_order": sort_order,
+            },
+        }
+    )
 
     with transaction.atomic():
         product = _product_for_update(product_id)
@@ -536,14 +615,17 @@ def create_listing(
                 {"product": ["Produto não encontrado."]}
             )
         if operation is not None:
-            existing = Listing.objects.filter(operation_id=operation).first()
-            if existing is not None:
-                if existing.product_id != product.pk:
-                    raise ListingConflict(
-                        "operation_conflict",
-                        "Esta operação já foi usada em outro anúncio.",
-                    )
-                return existing
+            receipt = ListingOperation.objects.filter(
+                operation_id=operation
+            ).select_related("listing").first()
+            if receipt is not None:
+                _ensure_receipt_matches(
+                    receipt,
+                    action="create",
+                    product_id=product.pk,
+                    signature=signature,
+                )
+                return receipt.listing
         listing = _create_with_slug(
             product,
             operation,
@@ -552,8 +634,17 @@ def create_listing(
             featured=featured,
             sort_order=sort_order,
         )
-        _replace_variants(listing, product, variants)
-        _replace_options(listing, options)
+        _replace_variants(
+            listing, product, variants, cleaned=cleaned_variants
+        )
+        _replace_options(listing, options, cleaned=cleaned_options)
+        _record_operation(
+            listing,
+            "create",
+            operation,
+            resulting_version=None,
+            intent_signature=signature,
+        )
         return listing
 
 
@@ -578,28 +669,60 @@ def update_listing(
         )
     expected = _expected_version(expected_version)
     operation = _operation_id(operation_id)
+    listing_for_target = _positive_id(listing_id, "listing_id")
+
+    canonical_changes = {}
+    cleaned_variants = None
+    cleaned_options = None
+    parsed_starts = None
+    parsed_ends = None
+    if "variants" in changes:
+        cleaned_variants = _canonical_variants(changes["variants"])
+        canonical_changes["variants"] = cleaned_variants
+    if "options" in changes:
+        cleaned_options = _canonical_options(changes["options"])
+        canonical_changes["options"] = cleaned_options
+    if "starts_at" in changes:
+        parsed_starts = _moment(changes["starts_at"], "starts_at")
+        canonical_changes["starts_at"] = _canonical_moment(parsed_starts)
+    if "ends_at" in changes:
+        parsed_ends = _moment(changes["ends_at"], "ends_at")
+        canonical_changes["ends_at"] = _canonical_moment(parsed_ends)
+    if "featured" in changes:
+        canonical_changes["featured"] = _boolean(
+            changes["featured"], "featured"
+        )
+    if "sort_order" in changes:
+        canonical_changes["sort_order"] = _nonnegative_int(
+            changes["sort_order"], "sort_order"
+        )
+    if "starts_at" in changes and "ends_at" in changes:
+        _window(parsed_starts, parsed_ends)
+    signature = _hash_intent(
+        {
+            "action": "update",
+            "target": {"listing_id": listing_for_target},
+            "base_version": expected,
+            "payload": canonical_changes,
+        }
+    )
 
     with transaction.atomic():
         listing = _lock_listing(listing_id)
         if operation is not None:
-            if Listing.objects.filter(operation_id=operation).exists():
-                raise ListingConflict(
-                    "operation_conflict",
-                    "Esta operação já foi usada em outra ação.",
-                )
-            receipt = ListingOperation.objects.filter(
-                operation_id=operation
-            ).first()
+            receipt = (
+                ListingOperation.objects.filter(operation_id=operation)
+                .select_related("listing")
+                .first()
+            )
             if receipt is not None:
-                if (
-                    receipt.listing_id == listing.pk
-                    and receipt.action == "update"
-                ):
-                    return listing
-                raise ListingConflict(
-                    "operation_conflict",
-                    "Esta operação já foi usada em outra ação.",
+                _ensure_receipt_matches(
+                    receipt,
+                    action="update",
+                    listing_id=listing.pk,
+                    signature=signature,
                 )
+                return listing
         if listing.state != Listing.State.DRAFT:
             raise ListingConflict(
                 "listing_not_editable",
@@ -612,21 +735,28 @@ def update_listing(
             )
 
         starts = (
-            _moment(changes["starts_at"], "starts_at")
+            parsed_starts
             if "starts_at" in changes
             else listing.starts_at
         )
         ends = (
-            _moment(changes["ends_at"], "ends_at")
+            parsed_ends
             if "ends_at" in changes
             else listing.ends_at
         )
         _window(starts, ends)
 
         if "variants" in changes:
-            _replace_variants(listing, listing.product, changes["variants"])
+            _replace_variants(
+                listing,
+                listing.product,
+                changes["variants"],
+                cleaned=cleaned_variants,
+            )
         if "options" in changes:
-            _replace_options(listing, changes["options"])
+            _replace_options(
+                listing, changes["options"], cleaned=cleaned_options
+            )
 
         listing.starts_at = starts
         listing.ends_at = ends
@@ -643,6 +773,7 @@ def update_listing(
             "update",
             operation,
             resulting_version=listing.version,
+            intent_signature=signature,
         )
         return listing
 
@@ -740,23 +871,68 @@ def _overlaps(listing, starts, ends):
     return campaigns.exists()
 
 
-def _operation_receipt(listing, action, operation_id):
+def _ensure_receipt_matches(
+    receipt,
+    *,
+    action,
+    signature,
+    listing_id=None,
+    product_id=None,
+):
+    if receipt.action != action:
+        raise ListingConflict(
+            "operation_conflict",
+            "Esta operação já foi usada com outra intenção.",
+        )
+    if action == "create":
+        if receipt.listing.product_id != product_id:
+            raise ListingConflict(
+                "operation_conflict",
+                "Esta operação já foi usada com outra intenção.",
+            )
+    elif receipt.listing_id != listing_id:
+        raise ListingConflict(
+            "operation_conflict",
+            "Esta operação já foi usada com outra intenção.",
+        )
+    if (
+        receipt.intent_signature is None
+        or receipt.intent_signature != signature
+    ):
+        raise ListingConflict(
+            "operation_conflict",
+            "Esta operação já foi usada com outra intenção ou possui "
+            "recibo legado sem assinatura verificável.",
+        )
+
+
+def _operation_receipt(listing, action, operation_id, signature):
     operation = _operation_id(operation_id)
     if operation is None:
         return None, None
-    existing = ListingOperation.objects.filter(operation_id=operation).first()
+    existing = (
+        ListingOperation.objects.filter(operation_id=operation)
+        .select_related("listing")
+        .first()
+    )
     if existing is not None:
-        if existing.listing_id == listing.pk and existing.action == action:
-            return listing, None
-        raise ListingConflict(
-            "operation_conflict",
-            "Esta operação já foi usada em outra ação.",
+        _ensure_receipt_matches(
+            existing,
+            action=action,
+            listing_id=listing.pk,
+            signature=signature,
         )
+        return listing, None
     return None, operation
 
 
 def _record_operation(
-    listing, action, operation, *, resulting_version=None
+    listing,
+    action,
+    operation,
+    *,
+    resulting_version=None,
+    intent_signature=None,
 ):
     if operation is None:
         return
@@ -766,29 +942,27 @@ def _record_operation(
                 listing=listing,
                 action=action,
                 operation_id=operation,
+                intent_signature=intent_signature,
                 resulting_version=resulting_version,
             )
     except IntegrityError as exc:
-        existing = ListingOperation.objects.filter(
-            operation_id=operation
-        ).first()
-        if (
-            existing is not None
-            and existing.listing_id == listing.pk
-            and existing.action == action
-        ):
-            return
         raise ListingConflict(
             "operation_conflict",
-            "Esta operação já foi usada em outra ação.",
+            "Esta operação já foi usada com outra intenção.",
         ) from exc
 
 
-def _finish_operation(listing, action, operation, *, fields):
+def _finish_operation(
+    listing, action, operation, *, fields, intent_signature
+):
     listing.version += 1
     listing.save(update_fields=[*fields, "version", "updated_at"])
     _record_operation(
-        listing, action, operation, resulting_version=listing.version
+        listing,
+        action,
+        operation,
+        resulting_version=listing.version,
+        intent_signature=intent_signature,
     )
     return listing
 
@@ -814,10 +988,11 @@ def _mark_exposed(listing, now):
 
 def publish_listing(listing_id, *, now=None, operation_id=None):
     now = now or timezone.now()
+    signature = _action_intent_signature("publish", listing_id)
     with transaction.atomic():
         listing = _lock_listing(listing_id)
         replay, operation = _operation_receipt(
-            listing, "publish", operation_id
+            listing, "publish", operation_id, signature
         )
         if replay is not None:
             return replay
@@ -860,15 +1035,17 @@ def publish_listing(listing_id, *, now=None, operation_id=None):
             "publish",
             operation,
             fields=["state", "starts_at", "published_at", "exposed_at"],
+            intent_signature=signature,
         )
 
 
 def pause_listing(listing_id, *, now=None, operation_id=None):
     now = now or timezone.now()
+    signature = _action_intent_signature("pause", listing_id)
     with transaction.atomic():
         listing = _lock_listing(listing_id)
         replay, operation = _operation_receipt(
-            listing, "pause", operation_id
+            listing, "pause", operation_id, signature
         )
         if replay is not None:
             return replay
@@ -888,16 +1065,21 @@ def pause_listing(listing_id, *, now=None, operation_id=None):
             _mark_exposed(listing, now)
         listing.state = Listing.State.PAUSED
         return _finish_operation(
-            listing, "pause", operation, fields=["state", "exposed_at"]
+            listing,
+            "pause",
+            operation,
+            fields=["state", "exposed_at"],
+            intent_signature=signature,
         )
 
 
 def resume_listing(listing_id, *, now=None, operation_id=None):
     now = now or timezone.now()
+    signature = _action_intent_signature("resume", listing_id)
     with transaction.atomic():
         listing = _lock_listing(listing_id)
         replay, operation = _operation_receipt(
-            listing, "resume", operation_id
+            listing, "resume", operation_id, signature
         )
         if replay is not None:
             return replay
@@ -930,16 +1112,21 @@ def resume_listing(listing_id, *, now=None, operation_id=None):
         if listing.state == Listing.State.PUBLISHED:
             _mark_exposed(listing, now)
         return _finish_operation(
-            listing, "resume", operation, fields=["state", "exposed_at"]
+            listing,
+            "resume",
+            operation,
+            fields=["state", "exposed_at"],
+            intent_signature=signature,
         )
 
 
 def end_listing(listing_id, *, operation_id=None):
     now = timezone.now()
+    signature = _action_intent_signature("end", listing_id)
     with transaction.atomic():
         listing = _lock_listing(listing_id)
         replay, operation = _operation_receipt(
-            listing, "end", operation_id
+            listing, "end", operation_id, signature
         )
         if replay is not None:
             return replay
@@ -956,5 +1143,9 @@ def end_listing(listing_id, *, operation_id=None):
             _mark_exposed(listing, now)
         listing.state = Listing.State.ENDED
         return _finish_operation(
-            listing, "end", operation, fields=["state", "exposed_at"]
+            listing,
+            "end",
+            operation,
+            fields=["state", "exposed_at"],
+            intent_signature=signature,
         )

@@ -25,13 +25,27 @@ export function loadPending(userId) {
   }
 }
 
+/**
+ * Persist and read the record back before any mutation is sent. A failed
+ * write/read-back must fail closed so a lost response can still be recovered.
+ */
 export function savePending(userId, pending) {
   try {
-    localStorage.setItem(
-      pendingStorageKey(userId),
-      JSON.stringify(pending),
+    const key = pendingStorageKey(userId)
+    const raw = JSON.stringify(pending)
+    localStorage.setItem(key, raw)
+    const stored = localStorage.getItem(key)
+    if (stored !== raw) return false
+    const parsed = JSON.parse(stored)
+    return Boolean(
+      parsed
+      && parsed.operationId === pending.operationId
+      && parsed.mode === pending.mode
+      && typeof parsed.form === 'object',
     )
-  } catch { /* The editor is still locked in memory when storage fails. */ }
+  } catch {
+    return false
+  }
 }
 
 export function clearPending(userId) {

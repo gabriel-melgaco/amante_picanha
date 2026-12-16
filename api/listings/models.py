@@ -23,8 +23,8 @@ class Listing(models.Model):
         related_name="listings",
     )
     slug = models.SlugField(max_length=160, unique=True)
-    # Write receipt: a retried create with the same id returns this listing.
-    operation_id = models.UUIDField(null=True, blank=True, unique=True)
+    # Legacy mirror of the create receipt (authority is ListingOperation).
+    operation_id = models.UUIDField(null=True, blank=True)
     # Optimistic lock for administrative edits (expected_version).
     version = models.PositiveIntegerField(default=0)
     state = models.CharField(
@@ -136,6 +136,9 @@ class ListingOperation(models.Model):
     )
     operation_id = models.UUIDField(unique=True)
     action = models.CharField(max_length=12)
+    # SHA-256 of the normalized intent (target, action, payload, base version).
+    # NULL marks a legacy receipt whose equivalence cannot be proven.
+    intent_signature = models.CharField(max_length=64, null=True, blank=True)
     resulting_version = models.PositiveIntegerField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 

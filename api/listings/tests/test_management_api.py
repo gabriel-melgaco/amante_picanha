@@ -294,6 +294,19 @@ class ManagementListingAPITests(ListingsAPITestCase):
             [first["id"]],
         )
 
+        divergent = self.post_json(
+            self.list_url,
+            self.draft_payload(
+                self.product,
+                [self.variant, self.second],
+                operation_id=operation,
+                featured=True,
+            ),
+        )
+        self.assertEqual(divergent.status_code, 409)
+        self.assertEqual(divergent.json()["code"], "operation_conflict")
+        self.assertEqual(Listing.objects.count(), 1)
+
     def test_patch_uses_the_version_precondition(self):
         listing = self.create_draft()
         self.assertEqual(listing["version"], 0)
@@ -426,7 +439,7 @@ class ManagementListingAPITests(ListingsAPITestCase):
         replay = self.patch_json(
             self.listing_url(listing["id"]),
             {
-                "featured": False,
+                "featured": True,
                 "expected_version": 0,
                 "operation_id": operation,
             },
@@ -435,11 +448,27 @@ class ManagementListingAPITests(ListingsAPITestCase):
         self.assertTrue(replay.json()["listing"]["featured"])
         self.assertEqual(replay.json()["listing"]["version"], 1)
 
+        divergent = self.patch_json(
+            self.listing_url(listing["id"]),
+            {
+                "featured": False,
+                "expected_version": 0,
+                "operation_id": operation,
+            },
+        )
+        self.assertEqual(divergent.status_code, 409)
+        self.assertEqual(divergent.json()["code"], "operation_conflict")
+        detail = self.client.get(self.listing_url(listing["id"])).json()["listing"]
+        self.assertTrue(detail["featured"])
+        self.assertEqual(detail["version"], 1)
         receipt = self.client.get(
             f"{self.list_url}operations/{operation}/"
         ).json()["operation"]
         self.assertEqual(receipt["action"], "update")
         self.assertEqual(receipt["resulting_version"], 1)
+        self.assertEqual(
+            ListingOperation.objects.filter(operation_id=operation).count(), 1
+        )
 
     def test_unknown_method_is_refused(self):
         listing = self.create_draft()
