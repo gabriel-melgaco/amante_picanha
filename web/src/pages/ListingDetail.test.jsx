@@ -195,6 +195,60 @@ describe('ListingDetail', () => {
     expect(styles).toMatch(/\.listing-status--unavailable\{/)
   })
 
+  it('shows a thumbnail for each variant photo with product image fallback', async () => {
+    const base = listing().variants[0]
+    const variantImage = { url: '/media/variant-9.png', width: 900, height: 900 }
+    const productImage = { url: '/media/product.png', width: 1200, height: 1200 }
+    fetchPublicListing.mockResolvedValue({
+      kind: 'ok',
+      listing: listing({
+        product: { ...listing().product, image: productImage },
+        variants: [
+          { ...base, id: 3, label: '9 polegadas', image: variantImage },
+          {
+            ...base,
+            id: 4,
+            label: '10 polegadas',
+            image: null,
+            available: false,
+            sold_out: true,
+            base_price: '399.90',
+            offer_price: null,
+            effective_price: '399.90',
+            discount_percent: null,
+            purchase_limit: null,
+          },
+        ],
+      }),
+    })
+    const { container } = renderPage()
+
+    await screen.findByRole('heading', { name: 'Faca Heineken' })
+    const buttons = container.querySelectorAll('.listing-variant-grid button')
+    expect(buttons).toHaveLength(2)
+
+    const firstThumb = buttons[0].querySelector('.listing-variant-thumb')
+    expect(firstThumb).toHaveAttribute('src', variantImage.url)
+    expect(firstThumb).toHaveAttribute('width', '900')
+    expect(firstThumb).toHaveAttribute('height', '900')
+    expect(firstThumb).toHaveAttribute('alt', '')
+
+    const secondThumb = buttons[1].querySelector('.listing-variant-thumb')
+    expect(secondThumb).toHaveAttribute('src', productImage.url)
+    expect(secondThumb).toHaveAttribute('width', '1200')
+    expect(secondThumb).toHaveAttribute('height', '1200')
+
+    expect(screen.getByRole('button', { name: /10 polegadas/ })).toHaveTextContent(
+      'R$ 399,90',
+    )
+    expect(styles).toMatch(
+      /\.listing-variant-thumb\{[^}]*width:2\.75rem;height:2\.75rem;flex:none;object-fit:contain/,
+    )
+    expect(styles).toMatch(
+      /\.listing-variant-grid\{[^}]*minmax\(min\(100%,10\.5rem\),1fr\)/,
+    )
+  })
+
   it('marks the selected variant visually and accessibly', async () => {
     const user = userEvent.setup()
     renderPage()

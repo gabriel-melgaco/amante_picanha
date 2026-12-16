@@ -586,12 +586,17 @@ body.dialog-open{overflow:hidden}
 .listing-info{display:flex;flex-direction:column;gap:1.35rem;min-width:0;padding:clamp(1rem,2.5vw,1.6rem);border:1px solid rgba(255,255,255,.7);border-radius:1rem;background:linear-gradient(155deg,#fff 0%,#f5f1e8 100%);color:#16242f;color-scheme:light;--fg:#16242f;--mut:#516372;--line:rgba(21,34,46,.16);--accent:#0e5f8e;box-shadow:0 1px 0 rgba(255,255,255,.9) inset,0 9px 0 -3px #d9d2c5,0 16px 0 -7px #b9b0a1,0 28px 44px rgba(3,9,15,.42)}
 .listing-variants{border:0;padding:0;margin:0;min-width:0}
 .listing-variants legend,.listing-options legend{font-size:.72rem;letter-spacing:.12em;text-transform:uppercase;color:var(--mut);margin-bottom:.55rem;padding:0}
-.listing-variant-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,9rem),1fr));gap:.6rem}
+.listing-variant-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,10.5rem),1fr));gap:.6rem}
 .listing-variant-grid button{display:flex;flex-direction:column;align-items:flex-start;gap:.3rem;min-width:0;min-height:44px;padding:.7rem .85rem;border:1px solid var(--line);border-radius:.55rem;background:#fff;color:#16242f;font:inherit;cursor:pointer;text-align:left;overflow-wrap:anywhere}
 .listing-variant-grid button:hover{border-color:rgba(27,111,156,.55)}
 .listing-variant-grid button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .listing-variant-grid button.is-selected{border-color:#1b6f9c;background:#e8f4fb;box-shadow:0 0 0 1px #1b6f9c inset}
 .listing-variant-grid button small{color:var(--mut);text-transform:uppercase;font-size:.62rem;letter-spacing:.08em}
+.listing-variant-main{display:flex;align-items:center;gap:.55rem;width:100%;min-width:0}
+.listing-variant-thumb{display:grid;place-items:center;width:2.75rem;height:2.75rem;flex:none;object-fit:contain;padding:.15rem;border:1px solid var(--line);border-radius:.45rem;background:#fff;color:#60717d;font-size:.5rem;line-height:1.1;letter-spacing:.04em;text-align:center;text-transform:uppercase;overflow:hidden}
+.listing-variant-thumb--empty::after{content:"Sem foto";padding:.1rem}
+.listing-variant-copy{display:flex;flex-direction:column;align-items:flex-start;gap:.2rem;min-width:0}
+.listing-variant-copy strong{line-height:1.2}
 .listing-price{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.75rem 1rem;min-width:0;padding:.9rem 1rem;border:1px solid var(--line);border-radius:.6rem;background:rgba(21,34,46,.045)}
 .listing-price-values{display:flex;flex-wrap:wrap;align-items:baseline;gap:.4rem .65rem;min-width:0}
 .listing-price-values strong{font-size:clamp(1.55rem,3vw,1.85rem);line-height:1;color:#16242f}

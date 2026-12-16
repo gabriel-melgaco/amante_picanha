@@ -129,23 +129,44 @@ export default function ListingDetail() {
             <fieldset className="listing-variants">
               <legend>Escolha a variante</legend>
               <div className="listing-variant-grid">
-                {listing.variants.map(item => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    className={item.id === variant?.id ? 'is-selected' : undefined}
-                    aria-pressed={item.id === variant?.id}
-                    onClick={() => setSelected(item.id)}
-                  >
-                    <strong>{item.label}</strong>
-                    <span>
-                      {item.effective_price
-                        ? formatBRL(item.effective_price)
-                        : 'Preço indisponível'}
-                    </span>
-                    {item.sold_out && <small>Esgotado</small>}
-                  </button>
-                ))}
+                {listing.variants.map(item => {
+                  const image = item.image ?? listing.product.image
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      className={item.id === variant?.id ? 'is-selected' : undefined}
+                      aria-pressed={item.id === variant?.id}
+                      onClick={() => setSelected(item.id)}
+                    >
+                      <span className="listing-variant-main">
+                        {image ? (
+                          <img
+                            className="listing-variant-thumb"
+                            src={image.url}
+                            alt=""
+                            width={image.width}
+                            height={image.height}
+                          />
+                        ) : (
+                          <span
+                            className="listing-variant-thumb listing-variant-thumb--empty"
+                            aria-hidden="true"
+                          />
+                        )}
+                        <span className="listing-variant-copy">
+                          <strong>{item.label}</strong>
+                          <span>
+                            {item.effective_price
+                              ? formatBRL(item.effective_price)
+                              : 'Preço indisponível'}
+                          </span>
+                          {item.sold_out && <small>Esgotado</small>}
+                        </span>
+                      </span>
+                    </button>
+                  )
+                })}
               </div>
             </fieldset>
           )}
