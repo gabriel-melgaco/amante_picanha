@@ -447,6 +447,24 @@ describe('ListingDetail', () => {
     expect(styles).toMatch(/\.listing-description\{[^}]*color:#3d5060/)
   })
 
+  it('preserves line breaks in the product description', async () => {
+    fetchPublicListing.mockResolvedValue({
+      kind: 'ok',
+      listing: listing({
+        product: {
+          ...listing().product,
+          description: 'Primeira linha\nSegunda linha',
+        },
+      }),
+    })
+    const { container } = renderPage()
+
+    await screen.findByRole('heading', { name: 'Faca Heineken' })
+    const description = container.querySelector('.listing-description')
+    expect(description.textContent).toBe('Primeira linha\nSegunda linha')
+    expect(styles).toMatch(/\.listing-description\{[^}]*white-space:pre-line/)
+  })
+
   it('styles detail panels white with 3D depth and readable light-theme controls', async () => {
     renderPage()
 

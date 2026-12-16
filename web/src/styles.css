@@ -578,7 +578,7 @@ body.dialog-open{overflow:hidden}
 .product-more:hover,.product-more:focus-visible{border-color:var(--accent);color:var(--accent)}
 .listing-page{max-width:1100px;margin:0 auto;padding:clamp(6rem,10vw,9rem) clamp(1rem,4vw,2.5rem) 4rem}
 .listing-page h1{font:500 clamp(2rem,4vw,3.2rem)/1.05 'Cormorant Garamond',Georgia,serif;margin:.4rem 0 1rem;overflow-wrap:anywhere}
-.listing-description{max-width:72ch;margin-top:.55rem;color:#3d5060;line-height:1.65;overflow-wrap:anywhere}
+.listing-description{max-width:72ch;margin-top:.55rem;color:#3d5060;line-height:1.65;white-space:pre-line;overflow-wrap:anywhere}
 .listing-description-card{margin-top:1.6rem;padding:clamp(1.1rem,2.5vw,1.6rem);border:1px solid rgba(255,255,255,.7);border-radius:1rem;background:linear-gradient(155deg,#fff 0%,#f5f1e8 100%);color:#16242f;color-scheme:light;box-shadow:0 1px 0 rgba(255,255,255,.9) inset,0 9px 0 -3px #d9d2c5,0 16px 0 -7px #b9b0a1,0 28px 44px rgba(3,9,15,.42)}
 .listing-description-card h2{font:500 clamp(1.4rem,2.4vw,1.8rem)/1.1 'Cormorant Garamond',Georgia,serif;color:#16242f}
 .listing-notice{margin:1.2rem 0;padding:.8rem 1rem;border:1px solid rgba(134,189,232,.35);border-radius:.5rem;background:rgba(134,189,232,.08);color:var(--fg);line-height:1.5}
