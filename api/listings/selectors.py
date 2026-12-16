@@ -3,7 +3,13 @@ from django.utils import timezone
 
 from categories.selectors import category_node, public_category_nodes
 
-from .models import Listing, ListingOption, ListingOptionChoice, ListingVariant
+from .models import (
+    Listing,
+    ListingKitItem,
+    ListingOption,
+    ListingOptionChoice,
+    ListingVariant,
+)
 
 
 def public_window_q(now=None):
@@ -16,6 +22,11 @@ def public_window_q(now=None):
 
 
 def is_publicly_eligible(listing):
+    if (
+        listing.kind != Listing.Kind.SINGLE
+        or listing.product_id is None
+    ):
+        return False
     if not listing.product.is_active:
         return False
     node = category_node(listing.product.category_id)
@@ -47,13 +58,37 @@ def _detail_queryset(queryset):
 
 
 def management_list_queryset():
-    return _detail_queryset(Listing.objects.all()).order_by(
-        "-created_at", "-pk"
-    )
+    return _detail_queryset(
+        Listing.objects.filter(kind=Listing.Kind.SINGLE)
+    ).order_by("-created_at", "-pk")
 
 
 def management_listing(listing_id):
-    return _detail_queryset(Listing.objects.filter(pk=listing_id)).first()
+    return _detail_queryset(
+        Listing.objects.filter(
+            pk=listing_id, kind=Listing.Kind.SINGLE
+        )
+    ).first()
+
+
+def management_kit_queryset():
+    return (
+        Listing.objects.filter(kind=Listing.Kind.KIT)
+        .select_related("kit_category")
+        .prefetch_related(
+            Prefetch(
+                "kit_items",
+                queryset=ListingKitItem.objects.select_related(
+                    "variant", "variant__product"
+                ).order_by("sort_order", "pk"),
+            )
+        )
+        .order_by("-created_at", "-pk")
+    )
+
+
+def management_kit_listing(listing_id):
+    return management_kit_queryset().filter(pk=listing_id).first()
 
 
 def public_list_queryset(now=None):
@@ -66,6 +101,7 @@ def public_list_queryset(now=None):
     return _detail_queryset(
         Listing.objects.filter(
             public_window_q(now),
+            kind=Listing.Kind.SINGLE,
             product__is_active=True,
             product__category_id__in=category_ids,
         )
@@ -73,4 +109,8 @@ def public_list_queryset(now=None):
 
 
 def public_listing_by_slug(slug):
-    return _detail_queryset(Listing.objects.filter(slug=slug)).first()
+    return _detail_queryset(
+        Listing.objects.filter(
+            slug=slug, kind=Listing.Kind.SINGLE
+        )
+    ).first()

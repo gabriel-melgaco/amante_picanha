@@ -1,0 +1,319 @@
+import threading
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from decimal import Decimal
+
+from django.db import close_old_connections
+from django.test import TransactionTestCase
+
+from categories.services import create_category
+from listings.kit_services import create_kit_draft, update_kit_draft
+from listings.models import Listing, ListingKitItem, ListingOperation
+from listings.services import ListingConflict, ListingValidationError
+from products.models import Variant
+from products.services import create_product, create_variant, update_variant
+
+
+class KitConcurrencyTests(TransactionTestCase):
+    def setUp(self):
+        self.category = create_category(
+            name="Facas", slug="facas-kits-corrida"
+        )
+        self.product = create_product(
+            name="Faca Corrida", category=self.category.pk
+        )
+        self.other_product = create_product(
+            name="Tábua Corrida", category=self.category.pk
+        )
+        self.variant = create_variant(
+            self.product.pk,
+            sku="KIT-C-FACA",
+            label="9 polegadas",
+            base_price="100.00",
+        )
+        self.second_variant = create_variant(
+            self.product.pk,
+            sku="KIT-C-FACA-2",
+            label="10 polegadas",
+            base_price="120.00",
+        )
+        self.other_variant = create_variant(
+            self.other_product.pk,
+            sku="KIT-C-TABUA",
+            label="Grande",
+            base_price="80.00",
+        )
+
+    def make_kit(self, **overrides):
+        values = {
+            "title": "Kit Corrida",
+            "description": "Base",
+            "category_id": self.category.pk,
+            "price": "199.90",
+            "items": [
+                {"variant": self.variant.pk, "quantity": 2},
+                {"variant": self.other_variant.pk, "quantity": 1},
+            ],
+        }
+        values.update(overrides)
+        return create_kit_draft(**values)
+
+    def run_threads(self, first, second):
+        barrier = threading.Barrier(2)
+
+        def wrap(fn):
+            close_old_connections()
+            try:
+                barrier.wait(timeout=10)
+                return fn()
+            finally:
+                close_old_connections()
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            futures = [
+                executor.submit(wrap, first),
+                executor.submit(wrap, second),
+            ]
+            return [future.result(timeout=30) for future in futures]
+
+    def test_same_create_operation_yields_one_kit_and_receipt(self):
+        operation = str(uuid.uuid4())
+
+        def create():
+            listing = create_kit_draft(
+                title="Kit Idempotente",
+                description="Base",
+                category_id=self.category.pk,
+                price="199.90",
+                items=[
+                    {"variant": self.variant.pk, "quantity": 2},
+                    {"variant": self.other_variant.pk, "quantity": 1},
+                ],
+                operation_id=operation,
+            )
+            return listing.pk
+
+        results = self.run_threads(create, create)
+        self.assertEqual(len(set(results)), 1)
+        self.assertEqual(Listing.objects.filter(kind="kit").count(), 1)
+        self.assertEqual(ListingKitItem.objects.count(), 2)
+        self.assertEqual(
+            ListingOperation.objects.filter(operation_id=operation).count(),
+            1,
+        )
+
+    def test_same_create_operation_with_divergent_prices_has_one_winner(self):
+        operation = str(uuid.uuid4())
+
+        def create(price):
+            try:
+                listing = create_kit_draft(
+                    title="Kit Divergente",
+                    description="Base",
+                    category_id=self.category.pk,
+                    price=price,
+                    items=[
+                        {"variant": self.variant.pk, "quantity": 2},
+                        {"variant": self.other_variant.pk, "quantity": 1},
+                    ],
+                    operation_id=operation,
+                )
+                return ("ok", listing.pk)
+            except ListingConflict:
+                return ("conflict", None)
+
+        results = self.run_threads(
+            lambda: create("199.90"), lambda: create("299.90")
+        )
+        self.assertEqual(
+            sorted(result[0] for result in results),
+            ["conflict", "ok"],
+        )
+        winner_id = next(
+            result[1] for result in results if result[0] == "ok"
+        )
+        self.assertEqual(Listing.objects.count(), 1)
+        kit = Listing.objects.get()
+        self.assertEqual(kit.pk, winner_id)
+        self.assertIn(kit.kit_price, (Decimal("199.90"), Decimal("299.90")))
+        self.assertEqual(kit.kit_items.count(), 2)
+        self.assertEqual(
+            ListingOperation.objects.filter(operation_id=operation).count(),
+            1,
+        )
+
+    def test_stale_kit_editors_keep_header_and_items_consistent(self):
+        kit = self.make_kit()
+
+        def edit(title, price, items):
+            try:
+                updated = update_kit_draft(
+                    kit.pk,
+                    {"title": title, "price": price, "items": items},
+                    expected_version=0,
+                )
+                return ("ok", updated.kit_title)
+            except ListingConflict as exc:
+                return ("conflict", exc.code)
+
+        first_items = [
+            {"variant": self.second_variant.pk, "quantity": 3}
+        ]
+        second_items = [
+            {"variant": self.other_variant.pk, "quantity": 4},
+            {"variant": self.variant.pk, "quantity": 1},
+        ]
+        results = self.run_threads(
+            lambda: edit("Kit A", "210.00", first_items),
+            lambda: edit("Kit B", "220.00", second_items),
+        )
+        self.assertEqual(
+            sorted(result[0] for result in results),
+            ["conflict", "ok"],
+        )
+        kit.refresh_from_db()
+        self.assertEqual(kit.version, 1)
+        items = sorted(
+            kit.kit_items.values_list("variant_id", "quantity")
+        )
+        if kit.kit_title == "Kit A":
+            self.assertEqual(kit.kit_price, Decimal("210.00"))
+            self.assertEqual(
+                items, [(self.second_variant.pk, 3)]
+            )
+        else:
+            self.assertEqual(kit.kit_title, "Kit B")
+            self.assertEqual(kit.kit_price, Decimal("220.00"))
+            self.assertEqual(
+                items,
+                sorted(
+                    [
+                        (self.other_variant.pk, 4),
+                        (self.variant.pk, 1),
+                    ]
+                ),
+            )
+        self.assertEqual(
+            ListingOperation.objects.filter(
+                action="update"
+            ).count(),
+            0,
+        )
+
+    def test_same_update_operation_is_replayed_once_under_concurrency(self):
+        kit = self.make_kit()
+        operation = str(uuid.uuid4())
+
+        def edit():
+            listing = update_kit_draft(
+                kit.pk,
+                {"featured": True, "price": "249.90"},
+                expected_version=0,
+                operation_id=operation,
+            )
+            return listing.pk, listing.version
+
+        results = self.run_threads(edit, edit)
+        self.assertEqual(
+            results, [(kit.pk, 1), (kit.pk, 1)]
+        )
+        kit.refresh_from_db()
+        self.assertEqual(kit.version, 1)
+        self.assertTrue(kit.featured)
+        self.assertEqual(kit.kit_price, Decimal("249.90"))
+        self.assertEqual(
+            ListingOperation.objects.filter(operation_id=operation).count(),
+            1,
+        )
+
+    def test_invalid_item_error_and_valid_edit_leave_no_partial_kit(self):
+        kit = self.make_kit()
+        invalid_operation = str(uuid.uuid4())
+
+        def invalid():
+            try:
+                update_kit_draft(
+                    kit.pk,
+                    {
+                        "title": "Inválido",
+                        "price": "999.90",
+                        "items": [
+                            {"variant": 999999, "quantity": 1}
+                        ],
+                    },
+                    expected_version=0,
+                    operation_id=invalid_operation,
+                )
+                return "unexpected"
+            except ListingValidationError:
+                return "rejected"
+
+        def valid():
+            update_kit_draft(
+                kit.pk,
+                {
+                    "title": "Válido",
+                    "price": "249.90",
+                    "items": [
+                        {"variant": self.second_variant.pk, "quantity": 2}
+                    ],
+                },
+                expected_version=0,
+                operation_id=str(uuid.uuid4()),
+            )
+            return "ok"
+
+        results = self.run_threads(invalid, valid)
+        self.assertEqual(sorted(results), ["ok", "rejected"])
+        kit.refresh_from_db()
+        self.assertEqual(kit.kit_title, "Válido")
+        self.assertEqual(kit.kit_price, Decimal("249.90"))
+        self.assertEqual(kit.version, 1)
+        self.assertEqual(
+            list(kit.kit_items.values_list("variant_id", "quantity")),
+            [(self.second_variant.pk, 2)],
+        )
+        self.assertFalse(
+            ListingOperation.objects.filter(
+                operation_id=invalid_operation
+            ).exists()
+        )
+
+    def test_kit_edit_and_component_price_update_do_not_deadlock(self):
+        kit = self.make_kit()
+
+        def edit_kit():
+            updated = update_kit_draft(
+                kit.pk,
+                {
+                    "price": "250.00",
+                    "featured": True,
+                    "items": [
+                        {"variant": self.variant.pk, "quantity": 3},
+                        {"variant": self.other_variant.pk, "quantity": 1},
+                    ],
+                },
+                expected_version=0,
+            )
+            return ("kit", updated.kit_price)
+
+        def edit_component():
+            update_variant(
+                self.product.pk,
+                self.variant.pk,
+                {"base_price": "150.00"},
+            )
+            return ("variant", None)
+
+        results = self.run_threads(edit_kit, edit_component)
+        self.assertEqual(
+            sorted(result[0] for result in results),
+            ["kit", "variant"],
+        )
+        kit.refresh_from_db()
+        variant = Variant.objects.get(pk=self.variant.pk)
+        self.assertEqual(kit.kit_price, Decimal("250.00"))
+        self.assertEqual(variant.base_price, Decimal("150.00"))
+        self.assertEqual(
+            kit.kit_items.get(variant=self.variant).quantity, 3
+        )

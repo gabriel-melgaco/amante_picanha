@@ -279,19 +279,31 @@ def _product_for_update(product_id):
 
 def _listing_for_update(listing_id):
     return (
-        Listing.objects.select_for_update()
+        Listing.objects.select_for_update(of=("self",))
         .select_related("product", "product__category")
-        .filter(pk=listing_id)
+        .filter(pk=listing_id, kind=Listing.Kind.SINGLE)
         .first()
     )
 
 
 def _lock_listing(listing_id):
-    product_id = (
+    target = (
         Listing.objects.filter(pk=listing_id)
-        .values_list("product_id", flat=True)
+        .values_list("kind", "product_id")
         .first()
     )
+    if target is None:
+        raise ListingNotFound("listing not found")
+    kind, product_id = target
+    if kind == Listing.Kind.KIT:
+        listing = (
+            Listing.objects.select_for_update()
+            .filter(pk=listing_id, kind=Listing.Kind.KIT)
+            .first()
+        )
+        if listing is None:
+            raise ListingNotFound("listing not found")
+        return listing
     if product_id is None:
         raise ListingNotFound("listing not found")
     # Product first, always: update_variant() takes the same lock before it
@@ -316,6 +328,7 @@ def _create_with_slug(product, operation_id=None, **values):
         try:
             with transaction.atomic():
                 return Listing.objects.create(
+                    kind=Listing.Kind.SINGLE,
                     product=product,
                     slug=candidate,
                     operation_id=operation_id,
@@ -372,6 +385,10 @@ def _canonical_variants(payload):
 
 
 def _replace_variants(listing, product, payload, *, cleaned=None):
+    if listing.kind != Listing.Kind.SINGLE:
+        raise ListingValidationError(
+            {"variants": ["Anúncios de kit não aceitam variantes."]}
+        )
     entries = cleaned if cleaned is not None else _canonical_variants(payload)
     resolved = []
     for entry in entries:
@@ -709,6 +726,11 @@ def update_listing(
 
     with transaction.atomic():
         listing = _lock_listing(listing_id)
+        if listing.kind != Listing.Kind.SINGLE:
+            raise ListingConflict(
+                "listing_kind_conflict",
+                "Edite kits pela API de kits.",
+            )
         if operation is not None:
             receipt = (
                 ListingOperation.objects.filter(operation_id=operation)
@@ -859,9 +881,19 @@ def _ensure_publishable_options(listing):
             )
 
 
+def _ensure_not_kit(listing, code="kit_action_unavailable"):
+    if listing.kind == Listing.Kind.KIT:
+        raise ListingConflict(
+            code,
+            "Kits ficam somente em rascunho nesta fase e não podem ser publicados ou ativados.",
+        )
+
+
 def _overlaps(listing, starts, ends):
     campaigns = Listing.objects.filter(
-        product_id=listing.product_id, state__in=OCCUPYING_STATES
+        kind=Listing.Kind.SINGLE,
+        product_id=listing.product_id,
+        state__in=OCCUPYING_STATES,
     ).exclude(pk=listing.pk)
     campaigns = campaigns.filter(
         Q(ends_at__isnull=True) | Q(ends_at__gt=starts)
@@ -969,6 +1001,8 @@ def _finish_operation(
 
 def _exposure_due(listing, now):
     """True when an active campaign is eligible inside its current window."""
+    if listing.kind != Listing.Kind.SINGLE or listing.product_id is None:
+        return False
     if listing.state not in (
         Listing.State.SCHEDULED,
         Listing.State.PUBLISHED,
@@ -991,6 +1025,7 @@ def publish_listing(listing_id, *, now=None, operation_id=None):
     signature = _action_intent_signature("publish", listing_id)
     with transaction.atomic():
         listing = _lock_listing(listing_id)
+        _ensure_not_kit(listing, code="kit_not_publishable")
         replay, operation = _operation_receipt(
             listing, "publish", operation_id, signature
         )
@@ -1044,6 +1079,7 @@ def pause_listing(listing_id, *, now=None, operation_id=None):
     signature = _action_intent_signature("pause", listing_id)
     with transaction.atomic():
         listing = _lock_listing(listing_id)
+        _ensure_not_kit(listing)
         replay, operation = _operation_receipt(
             listing, "pause", operation_id, signature
         )
@@ -1078,6 +1114,7 @@ def resume_listing(listing_id, *, now=None, operation_id=None):
     signature = _action_intent_signature("resume", listing_id)
     with transaction.atomic():
         listing = _lock_listing(listing_id)
+        _ensure_not_kit(listing, code="kit_not_publishable")
         replay, operation = _operation_receipt(
             listing, "resume", operation_id, signature
         )
@@ -1125,6 +1162,7 @@ def republish_listing(listing_id, *, now=None, operation_id=None):
     signature = _action_intent_signature("republish", listing_id)
     with transaction.atomic():
         listing = _lock_listing(listing_id)
+        _ensure_not_kit(listing, code="kit_not_publishable")
         replay, operation = _operation_receipt(
             listing, "republish", operation_id, signature
         )
@@ -1180,6 +1218,11 @@ def republish_listing(listing_id, *, now=None, operation_id=None):
 def delete_listing(listing_id):
     with transaction.atomic():
         listing = _lock_listing(listing_id)
+        if listing.kind != Listing.Kind.SINGLE:
+            raise ListingConflict(
+                "listing_kind_conflict",
+                "Kits não podem ser excluídos por esta rota.",
+            )
         if listing.state != Listing.State.ENDED:
             raise ListingConflict(
                 "listing_state_conflict",
@@ -1195,6 +1238,7 @@ def end_listing(listing_id, *, operation_id=None):
     signature = _action_intent_signature("end", listing_id)
     with transaction.atomic():
         listing = _lock_listing(listing_id)
+        _ensure_not_kit(listing)
         replay, operation = _operation_receipt(
             listing, "end", operation_id, signature
         )

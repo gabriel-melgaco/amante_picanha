@@ -1,14 +1,18 @@
-from django.db import models
+from django.db import IntegrityError, models
 
 from products.models import BASE_PRICE_DECIMAL_PLACES, BASE_PRICE_MAX_DIGITS
 
 
 class Listing(models.Model):
-    """A campaign for one product with a manually selected set of variants.
+    """A campaign for one product or a closed kit draft.
 
     ``slug`` is stable: it is generated once and never rewritten when the
-    product is renamed, so public URLs keep working.
+    title/product is renamed, so public URLs keep working.
     """
+
+    class Kind(models.TextChoices):
+        SINGLE = "single", "Anúncio individual"
+        KIT = "kit", "Kit"
 
     class State(models.TextChoices):
         DRAFT = "draft", "Rascunho"
@@ -17,10 +21,33 @@ class Listing(models.Model):
         PAUSED = "paused", "Pausado"
         ENDED = "ended", "Encerrado"
 
+    kind = models.CharField(
+        max_length=12,
+        choices=Kind.choices,
+        default=Kind.SINGLE,
+    )
     product = models.ForeignKey(
         "products.Product",
         on_delete=models.PROTECT,
         related_name="listings",
+        null=True,
+        blank=True,
+    )
+    # Kit-only identity and manual price. Kept NULL on individual listings.
+    kit_title = models.CharField(max_length=120, null=True, blank=True)
+    kit_description = models.TextField(null=True, blank=True)
+    kit_category = models.ForeignKey(
+        "categories.Category",
+        on_delete=models.PROTECT,
+        related_name="kit_listings",
+        null=True,
+        blank=True,
+    )
+    kit_price = models.DecimalField(
+        max_digits=BASE_PRICE_MAX_DIGITS,
+        decimal_places=BASE_PRICE_DECIMAL_PLACES,
+        null=True,
+        blank=True,
     )
     slug = models.SlugField(max_length=160, unique=True)
     # Legacy mirror of the create receipt (authority is ListingOperation).
@@ -53,6 +80,38 @@ class Listing(models.Model):
                 ),
                 name="listings_window_ordered",
             ),
+            models.CheckConstraint(
+                condition=models.Q(kind__in=("single", "kit")),
+                name="listings_kind_valid",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    ~models.Q(kind="single")
+                    | (
+                        models.Q(product__isnull=False)
+                        & models.Q(kit_title__isnull=True)
+                        & models.Q(kit_description__isnull=True)
+                        & models.Q(kit_category__isnull=True)
+                        & models.Q(kit_price__isnull=True)
+                    )
+                ),
+                name="listings_single_shape",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    ~models.Q(kind="kit")
+                    | (
+                        models.Q(product__isnull=True)
+                        & models.Q(kit_title__isnull=False)
+                        & ~models.Q(kit_title="")
+                        & models.Q(kit_description__isnull=False)
+                        & models.Q(kit_category__isnull=False)
+                        & models.Q(kit_price__isnull=False)
+                        & models.Q(kit_price__gt=0)
+                    )
+                ),
+                name="listings_kit_shape",
+            ),
         ]
         indexes = [
             models.Index(
@@ -66,6 +125,10 @@ class Listing(models.Model):
             models.Index(
                 fields=("featured", "sort_order"),
                 name="listings_featured_order",
+            ),
+            models.Index(
+                fields=("kind", "state"),
+                name="listings_kind_state",
             ),
         ]
 
@@ -126,6 +189,77 @@ class ListingVariant(models.Model):
 
     def __str__(self):
         return f"{self.listing_id}:{self.variant_id}"
+
+    def save(self, *args, **kwargs):
+        if self.listing_id is not None:
+            kind = (
+                Listing.objects.filter(pk=self.listing_id)
+                .values_list("kind", flat=True)
+                .first()
+            )
+            if kind != Listing.Kind.SINGLE:
+                raise IntegrityError(
+                    "ListingVariant requires a single listing."
+                )
+        return super().save(*args, **kwargs)
+
+
+class ListingKitItem(models.Model):
+    """One fixed component of a closed kit draft."""
+
+    listing = models.ForeignKey(
+        Listing, on_delete=models.CASCADE, related_name="kit_items"
+    )
+    variant = models.ForeignKey(
+        "products.Variant",
+        on_delete=models.PROTECT,
+        related_name="kit_item_entries",
+    )
+    quantity = models.PositiveIntegerField()
+    sort_order = models.PositiveIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("sort_order", "pk")
+        constraints = [
+            models.UniqueConstraint(
+                fields=("listing", "variant"),
+                name="listings_kit_item_once",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(quantity__gte=1),
+                name="listings_kit_item_quantity_positive",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=("variant", "listing"),
+                name="listings_kit_item_variant",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.listing_id}:{self.variant_id}x{self.quantity}"
+
+    def save(self, *args, **kwargs):
+        if (
+            not isinstance(self.quantity, int)
+            or isinstance(self.quantity, bool)
+            or not 1 <= self.quantity <= 2**31 - 1
+        ):
+            raise IntegrityError(
+                "ListingKitItem quantity must be a positive integer."
+            )
+        if self.listing_id is not None:
+            kind = (
+                Listing.objects.filter(pk=self.listing_id)
+                .values_list("kind", flat=True)
+                .first()
+            )
+            if kind != Listing.Kind.KIT:
+                raise IntegrityError("ListingKitItem requires a kit listing.")
+        return super().save(*args, **kwargs)
 
 
 class ListingOperation(models.Model):

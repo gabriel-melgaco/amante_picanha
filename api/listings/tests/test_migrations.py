@@ -11,6 +11,7 @@ INTENT_SIGNATURE = (
     "listings",
     "0004_listingoperation_intent_signature_and_more",
 )
+KIT_FIELDS = ("listings", "0005_listing_kit_fields")
 
 
 class ListingMigrationTests(TestCase):
@@ -31,6 +32,10 @@ class ListingMigrationTests(TestCase):
         self.assertIn(
             INTENT_SIGNATURE, executor.loader.applied_migrations
         )
+
+    def test_kit_fields_migration_is_applied(self):
+        executor = MigrationExecutor(connection)
+        self.assertIn(KIT_FIELDS, executor.loader.applied_migrations)
 
     def test_migration_does_not_create_listings(self):
         self.assertEqual(Listing.objects.count(), 0)

@@ -18,16 +18,21 @@ from .http import (
     parse_pagination,
     public_error,
     serialize_management,
+    serialize_management_kit,
     serialize_management_summary,
     serialize_public_detail,
     serialize_public_historical,
     serialize_public_summary,
     validate_create_payload,
+    validate_kit_create_payload,
     _query_bool,
 )
+from .kit_services import create_kit_draft, update_kit_draft
 from .models import Listing, ListingOperation, ListingVariant
 from .selectors import (
     is_publicly_eligible,
+    management_kit_listing,
+    management_kit_queryset,
     management_list_queryset,
     management_listing,
     public_list_queryset,
@@ -200,6 +205,12 @@ class ManagementListingDetailView(View):
         return private_json({"listing": serialize_management(listing)})
 
     def delete(self, request, listing_id):
+        if not Listing.objects.filter(
+            pk=listing_id, kind=Listing.Kind.SINGLE
+        ).exists():
+            return error_response(
+                404, "listing_not_found", "Anúncio não encontrado."
+            )
         try:
             deleted_id = delete_listing(listing_id)
         except (
@@ -215,6 +226,12 @@ class ManagementListingDetailView(View):
         data, error = parse_json_object(request)
         if error is not None:
             return error
+        if not Listing.objects.filter(
+            pk=listing_id, kind=Listing.Kind.SINGLE
+        ).exists():
+            return error_response(
+                404, "listing_not_found", "Anúncio não encontrado."
+            )
         if "expected_version" not in data:
             return field_error_response(
                 {"expected_version": ["Informe a versão atual do anúncio."]}
@@ -241,6 +258,110 @@ class ManagementListingDetailView(View):
                 404, "listing_not_found", "Anúncio não encontrado."
             )
         return private_json({"listing": serialize_management(listing)})
+
+
+class ManagementKitListView(View):
+    http_method_names = ["get", "post"]
+
+    def dispatch(self, request, *args, **kwargs):
+        return _admin_dispatch(self, request, *args, **kwargs)
+
+    def get(self, request):
+        page, page_size, errors = parse_pagination(request)
+        if errors is not None:
+            return field_error_response(errors)
+        listings = management_kit_queryset()
+        return private_json(
+            paginated_payload(
+                listings, page, page_size, serialize_management_kit
+            )
+        )
+
+    def post(self, request):
+        data, error = parse_json_object(request)
+        if error is not None:
+            return error
+        errors = validate_kit_create_payload(data)
+        if errors:
+            return field_error_response(errors)
+        try:
+            listing = create_kit_draft(
+                title=data.get("title"),
+                description=data.get("description", ""),
+                category_id=data.get("category"),
+                price=data.get("price"),
+                items=data.get("items"),
+                starts_at=data.get("starts_at"),
+                ends_at=data.get("ends_at"),
+                featured=data.get("featured", False),
+                sort_order=data.get("sort_order", 0),
+                operation_id=data.get("operation_id"),
+            )
+        except (
+            ListingValidationError,
+            ListingNotFound,
+            ListingConflict,
+            DatabaseError,
+        ) as exc:
+            return _service_error(exc)
+        kit = management_kit_listing(listing.pk)
+        if kit is None:
+            return error_response(
+                404, "listing_not_found", "Anúncio não encontrado."
+            )
+        return private_json(
+            {"listing": serialize_management_kit(kit)}, status=201
+        )
+
+
+class ManagementKitDetailView(View):
+    http_method_names = ["get", "patch"]
+
+    def dispatch(self, request, *args, **kwargs):
+        return _admin_dispatch(self, request, *args, **kwargs)
+
+    def get(self, request, listing_id):
+        listing = management_kit_listing(listing_id)
+        if listing is None:
+            return error_response(
+                404, "listing_not_found", "Anúncio não encontrado."
+            )
+        return private_json(
+            {"listing": serialize_management_kit(listing)}
+        )
+
+    def patch(self, request, listing_id):
+        data, error = parse_json_object(request)
+        if error is not None:
+            return error
+        if "expected_version" not in data:
+            return field_error_response(
+                {"expected_version": ["Informe a versão atual do anúncio."]}
+            )
+        expected_version = data.pop("expected_version")
+        operation_id = data.pop("operation_id", None)
+        try:
+            listing = update_kit_draft(
+                listing_id,
+                data,
+                expected_version=expected_version,
+                operation_id=operation_id,
+            )
+        except (
+            ListingValidationError,
+            ListingNotFound,
+            ListingConflict,
+            DatabaseError,
+        ) as exc:
+            return _service_error(exc)
+        kit = management_kit_listing(listing.pk)
+        if kit is None:
+            return error_response(
+                404, "listing_not_found", "Anúncio não encontrado."
+            )
+        return private_json(
+            {"listing": serialize_management_kit(kit)}
+        )
 
 
 class ManagementListingActionView(View):
@@ -391,6 +512,8 @@ def public_access(listing, now=None):
     visible, or recorded when it entered its window) unlocks a historical
     page. A campaign paused/ended before its first exposure stays 404.
     """
+    if listing.kind != Listing.Kind.SINGLE or listing.product_id is None:
+        return None
     now = now or timezone.now()
     if listing.starts_at is None or listing.starts_at > now:
         return None

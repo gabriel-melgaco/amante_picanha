@@ -10,6 +10,8 @@ from accounts.views import private_json
 from categories.selectors import category_node, path_label
 from products.http import paginate
 
+from .kit_services import KIT_CREATE_FIELDS
+from .models import Listing
 from .services import effective_pricing
 
 CREATE_FIELDS = frozenset(
@@ -50,6 +52,11 @@ KNOWN_ERROR_FIELDS = frozenset(
         "operation_id",
         "expected_version",
         "max_length",
+        "title",
+        "description",
+        "price",
+        "items",
+        "quantity",
         "non_field_errors",
     }
 )
@@ -158,6 +165,19 @@ def validate_create_payload(data):
     return errors
 
 
+def validate_kit_create_payload(data):
+    if set(data) - KIT_CREATE_FIELDS:
+        return {"non_field_errors": [UNKNOWN_MESSAGE]}
+    errors = {}
+    if "kind" not in data:
+        errors["kind"] = ["Este campo é obrigatório."]
+    elif data["kind"] != "kit":
+        errors["kind"] = ["Somente kits podem ser criados nesta rota."]
+    if "items" in data and not isinstance(data["items"], list):
+        errors["items"] = ["Envie os itens como lista."]
+    return errors
+
+
 def parse_pagination(request):
     raw_page = request.GET.get("page", "1")
     raw_size = request.GET.get("page_size", "20")
@@ -198,8 +218,8 @@ def _percent(value):
     return format(value, ".2f") if value is not None else None
 
 
-def _category_payload(product, *, public=False):
-    node = category_node(product.category_id)
+def _category_payload_from_id(category_id, *, public=False):
+    node = category_node(category_id)
     if node is None:
         return {
             "id": None,
@@ -225,6 +245,12 @@ def _category_payload(product, *, public=False):
         payload.pop("blocked_by")
         payload.pop("effective_active")
     return payload
+
+
+def _category_payload(product, *, public=False):
+    return _category_payload_from_id(
+        product.category_id, public=public
+    )
 
 
 def _public_image(asset, url):
@@ -496,6 +522,58 @@ def serialize_management(listing):
         for option in listing.options.all()
     ]
     return payload
+
+
+def serialize_management_kit(listing):
+    items = []
+    for item in listing.kit_items.all():
+        variant = item.variant
+        product = variant.product
+        items.append(
+            {
+                "id": item.pk,
+                "variant_id": variant.pk,
+                "sku": variant.sku,
+                "label": variant.label,
+                "attributes": variant.attributes or {},
+                "product_id": product.pk,
+                "product_name": product.name,
+                "product": {
+                    "id": product.pk,
+                    "name": product.name,
+                },
+                "quantity": item.quantity,
+                "sort_order": item.sort_order,
+            }
+        )
+    return {
+        "id": listing.pk,
+        "kind": listing.kind,
+        "slug": listing.slug,
+        "state": listing.state,
+        "version": listing.version,
+        "title": listing.kit_title,
+        "description": listing.kit_description,
+        "category": _category_payload_from_id(
+            listing.kit_category_id
+        ),
+        "price": _money(listing.kit_price),
+        "starts_at": _iso(listing.starts_at),
+        "ends_at": _iso(listing.ends_at),
+        "featured": listing.featured,
+        "sort_order": listing.sort_order,
+        "published_at": _iso(listing.published_at),
+        "editable": listing.state == Listing.State.DRAFT,
+        "operation_id": (
+            str(listing.operation_id)
+            if listing.operation_id
+            else None
+        ),
+        "product": None,
+        "items": items,
+        "created_at": listing.created_at.isoformat(),
+        "updated_at": listing.updated_at.isoformat(),
+    }
 
 
 def paginated_payload(queryset, page, page_size, serializer):
