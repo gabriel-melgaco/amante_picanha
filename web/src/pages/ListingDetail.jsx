@@ -28,6 +28,10 @@ export default function ListingDetail() {
   const [attempt, setAttempt] = useState(0)
   const [choices, setChoices] = useState({})
   const [texts, setTexts] = useState({})
+  const [loadedMedia, setLoadedMedia] = useState(null)
+  const [failedMedia, setFailedMedia] = useState(null)
+  const [loadedThumbs, setLoadedThumbs] = useState({})
+  const [failedThumbs, setFailedThumbs] = useState({})
 
   useEffect(() => {
     const updateHeader = () => {
@@ -123,6 +127,9 @@ export default function ListingDetail() {
     && !variant.sold_out
     && !listing.sold_out
   )
+  const media = variant?.image ?? listing.product.image
+  const mediaLoaded = Boolean(media) && loadedMedia === media.url
+  const mediaFailed = Boolean(media) && failedMedia === media.url
 
   return (
     <section className="listing-page" aria-labelledby="listing-title">
@@ -150,13 +157,21 @@ export default function ListingDetail() {
 
       <div className="listing-layout">
         <div className="listing-media" aria-hidden="true">
-          {(variant?.image ?? listing.product.image) ? (
-            <img
-              src={(variant?.image ?? listing.product.image).url}
-              alt=""
-              width={(variant?.image ?? listing.product.image).width}
-              height={(variant?.image ?? listing.product.image).height}
-            />
+          {media && !mediaFailed ? (
+            <>
+              {!mediaLoaded && (
+                <span className="listing-media__loading" aria-hidden="true" />
+              )}
+              <img
+                key={media.url}
+                src={media.url}
+                alt=""
+                width={media.width}
+                height={media.height}
+                onLoad={() => setLoadedMedia(media.url)}
+                onError={() => setFailedMedia(media.url)}
+              />
+            </>
           ) : 'Sem foto'}
         </div>
         <div className="listing-info">
@@ -166,6 +181,8 @@ export default function ListingDetail() {
               <div className="listing-variant-grid">
                 {listing.variants.map(item => {
                   const image = item.image ?? listing.product.image
+                  const thumbLoaded = Boolean(image) && Boolean(loadedThumbs[image.url])
+                  const thumbFailed = Boolean(image) && Boolean(failedThumbs[image.url])
                   return (
                     <button
                       key={item.id}
@@ -180,13 +197,25 @@ export default function ListingDetail() {
                       onClick={() => setSelected(item.id)}
                     >
                       <span className="listing-variant-main">
-                        {image ? (
+                        {image && !thumbFailed ? (
                           <img
-                            className="listing-variant-thumb"
+                            className={
+                              thumbLoaded
+                                ? 'listing-variant-thumb'
+                                : 'listing-variant-thumb is-loading'
+                            }
                             src={image.url}
                             alt=""
                             width={image.width}
                             height={image.height}
+                            onLoad={() => setLoadedThumbs(current => ({
+                              ...current,
+                              [image.url]: true,
+                            }))}
+                            onError={() => setFailedThumbs(current => ({
+                              ...current,
+                              [image.url]: true,
+                            }))}
                           />
                         ) : (
                           <span

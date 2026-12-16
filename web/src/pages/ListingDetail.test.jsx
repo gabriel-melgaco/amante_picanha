@@ -223,6 +223,71 @@ describe('ListingDetail', () => {
     expect(styles).toMatch(/\.listing-variant-grid button\{[^}]*min-width:0/)
   })
 
+  it('shows shimmers for the listing photo and variant thumbnails until loaded', async () => {
+    const image = { url: '/media/faca-shimmer.png', width: 1200, height: 1200 }
+    fetchPublicListing.mockResolvedValue({
+      kind: 'ok',
+      listing: listing({
+        product: { ...listing().product, image },
+        variants: [
+          { ...listing().variants[0], image: null },
+          listing().variants[1],
+        ],
+      }),
+    })
+    const { container } = renderPage()
+
+    await screen.findByRole('heading', { name: 'Faca Heineken' })
+    const media = container.querySelector('.listing-media')
+    const mediaImg = media.querySelector('img')
+    expect(media.querySelector('.listing-media__loading')).toBeInTheDocument()
+
+    fireEvent.load(mediaImg)
+    expect(media.querySelector('.listing-media__loading')).not.toBeInTheDocument()
+    expect(mediaImg).toHaveAttribute('src', image.url)
+
+    const thumb = container.querySelector('img.listing-variant-thumb')
+    expect(thumb).toHaveClass('is-loading')
+    fireEvent.load(thumb)
+    expect(thumb).not.toHaveClass('is-loading')
+    expect(thumb).toHaveAttribute('src', image.url)
+
+    expect(styles).toMatch(
+      /\.listing-media__loading\{[^}]*background:linear-gradient\(100deg/,
+    )
+    expect(styles).toMatch(
+      /@media \(prefers-reduced-motion:no-preference\)\{\s*\.listing-media__loading\{animation:product-thumb-shimmer/,
+    )
+    expect(styles).toMatch(
+      /\.listing-variant-thumb\.is-loading\{[^}]*background:linear-gradient\(100deg/,
+    )
+  })
+
+  it('falls back to Sem foto when the listing photo or thumbnail fails', async () => {
+    const image = { url: '/media/broken.png', width: 800, height: 800 }
+    fetchPublicListing.mockResolvedValue({
+      kind: 'ok',
+      listing: listing({
+        product: { ...listing().product, image },
+        variants: [{ ...listing().variants[0], image }],
+      }),
+    })
+    const { container } = renderPage()
+
+    await screen.findByRole('heading', { name: 'Faca Heineken' })
+    fireEvent.error(container.querySelector('.listing-media img'))
+    const media = container.querySelector('.listing-media')
+    expect(media).toHaveTextContent('Sem foto')
+    expect(media.querySelector('img')).toBeNull()
+    expect(media.querySelector('.listing-media__loading')).toBeNull()
+
+    fireEvent.error(container.querySelector('img.listing-variant-thumb'))
+    expect(
+      container.querySelector('.listing-variant-thumb--empty'),
+    ).toBeInTheDocument()
+    expect(container.querySelector('img.listing-variant-thumb')).toBeNull()
+  })
+
   it('renders a fallback panel when the listing has no image', async () => {
     const { container } = renderPage()
 
