@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { fireEvent, render, screen } from '@testing-library/react'
-import { MemoryRouter } from 'react-router-dom'
+import { fireEvent, render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { MemoryRouter, useLocation } from 'react-router-dom'
 import { describe, expect, it } from 'vitest'
 import { CartProvider } from '../lib/CartContext.jsx'
 import { featuredProducts } from '../lib/catalog.js'
@@ -29,9 +30,14 @@ function listingProduct(overrides = {}) {
   }
 }
 
+function CurrentPath() {
+  return <span data-testid="current-path">{useLocation().pathname}</span>
+}
+
 function renderCollection(products) {
   return render(
     <MemoryRouter>
+      <CurrentPath />
       <CartProvider products={products} productsLoaded>
         <Collection
           slug="facas"
@@ -157,6 +163,25 @@ describe('listing catalog', () => {
     expect(
       screen.queryByRole('button', { name: /carrinho/i }),
     ).not.toBeInTheDocument()
+  })
+
+  it('rotates the carousel to a side card when it is clicked', async () => {
+    const user = userEvent.setup()
+    renderCollection([
+      listingProduct({ id: 1, slug: 'faca-a', name: 'Faca A' }),
+      listingProduct({ id: 2, slug: 'faca-b', name: 'Faca B' }),
+      listingProduct({ id: 3, slug: 'faca-c', name: 'Faca C' }),
+    ])
+    const cards = screen.getAllByRole('article')
+
+    expect(cards[1]).toHaveAttribute('data-position', 'right')
+    expect(screen.getByRole('status')).toHaveTextContent('1 de 3')
+
+    await user.click(within(cards[1]).getByRole('link', { name: 'Ver opções' }))
+
+    expect(cards[1]).toHaveAttribute('data-position', 'center')
+    expect(screen.getByRole('status')).toHaveTextContent('2 de 3')
+    expect(screen.getByTestId('current-path')).toHaveTextContent('/')
   })
 
   it('orders only the featured section by editorial sort order', () => {

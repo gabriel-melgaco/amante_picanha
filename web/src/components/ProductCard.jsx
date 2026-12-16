@@ -4,9 +4,9 @@ import { useCart } from '../lib/CartContext.jsx'
 import { formatBRL } from '../lib/cart.js'
 
 /**
- * @param {{ product: import('../data/mock-products.js').Product & { listing?: boolean, soldOut?: boolean, discountPercent?: string|null }, position?: 'center'|'right'|'left'|'back', inert?: boolean }} props
+ * @param {{ product: import('../data/mock-products.js').Product & { listing?: boolean, soldOut?: boolean, discountPercent?: string|null }, position?: 'center'|'right'|'left'|'back', inert?: boolean, onSelect?: () => void }} props
  */
-export default function ProductCard({ product, position, inert }) {
+export default function ProductCard({ product, position, inert, onSelect }) {
   const { add } = useCart()
   const isListing = Boolean(product.listing)
   const [loadedSrc, setLoadedSrc] = useState(null)
@@ -15,11 +15,18 @@ export default function ProductCard({ product, position, inert }) {
   const loaded = Boolean(src) && loadedSrc === src
   const failed = Boolean(src) && failedSrc === src
 
+  function handleSelect(event) {
+    event.preventDefault()
+    event.stopPropagation()
+    onSelect()
+  }
+
   return (
     <article
       className={isListing ? 'card card--listing' : 'card'}
       data-position={position}
       inert={inert}
+      onClickCapture={onSelect ? handleSelect : undefined}
     >
       {src && !failed ? (
         <div className="card-media">

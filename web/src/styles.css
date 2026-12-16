@@ -126,6 +126,7 @@ nav .logo img{width:96px}
 .carousel .card[inert]{pointer-events:none}
 .carousel .card[data-position="left"]{transform:translate3d(-113%,0,-70px) rotateY(8deg);opacity:.65}
 .carousel .card[data-position="right"]{transform:translate3d(113%,0,-70px) rotateY(-8deg);opacity:.65}
+.carousel .card[data-position="left"],.carousel .card[data-position="right"]{cursor:pointer}
 .carousel .card[data-position="back"]{transform:translateZ(-300px) scale(.8);opacity:0}
 .carousel .card[data-position="center"]{transform:translateZ(0);z-index:2}
 .carousel .card:focus-within{border-color:var(--accent)}

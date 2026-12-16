@@ -141,14 +141,19 @@ export default function Collection({ slug, title, products, searchHit }) {
               onDragStart={event => event.preventDefault()}
               onClickCapture={handleClickCapture}
             >
-              {products.map((product, index) => (
-                <ProductCard
-                  key={product.slug}
-                  product={product}
-                  position={carouselPosition(index, current, total)}
-                  inert={index !== current}
-                />
-              ))}
+              {products.map((product, index) => {
+                const position = carouselPosition(index, current, total)
+                const selectable = position === 'left' || position === 'right'
+                return (
+                  <ProductCard
+                    key={product.slug}
+                    product={product}
+                    position={position}
+                    inert={position === 'back'}
+                    onSelect={selectable ? () => setCurrent(index) : undefined}
+                  />
+                )
+              })}
             </div>
             <button type="button" className="carousel-edge" aria-label="Produto anterior" onClick={() => select(-1)}>‹</button>
             <button type="button" className="carousel-edge" aria-label="Próximo produto" onClick={() => select(1)}>›</button>
