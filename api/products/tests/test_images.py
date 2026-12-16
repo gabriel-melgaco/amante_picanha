@@ -114,7 +114,18 @@ class ImageApiTests(ProductsAPITestCase):
             data=image_bytes(size=(6001, 1)),
             filename="wide.png",
         )
+        self.assertEqual(response.status_code, 200)
+
+        response = self.upload(
+            self.image_url(self.product.pk),
+            data=image_bytes(size=(8001, 1)),
+            filename="too-wide.png",
+        )
         self.assertEqual(response.status_code, 400)
+        self.assertEqual(
+            response.json()["fields"]["image"],
+            ["Cada lado da imagem deve ter no máximo 8000 pixels."],
+        )
 
         with override_settings(PRODUCTS_IMAGE_MAX_PIXELS=100):
             response = self.upload(

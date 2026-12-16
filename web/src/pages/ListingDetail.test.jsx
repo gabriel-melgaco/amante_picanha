@@ -368,6 +368,8 @@ describe('ListingDetail', () => {
     ).toBeInTheDocument()
     expect(screen.queryByText(/R\$/, { selector: 'strong' })).not.toBeInTheDocument()
     expect(screen.queryByText(/Escolha a variante/)).not.toBeInTheDocument()
+    expect(screen.queryByText('Descrição')).not.toBeInTheDocument()
+    expect(container.querySelector('.listing-description-card')).toBeNull()
     expect(container.querySelector('.listing-media img')).toBeNull()
     expect(container.querySelector('.listing-media')).toHaveTextContent('Sem foto')
     expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
@@ -419,6 +421,30 @@ describe('ListingDetail', () => {
     } finally {
       errorSpy.mockRestore()
     }
+  })
+
+  it('renders the product description in a white card below the detail cards', async () => {
+    const { container } = renderPage()
+
+    await screen.findByRole('heading', { name: 'Faca Heineken' })
+    const layout = container.querySelector('.listing-layout')
+    const descriptionCard = container.querySelector('.listing-description-card')
+
+    expect(descriptionCard).toBeInTheDocument()
+    expect(layout.nextElementSibling).toBe(descriptionCard)
+    expect(
+      within(descriptionCard).getByRole('heading', { name: 'Descrição' }),
+    ).toBeInTheDocument()
+    expect(
+      within(descriptionCard).getByText('Cabo de madeira'),
+    ).toHaveClass('listing-description')
+    expect(styles).toMatch(
+      /\.listing-description-card\{[^}]*background:linear-gradient\(155deg,#fff 0%,#f5f1e8 100%\)/,
+    )
+    expect(styles).toMatch(
+      /\.listing-description-card\{[^}]*box-shadow:[^}]*#d9d2c5/,
+    )
+    expect(styles).toMatch(/\.listing-description\{[^}]*color:#3d5060/)
   })
 
   it('styles detail panels white with 3D depth and readable light-theme controls', async () => {

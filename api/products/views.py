@@ -401,7 +401,7 @@ def _parse_upload(request):
         )
 
     max_bytes = getattr(
-        settings, "PRODUCTS_IMAGE_MAX_BYTES", 5 * 1024 * 1024
+        settings, "PRODUCTS_IMAGE_MAX_BYTES", 10 * 1024 * 1024
     )
     raw_length = request.META.get("CONTENT_LENGTH")
     if raw_length not in (None, ""):

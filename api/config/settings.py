@@ -99,13 +99,13 @@ LISTINGS_API_MAX_BODY_BYTES = int(
 )
 # Product/variant image uploads are decoded by Pillow before being stored.
 PRODUCTS_IMAGE_MAX_BYTES = int(
-    os.environ.get('PRODUCTS_IMAGE_MAX_BYTES', str(5 * 1024 * 1024))
+    os.environ.get('PRODUCTS_IMAGE_MAX_BYTES', str(10 * 1024 * 1024))
 )
 PRODUCTS_IMAGE_MAX_DIMENSION = int(
-    os.environ.get('PRODUCTS_IMAGE_MAX_DIMENSION', '6000')
+    os.environ.get('PRODUCTS_IMAGE_MAX_DIMENSION', '8000')
 )
 PRODUCTS_IMAGE_MAX_PIXELS = int(
-    os.environ.get('PRODUCTS_IMAGE_MAX_PIXELS', '24000000')
+    os.environ.get('PRODUCTS_IMAGE_MAX_PIXELS', '48000000')
 )
 # ViaCEP lookup. The provider URL is fixed in clients.postal_codes; these
 # values only control the outbound timeout and the local safeguards.

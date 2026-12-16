@@ -105,9 +105,6 @@ export default function ListingDetail() {
         {listing.product.category.path || listing.product.category.name}
       </p>
       <h1 id="listing-title">{listing.product.name}</h1>
-      {listing.product.description && (
-        <p className="listing-description">{listing.product.description}</p>
-      )}
 
       {listing.notice && (
         <p className="listing-notice" role="status">{NOTICES[listing.notice]}</p>
@@ -261,6 +258,16 @@ export default function ListingDetail() {
           </p>
         </div>
       </div>
+
+      {listing.product.description && (
+        <section
+          className="listing-description-card"
+          aria-labelledby="listing-description-title"
+        >
+          <h2 id="listing-description-title">Descrição</h2>
+          <p className="listing-description">{listing.product.description}</p>
+        </section>
+      )}
     </section>
   )
 }

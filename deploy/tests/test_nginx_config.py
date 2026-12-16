@@ -4,7 +4,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 NGINX_CONFIG = ROOT / "deploy" / "nginx.conf"
-IMAGE_LIMIT = 5 * 1024 * 1024
+IMAGE_LIMIT = 10 * 1024 * 1024
 UPLOAD_OVERHEAD = 64 * 1024
 UNITS = {"": 1, "k": 1024, "m": 1024**2, "g": 1024**3}
 

@@ -578,7 +578,9 @@ body.dialog-open{overflow:hidden}
 .product-more:hover,.product-more:focus-visible{border-color:var(--accent);color:var(--accent)}
 .listing-page{max-width:1100px;margin:0 auto;padding:clamp(6rem,10vw,9rem) clamp(1rem,4vw,2.5rem) 4rem}
 .listing-page h1{font:500 clamp(2rem,4vw,3.2rem)/1.05 'Cormorant Garamond',Georgia,serif;margin:.4rem 0 1rem;overflow-wrap:anywhere}
-.listing-description{max-width:60ch;color:var(--mut);line-height:1.55}
+.listing-description{max-width:72ch;margin-top:.55rem;color:#3d5060;line-height:1.65;overflow-wrap:anywhere}
+.listing-description-card{margin-top:1.6rem;padding:clamp(1.1rem,2.5vw,1.6rem);border:1px solid rgba(255,255,255,.7);border-radius:1rem;background:linear-gradient(155deg,#fff 0%,#f5f1e8 100%);color:#16242f;color-scheme:light;box-shadow:0 1px 0 rgba(255,255,255,.9) inset,0 9px 0 -3px #d9d2c5,0 16px 0 -7px #b9b0a1,0 28px 44px rgba(3,9,15,.42)}
+.listing-description-card h2{font:500 clamp(1.4rem,2.4vw,1.8rem)/1.1 'Cormorant Garamond',Georgia,serif;color:#16242f}
 .listing-notice{margin:1.2rem 0;padding:.8rem 1rem;border:1px solid rgba(134,189,232,.35);border-radius:.5rem;background:rgba(134,189,232,.08);color:var(--fg);line-height:1.5}
 .listing-layout{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,1fr);align-items:start;gap:clamp(1.25rem,3vw,2.75rem);margin-top:1.6rem}
 .listing-media{display:flex;align-items:center;justify-content:center;width:100%;min-width:0;aspect-ratio:1;max-height:min(72vh,32rem);padding:clamp(.75rem,2vw,1.25rem);border:1px solid rgba(255,255,255,.7);border-radius:1rem;background:linear-gradient(150deg,#fff 0%,#f2ede3 100%);color:#586a77;font-size:.72rem;letter-spacing:.12em;text-align:center;text-transform:uppercase;box-shadow:0 1px 0 rgba(255,255,255,.9) inset,0 9px 0 -3px #d9d2c5,0 16px 0 -7px #b9b0a1,0 30px 48px rgba(3,9,15,.42);transform:perspective(1400px) rotateY(-.8deg) rotateX(.35deg);transition:transform .35s ease,box-shadow .35s ease}

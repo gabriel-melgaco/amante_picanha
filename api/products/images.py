@@ -42,19 +42,19 @@ def _limit(name, default):
 
 
 def validate_image(uploaded):
-    max_bytes = _limit("PRODUCTS_IMAGE_MAX_BYTES", 5 * 1024 * 1024)
-    max_dimension = _limit("PRODUCTS_IMAGE_MAX_DIMENSION", 6000)
-    max_pixels = _limit("PRODUCTS_IMAGE_MAX_PIXELS", 24_000_000)
+    max_bytes = _limit("PRODUCTS_IMAGE_MAX_BYTES", 10 * 1024 * 1024)
+    max_dimension = _limit("PRODUCTS_IMAGE_MAX_DIMENSION", 8000)
+    max_pixels = _limit("PRODUCTS_IMAGE_MAX_PIXELS", 48_000_000)
 
     size = getattr(uploaded, "size", None)
     if size is not None and size > max_bytes:
-        raise ImageValidationError("A imagem deve ter no máximo 5 MB.")
+        raise ImageValidationError("A imagem deve ter no máximo 10 MB.")
 
     data = uploaded.read()
     if not data:
         raise ImageValidationError("Envie um arquivo de imagem.")
     if len(data) > max_bytes:
-        raise ImageValidationError("A imagem deve ter no máximo 5 MB.")
+        raise ImageValidationError("A imagem deve ter no máximo 10 MB.")
 
     try:
         with Image.open(io.BytesIO(data)) as probe:
@@ -77,11 +77,11 @@ def validate_image(uploaded):
         raise ImageValidationError("As dimensões da imagem são inválidas.")
     if width > max_dimension or height > max_dimension:
         raise ImageValidationError(
-            "Cada lado da imagem deve ter no máximo 6000 pixels."
+            "Cada lado da imagem deve ter no máximo 8000 pixels."
         )
     if width * height > max_pixels:
         raise ImageValidationError(
-            "A imagem deve ter no máximo 24 megapixels."
+            "A imagem deve ter no máximo 48 megapixels."
         )
 
     try:

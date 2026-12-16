@@ -234,7 +234,7 @@ export default function ProductImageField({
       return
     }
     if (result.kind === 'payload_too_large') {
-      fail('A imagem deve ter no máximo 5 MB.')
+      fail('A imagem deve ter no máximo 10 MB.')
       return
     }
     fail('Não foi possível enviar a imagem.')
@@ -358,7 +358,7 @@ export default function ProductImageField({
               </div>
             </div>
           )}
-          <p className="field-hint">JPEG, PNG ou WebP · até 5 MB.</p>
+          <p className="field-hint">JPEG, PNG ou WebP · até 10 MB.</p>
         </div>
       </div>
       {error && <AuthAlert tone="error">{error}</AuthAlert>}
