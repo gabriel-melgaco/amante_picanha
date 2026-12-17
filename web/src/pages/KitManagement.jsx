@@ -50,6 +50,12 @@ export default function KitManagement({ userId = null }) {
   const mounted = useRef(true)
 
   useEffect(() => {
+    setPendingKit(loadKitPending(userId))
+    setEditor(null)
+    setEditorBusy(false)
+  }, [userId])
+
+  useEffect(() => {
     mounted.current = true
     return () => {
       mounted.current = false
@@ -265,7 +271,13 @@ export default function KitManagement({ userId = null }) {
                       id: kit.id,
                       initialPending: null,
                     })}
-                    disabled={Boolean(editor)}
+                    disabled={
+                      Boolean(editor)
+                      || Boolean(
+                        pendingKit
+                        && (pendingKit.kitId ?? null) !== kit.id,
+                      )
+                    }
                   >
                     Editar
                   </button>

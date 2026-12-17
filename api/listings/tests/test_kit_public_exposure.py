@@ -415,6 +415,195 @@ class KitPublicExposureTests(TestCase):
             404,
         )
 
+    def test_public_list_marks_only_rows_returned_by_the_filtered_page(self):
+        base = timezone.now()
+        start = base + timedelta(hours=1)
+        kit_a = create_kit_draft(
+            title="Kit Agenda A",
+            description="Agenda",
+            category_id=self.kit_category.pk,
+            price="249.90",
+            items=[
+                {"variant": self.variant.pk, "quantity": 1},
+                {"variant": self.other_variant.pk, "quantity": 1},
+            ],
+            starts_at=start.isoformat(),
+        )
+        kit_b = create_kit_draft(
+            title="Kit Agenda B",
+            description="Agenda",
+            category_id=self.kit_category.pk,
+            price="249.90",
+            items=[
+                {"variant": self.variant.pk, "quantity": 1},
+                {"variant": self.other_variant.pk, "quantity": 1},
+            ],
+            starts_at=start.isoformat(),
+        )
+        self.attach_photo(kit_a)
+        self.attach_photo(kit_b)
+        publish_kit(kit_a.pk, now=base)
+        publish_kit(kit_b.pk, now=base)
+        Listing.objects.update(exposed_at=None)
+        moment = start + timedelta(minutes=5)
+
+        with patch("django.utils.timezone.now", return_value=moment):
+            first = self.client.get("/api/listings/?page=1&page_size=1").json()
+            self.assertEqual(first["count"], 3)
+            self.assertEqual(first["pages"], 3)
+            self.assertEqual(
+                [row["slug"] for row in first["results"]], [kit_b.slug]
+            )
+            self.assertIsNotNone(
+                Listing.objects.get(pk=kit_b.pk).exposed_at
+            )
+            self.assertIsNone(Listing.objects.get(pk=kit_a.pk).exposed_at)
+            self.assertIsNone(Listing.objects.get(pk=self.single.pk).exposed_at)
+
+            second = self.client.get("/api/listings/?page=2&page_size=1").json()
+            self.assertEqual(second["count"], 3)
+            self.assertEqual(
+                [row["slug"] for row in second["results"]], [kit_a.slug]
+            )
+            self.assertIsNotNone(
+                Listing.objects.get(pk=kit_a.pk).exposed_at
+            )
+            self.assertIsNone(Listing.objects.get(pk=self.single.pk).exposed_at)
+
+            third = self.client.get("/api/listings/?page=3&page_size=1").json()
+            self.assertEqual(
+                [row["slug"] for row in third["results"]], [self.single.slug]
+            )
+            self.assertIsNotNone(
+                Listing.objects.get(pk=self.single.pk).exposed_at
+            )
+
+            beyond = self.client.get("/api/listings/?page=4&page_size=1").json()
+            self.assertEqual(beyond["count"], 3)
+            self.assertEqual(beyond["pages"], 3)
+            self.assertEqual(beyond["results"], [])
+
+            exposed_at = Listing.objects.get(pk=kit_b.pk).exposed_at
+            repeat = self.client.get("/api/listings/?page=1&page_size=1").json()
+            self.assertEqual(
+                [row["slug"] for row in repeat["results"]], [kit_b.slug]
+            )
+            self.assertEqual(
+                Listing.objects.get(pk=kit_b.pk).exposed_at, exposed_at
+            )
+
+    def test_filters_are_applied_before_marking_exposure(self):
+        base = timezone.now()
+        start = base + timedelta(hours=1)
+        featured = create_kit_draft(
+            title="Kit Destaque",
+            description="Agenda",
+            category_id=self.kit_category.pk,
+            price="249.90",
+            items=[
+                {"variant": self.variant.pk, "quantity": 1},
+                {"variant": self.other_variant.pk, "quantity": 1},
+            ],
+            starts_at=start.isoformat(),
+            featured=True,
+        )
+        regular = create_kit_draft(
+            title="Kit Comum",
+            description="Agenda",
+            category_id=self.kit_category.pk,
+            price="249.90",
+            items=[
+                {"variant": self.variant.pk, "quantity": 1},
+                {"variant": self.other_variant.pk, "quantity": 1},
+            ],
+            starts_at=start.isoformat(),
+        )
+        self.attach_photo(featured)
+        self.attach_photo(regular)
+        publish_kit(featured.pk, now=base)
+        publish_kit(regular.pk, now=base)
+        Listing.objects.update(exposed_at=None)
+        moment = start + timedelta(minutes=5)
+
+        with patch("django.utils.timezone.now", return_value=moment):
+            searched = self.client.get(
+                "/api/listings/?q=Kit+Comum"
+            ).json()
+            self.assertEqual(
+                [row["slug"] for row in searched["results"]],
+                [regular.slug],
+            )
+            self.assertIsNotNone(
+                Listing.objects.get(pk=regular.pk).exposed_at
+            )
+            self.assertIsNone(
+                Listing.objects.get(pk=featured.pk).exposed_at
+            )
+            self.assertIsNone(
+                Listing.objects.get(pk=self.single.pk).exposed_at
+            )
+
+            Listing.objects.update(exposed_at=None)
+            filtered = self.client.get(
+                "/api/listings/?featured=true&page_size=1"
+            ).json()
+            self.assertEqual(
+                [row["slug"] for row in filtered["results"]],
+                [featured.slug],
+            )
+            self.assertIsNotNone(
+                Listing.objects.get(pk=featured.pk).exposed_at
+            )
+            self.assertIsNone(Listing.objects.get(pk=regular.pk).exposed_at)
+            self.assertIsNone(Listing.objects.get(pk=self.single.pk).exposed_at)
+
+            Listing.objects.update(exposed_at=None)
+            empty = self.client.get("/api/listings/?q=nao-existe").json()
+            self.assertEqual(empty["count"], 0)
+            self.assertIsNone(
+                Listing.objects.filter(exposed_at__isnull=False).first()
+            )
+
+    def test_paused_kit_keeps_stock_truth_and_editorial_notice(self):
+        self.publish_kit_with_photo(self.kit)
+        pause_kit(self.kit.pk)
+
+        response = self.client.get(f"/api/listings/{self.kit.slug}/")
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()["listing"]
+        self.assertEqual(payload["notice"], "paused")
+        self.assertFalse(payload["sold_out"])
+        self.assertEqual(payload["price_from"], "199.90")
+        self.assertIsNotNone(payload["image"])
+        self.assertEqual(len(payload["items"]), 2)
+        listed = self.client.get("/api/listings/").json()
+        self.assertEqual(
+            [row["slug"] for row in listed["results"]],
+            [self.single.slug],
+        )
+
+        Variant.objects.filter(pk=self.variant.pk).update(stock_quantity=0)
+        detail = self.client.get(
+            f"/api/listings/{self.kit.slug}/"
+        ).json()["listing"]
+        self.assertEqual(detail["notice"], "paused")
+        self.assertTrue(detail["sold_out"])
+
+    def test_paused_kit_with_ineligible_component_is_minimal_unavailable(self):
+        self.publish_kit_with_photo(self.kit)
+        pause_kit(self.kit.pk)
+        self.other_product.is_active = False
+        self.other_product.save(update_fields=["is_active"])
+
+        response = self.client.get(f"/api/listings/{self.kit.slug}/")
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()["listing"]
+        self.assertEqual(payload["notice"], "unavailable")
+        self.assertTrue(payload["sold_out"])
+        self.assertIsNone(payload["price_from"])
+        self.assertEqual(payload["items"], [])
+        self.assertIsNone(payload["image"])
+
     def test_category_deactivated_scheduled_kit_never_gets_history(self):
         now = timezone.now()
         start = now + timedelta(days=1)
@@ -443,6 +632,10 @@ class KitPublicExposureTests(TestCase):
                 f"/api/listings/{kit.slug}/"
             )
             self.assertEqual(response.status_code, 404)
+            listed = self.client.get("/api/listings/").json()
+            self.assertNotIn(
+                kit.slug, [row["slug"] for row in listed["results"]]
+            )
             kit.refresh_from_db()
             self.assertIsNone(kit.exposed_at)
         self.kit_category.is_active = True

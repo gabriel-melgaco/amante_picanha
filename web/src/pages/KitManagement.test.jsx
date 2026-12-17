@@ -1,7 +1,8 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import KitManagement from './KitManagement.jsx'
+import KitEditor from '../components/KitEditor.jsx'
 import { kitPendingKey } from '../lib/kitPending.js'
 
 vi.mock('../api/managementKits.js', async importOriginal => {
@@ -162,6 +163,10 @@ beforeEach(() => {
     kind: 'ok',
     status: 200,
     products,
+    count: products.length,
+    page: 1,
+    pageSize: 20,
+    pages: 1,
   })
   fetchProduct.mockResolvedValue({
     kind: 'ok',
@@ -425,5 +430,277 @@ describe('KitManagement', () => {
       await screen.findByRole('button', { name: 'Novo kit' }),
     ).toBeInTheDocument()
     expect(screen.queryByText(/operação de kit pendente/i)).not.toBeInTheDocument()
+  })
+
+  it('blocks another kit while a pending update belongs to kit A', async () => {
+    const user = userEvent.setup()
+    const kitB = {
+      ...kit,
+      id: 6,
+      slug: 'kit-b',
+      title: 'Kit B',
+    }
+    fetchKits.mockResolvedValue(page([kit, kitB]))
+    localStorage.setItem(kitPendingKey(1), JSON.stringify({
+      operationId: OPERATION,
+      mode: 'update',
+      kitId: 5,
+      baseVersion: 0,
+      payload: { title: 'Rascunho A', expected_version: 0 },
+      form: { title: 'Rascunho A', description: 'Faca e tábua' },
+      listing: kit,
+    }))
+    render(<KitManagement userId={1} />)
+
+    expect(await screen.findByText('Kit Churrasco')).toBeInTheDocument()
+    expect(screen.getByText(/operação de kit pendente/i)).toBeInTheDocument()
+    const editButtons = screen.getAllByRole('button', { name: 'Editar' })
+    expect(editButtons[0]).toBeEnabled()
+    expect(editButtons[1]).toBeDisabled()
+
+    await user.click(
+      screen.getByRole('button', { name: 'Retomar operação pendente' }),
+    )
+    expect(await screen.findByLabelText('Título')).toHaveValue('Rascunho A')
+    expect(screen.getByRole('heading', { name: 'Editar kit' })).toBeInTheDocument()
+    expect(fetchKit).not.toHaveBeenCalled()
+
+    await user.click(screen.getByRole('button', { name: 'Fechar' }))
+    expect(
+      await screen.findByRole('button', { name: 'Retomar operação pendente' }),
+    ).toBeInTheDocument()
+    expect(screen.getByText(/operação de kit pendente/i)).toBeInTheDocument()
+    expect(screen.getAllByRole('button', { name: 'Editar' })[0]).toBeEnabled()
+    expect(screen.getAllByRole('button', { name: 'Editar' })[1]).toBeDisabled()
+  })
+
+  it('does not show a pending form from kit A as if it were kit B', async () => {
+    const kitB = { ...kit, id: 6, slug: 'kit-b', title: 'Kit B' }
+    localStorage.setItem(kitPendingKey(1), JSON.stringify({
+      operationId: OPERATION,
+      mode: 'update',
+      kitId: 5,
+      baseVersion: 0,
+      payload: { title: 'Rascunho A', expected_version: 0 },
+      form: { title: 'Rascunho A', description: 'Faca e tábua' },
+      listing: kit,
+    }))
+    fetchKit.mockResolvedValue({ kind: 'ok', status: 200, listing: kitB })
+
+    render(<KitEditor kitId={6} userId={1} />)
+
+    expect(await screen.findByLabelText('Título')).toHaveValue('Kit B')
+    expect(fetchKit).toHaveBeenCalledWith(6, expect.anything())
+    expect(screen.queryByDisplayValue('Rascunho A')).not.toBeInTheDocument()
+    expect(
+      screen.queryByText(/operação de kit não confirmada/i),
+    ).not.toBeInTheDocument()
+  })
+
+  it('restores an uncertain draft after reload and confirms it', async () => {
+    const user = userEvent.setup()
+    createKit.mockResolvedValueOnce({ kind: 'uncertain', status: 0 })
+    const first = render(<KitManagement userId={1} />)
+    await screen.findByText('Kit Churrasco')
+    await user.click(screen.getByRole('button', { name: 'Novo kit' }))
+    await fillNewKitBasics(user)
+    await user.click(screen.getByRole('button', { name: 'Salvar rascunho' }))
+    await waitFor(() => expect(createKit).toHaveBeenCalledTimes(1))
+    expect(localStorage.getItem(kitPendingKey(1))).not.toBeNull()
+    first.unmount()
+
+    render(<KitManagement userId={1} />)
+    expect(
+      await screen.findByRole('button', { name: 'Retomar operação pendente' }),
+    ).toBeInTheDocument()
+    expect(screen.getByText(/operação de kit pendente/i)).toBeInTheDocument()
+    await user.click(
+      screen.getByRole('button', { name: 'Retomar operação pendente' }),
+    )
+    expect(await screen.findByLabelText('Título')).toHaveValue('Kit Novo')
+    expect(screen.getByLabelText('Descrição')).toHaveValue('Faca e tábua')
+
+    await user.click(
+      screen.getByRole('button', { name: 'Verificar estado' }),
+    )
+    expect(
+      await screen.findByText('Operação confirmada no servidor.'),
+    ).toBeInTheDocument()
+    expect(localStorage.getItem(kitPendingKey(1))).toBeNull()
+  })
+
+  it('ignores a delayed response after switching administrator', async () => {
+    const user = userEvent.setup()
+    let resolveCreate
+    createKit.mockReturnValueOnce(new Promise(resolve => {
+      resolveCreate = resolve
+    }))
+    const { rerender } = render(<KitManagement userId={1} />)
+    await screen.findByText('Kit Churrasco')
+    await user.click(screen.getByRole('button', { name: 'Novo kit' }))
+    await fillNewKitBasics(user)
+    await user.click(screen.getByRole('button', { name: 'Salvar rascunho' }))
+    await waitFor(() => expect(createKit).toHaveBeenCalledTimes(1))
+    expect(localStorage.getItem(kitPendingKey(1))).not.toBeNull()
+
+    rerender(<KitManagement userId={2} />)
+    expect(
+      await screen.findByRole('button', { name: 'Novo kit' }),
+    ).toBeInTheDocument()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(screen.queryByText(/operação de kit pendente/i)).not.toBeInTheDocument()
+
+    resolveCreate({ kind: 'uncertain', status: 0 })
+    await waitFor(() => {
+      expect(localStorage.getItem(kitPendingKey(1))).not.toBeNull()
+    })
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(screen.queryByText(/operação de kit pendente/i)).not.toBeInTheDocument()
+    expect(localStorage.getItem(kitPendingKey(2))).toBeNull()
+
+    rerender(<KitManagement userId={1} />)
+    expect(
+      await screen.findByRole('button', { name: 'Retomar operação pendente' }),
+    ).toBeInTheDocument()
+    expect(screen.getByText(/operação de kit pendente/i)).toBeInTheDocument()
+  })
+
+  it('searches and paginates products while keeping the selection and components', async () => {
+    const user = userEvent.setup()
+    fetchProducts
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        status: 200,
+        products: [{ id: 1, name: 'Faca' }],
+        count: 3,
+        page: 1,
+        pageSize: 20,
+        pages: 2,
+      })
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        status: 200,
+        products: [{ id: 2, name: 'Tábua' }],
+        count: 3,
+        page: 2,
+        pageSize: 20,
+        pages: 2,
+      })
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        status: 200,
+        products: [{ id: 3, name: 'Faca Heineken' }],
+        count: 1,
+        page: 1,
+        pageSize: 20,
+        pages: 1,
+      })
+    render(<KitManagement userId={1} />)
+    await screen.findByText('Kit Churrasco')
+    await user.click(screen.getByRole('button', { name: 'Novo kit' }))
+    const dialog = await screen.findByRole('dialog')
+    const picker = within(dialog)
+
+    expect(
+      await screen.findByRole('option', { name: 'Faca' }),
+    ).toBeInTheDocument()
+    expect(fetchProducts).toHaveBeenLastCalledWith(
+      expect.objectContaining({ q: '', page: 1, pageSize: 20 }),
+    )
+    await user.selectOptions(screen.getByLabelText('Produto'), '1')
+    await screen.findByRole('option', { name: /10 polegadas/ })
+    await user.selectOptions(screen.getByLabelText('Variante'), '10')
+    await user.click(screen.getByRole('button', { name: 'Adicionar componente' }))
+    expect(
+      screen.getByText('Faca — 9 polegadas (FACA-1)'),
+    ).toBeInTheDocument()
+    await user.selectOptions(screen.getByLabelText('Variante'), '10')
+
+    await user.click(picker.getByRole('button', { name: 'Próxima' }))
+    await waitFor(() => {
+      expect(fetchProducts).toHaveBeenLastCalledWith(
+        expect.objectContaining({ page: 2 }),
+      )
+    })
+    expect(
+      await screen.findByRole('option', { name: 'Tábua' }),
+    ).toBeInTheDocument()
+    expect(screen.getByLabelText('Produto')).toHaveValue('1')
+    expect(screen.getByLabelText('Variante')).toHaveValue('10')
+    expect(
+      screen.getByText('Faca — 9 polegadas (FACA-1)'),
+    ).toBeInTheDocument()
+
+    await user.type(picker.getByLabelText('Buscar produtos'), 'heineken')
+    await user.click(picker.getByRole('button', { name: 'Buscar produtos' }))
+    await waitFor(() => {
+      expect(fetchProducts).toHaveBeenLastCalledWith(
+        expect.objectContaining({ q: 'heineken', page: 1 }),
+      )
+    })
+    expect(
+      await screen.findByRole('option', { name: 'Faca Heineken' }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText('Faca — 9 polegadas (FACA-1)'),
+    ).toBeInTheDocument()
+  })
+
+  it('keeps selection and components when the product search fails', async () => {
+    const user = userEvent.setup()
+    fetchProducts
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        status: 200,
+        products: [{ id: 1, name: 'Faca' }],
+        count: 1,
+        page: 1,
+        pageSize: 20,
+        pages: 1,
+      })
+      .mockRejectedValueOnce(new Error('network'))
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        status: 200,
+        products: [{ id: 2, name: 'Tábua' }],
+        count: 1,
+        page: 1,
+        pageSize: 20,
+        pages: 1,
+      })
+    render(<KitManagement userId={1} />)
+    await screen.findByText('Kit Churrasco')
+    await user.click(screen.getByRole('button', { name: 'Novo kit' }))
+    expect(
+      await screen.findByRole('option', { name: 'Faca' }),
+    ).toBeInTheDocument()
+    await user.selectOptions(screen.getByLabelText('Produto'), '1')
+    await screen.findByRole('option', { name: /10 polegadas/ })
+    await user.selectOptions(screen.getByLabelText('Variante'), '10')
+    await user.click(screen.getByRole('button', { name: 'Adicionar componente' }))
+    await user.selectOptions(screen.getByLabelText('Variante'), '10')
+
+    await user.type(screen.getByLabelText('Buscar produtos'), 'tabua')
+    await user.click(screen.getByRole('button', { name: 'Buscar produtos' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      /conectar ao serviço de produtos/i,
+    )
+    expect(screen.getByLabelText('Produto')).toHaveValue('1')
+    expect(screen.getByLabelText('Variante')).toHaveValue('10')
+    expect(
+      screen.getByText('Faca — 9 polegadas (FACA-1)'),
+    ).toBeInTheDocument()
+
+    await user.click(
+      screen.getByRole('button', { name: 'Tentar carregar produtos novamente' }),
+    )
+    expect(
+      await screen.findByRole('option', { name: 'Tábua' }),
+    ).toBeInTheDocument()
+    expect(screen.getByLabelText('Produto')).toHaveValue('1')
+    expect(screen.getByLabelText('Variante')).toHaveValue('10')
+    expect(
+      screen.getByText('Faca — 9 polegadas (FACA-1)'),
+    ).toBeInTheDocument()
   })
 })

@@ -19,6 +19,7 @@ import {
 } from '../lib/listingForm.js'
 import {
   clearKitPending,
+  kitPendingMatches,
   loadKitPending,
   saveKitPending,
 } from '../lib/kitPending.js'
@@ -80,9 +81,10 @@ export default function KitEditor({
   onBusyChange,
   onPendingChange,
 }) {
-  const [restored] = useState(
-    () => initialPending ?? loadKitPending(userId),
-  )
+  const [restored] = useState(() => {
+    const candidate = initialPending ?? loadKitPending(userId)
+    return kitPendingMatches(candidate, kitId) ? candidate : null
+  })
   const [, setPendingRecord] = useState(restored)
   const [uncertain, setUncertain] = useState(restored)
   const [reconciled, setReconciled] = useState(false)
@@ -99,7 +101,19 @@ export default function KitEditor({
   const [dirty, setDirty] = useState(false)
   const [categories, setCategories] = useState([])
   const [products, setProducts] = useState([])
+  const [productsStatus, setProductsStatus] = useState('loading')
+  const [productsError, setProductsError] = useState(null)
+  const [productsMeta, setProductsMeta] = useState({
+    count: 0,
+    page: 1,
+    pages: 0,
+  })
+  const [productQuery, setProductQuery] = useState('')
+  const [appliedProductQuery, setAppliedProductQuery] = useState('')
+  const [productPage, setProductPage] = useState(1)
+  const [productAttempt, setProductAttempt] = useState(0)
   const [pickerProduct, setPickerProduct] = useState('')
+  const [pickedProduct, setPickedProduct] = useState(null)
   const [pickerVariants, setPickerVariants] = useState([])
   const [pickerVariant, setPickerVariant] = useState('')
   const [pickerQuantity, setPickerQuantity] = useState('1')
@@ -111,6 +125,8 @@ export default function KitEditor({
   const [imageFile, setImageFile] = useState(null)
   const [uploadOperation, setUploadOperation] = useState(null)
   const imageInput = useRef(null)
+  const productRequest = useRef(null)
+  const pickerToken = useRef(0)
   const mounted = useRef(true)
 
   useEffect(() => {
@@ -133,15 +149,60 @@ export default function KitEditor({
       },
       () => {},
     )
-    fetchProducts({ pageSize: 100, signal: controller.signal }).then(
-      result => {
-        if (controller.signal.aborted || !mounted.current) return
-        if (result.kind === 'ok') setProducts(result.products)
-      },
-      () => {},
-    )
     return () => controller.abort()
   }, [])
+
+  useEffect(() => {
+    productRequest.current?.abort()
+    const controller = new AbortController()
+    productRequest.current = controller
+    setProductsStatus(current => (
+      current === 'ready' ? 'refreshing' : 'loading'
+    ))
+    setProductsError(null)
+    fetchProducts({
+      q: appliedProductQuery,
+      page: productPage,
+      pageSize: 20,
+      signal: controller.signal,
+    }).then(
+      result => {
+        if (controller.signal.aborted || !mounted.current) return
+        if (result.kind === 'ok') {
+          const pages = Number.isInteger(result.pages) ? result.pages : 0
+          if (result.products.length === 0 && productPage > 1) {
+            setProductPage(
+              Math.max(1, Math.min(productPage - 1, pages || 1)),
+            )
+            return
+          }
+          setProducts(result.products)
+          setProductsMeta({
+            count: Number.isInteger(result.count)
+              ? result.count
+              : result.products.length,
+            page: Number.isInteger(result.page) ? result.page : 1,
+            pages: Number.isInteger(result.pages) ? result.pages : 1,
+          })
+          setProductsStatus('ready')
+          return
+        }
+        if (result.kind === 'aborted') return
+        setProductsError(result)
+        setProductsStatus(current => (
+          current === 'loading' ? 'error' : 'ready'
+        ))
+      },
+      () => {
+        if (controller.signal.aborted || !mounted.current) return
+        setProductsError({ kind: 'network' })
+        setProductsStatus(current => (
+          current === 'loading' ? 'error' : 'ready'
+        ))
+      },
+    )
+    return () => controller.abort()
+  }, [appliedProductQuery, productPage, productAttempt])
 
   useEffect(() => {
     if (!kitId || restored) return undefined
@@ -182,13 +243,45 @@ export default function KitEditor({
   }
 
   async function chooseProduct(productId) {
+    const token = pickerToken.current + 1
+    pickerToken.current = token
     setPickerProduct(productId)
     setPickerVariants([])
     setPickerVariant('')
-    if (!productId) return
+    if (!productId) {
+      setPickedProduct(null)
+      return
+    }
+    const product = products.find(
+      item => String(item.id) === productId,
+    )
+    if (product) setPickedProduct({ id: product.id, name: product.name })
     const result = await fetchProduct(Number(productId))
-    if (!mounted.current || result.kind !== 'ok') return
+    if (
+      !mounted.current
+      || token !== pickerToken.current
+      || result.kind !== 'ok'
+    ) {
+      return
+    }
+    setPickedProduct({
+      id: result.product.id,
+      name: result.product.name,
+    })
     setPickerVariants(result.product.variants ?? [])
+  }
+
+  function searchProducts(event) {
+    event.preventDefault()
+    setAppliedProductQuery(productQuery.trim())
+    setProductPage(1)
+  }
+
+  function clearProductSearch() {
+    setProductQuery('')
+    setAppliedProductQuery('')
+    setProductPage(1)
+    setProductAttempt(value => value + 1)
   }
 
   function addComponent() {
@@ -212,6 +305,8 @@ export default function KitEditor({
     }
     const product = products.find(
       item => item.id === Number(pickerProduct),
+    ) ?? (
+      pickedProduct?.id === Number(pickerProduct) ? pickedProduct : null
     )
     setForm(current => ({
       ...current,
@@ -713,6 +808,10 @@ export default function KitEditor({
   const currentCategory = categories.find(
     item => String(item.id) === String(form.category),
   )
+  const productOptions = pickedProduct
+    && !products.some(item => item.id === pickedProduct.id)
+    ? [pickedProduct, ...products]
+    : products
 
   return (
     <div className="listing-editor kit-editor">
@@ -911,57 +1010,148 @@ export default function KitEditor({
           </ul>
         )}
         {editable && (
-          <div className="kit-editor__picker">
-            <div className="field">
-              <label htmlFor="kit-product">Produto</label>
-              <select
-                id="kit-product"
-                value={pickerProduct}
-                onChange={event => chooseProduct(event.target.value)}
+          <>
+            <form
+              className="account-form product-search"
+              role="search"
+              onSubmit={searchProducts}
+            >
+              <FormField
+                id="kit-product-search"
+                label="Buscar produtos"
+                type="search"
+                value={productQuery}
+                onChange={event => setProductQuery(event.target.value)}
+                autoComplete="off"
+                disabled={blocked}
+              />
+              <div className="account-actions">
+                <button
+                  className="account-secondary"
+                  type="submit"
+                  disabled={blocked}
+                >
+                  Buscar produtos
+                </button>
+                <button
+                  className="account-secondary"
+                  type="button"
+                  onClick={clearProductSearch}
+                  disabled={blocked}
+                >
+                  Limpar busca
+                </button>
+              </div>
+            </form>
+            {(productsStatus === 'loading' || productsStatus === 'refreshing') && (
+              <p className="account-pending" role="status">
+                Carregando produtos…
+              </p>
+            )}
+            {productsError && (
+              <>
+                <AuthAlert tone="error">
+                  {adminErrorMessage(productsError.kind)}
+                </AuthAlert>
+                <button
+                  className="account-secondary"
+                  type="button"
+                  onClick={() => setProductAttempt(value => value + 1)}
+                  disabled={blocked}
+                >
+                  Tentar carregar produtos novamente
+                </button>
+              </>
+            )}
+            {productsStatus === 'ready' && products.length === 0 && !productsError && (
+              <p className="account-pending">Nenhum produto encontrado.</p>
+            )}
+            <div className="kit-editor__picker">
+              <div className="field">
+                <label htmlFor="kit-product">Produto</label>
+                <select
+                  id="kit-product"
+                  value={pickerProduct}
+                  onChange={event => chooseProduct(event.target.value)}
+                  disabled={blocked}
+                >
+                  <option value="">Selecione</option>
+                  {productOptions.map(product => (
+                    <option key={product.id} value={product.id}>
+                      {product.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="field">
+                <label htmlFor="kit-variant">Variante</label>
+                <select
+                  id="kit-variant"
+                  value={pickerVariant}
+                  onChange={event => setPickerVariant(event.target.value)}
+                  disabled={blocked || pickerVariants.length === 0}
+                >
+                  <option value="">Selecione</option>
+                  {pickerVariants.map(variant => (
+                    <option key={variant.id} value={variant.id}>
+                      {variant.label} ({variant.sku})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <FormField
+                id="kit-item-quantity"
+                label="Quantidade"
+                type="number"
+                min="1"
+                value={pickerQuantity}
+                onChange={event => setPickerQuantity(event.target.value)}
+                disabled={blocked}
+              />
+              <button
+                className="account-secondary"
+                type="button"
+                onClick={addComponent}
                 disabled={blocked}
               >
-                <option value="">Selecione</option>
-                {products.map(product => (
-                  <option key={product.id} value={product.id}>
-                    {product.name}
-                  </option>
-                ))}
-              </select>
+                Adicionar componente
+              </button>
             </div>
-            <div className="field">
-              <label htmlFor="kit-variant">Variante</label>
-              <select
-                id="kit-variant"
-                value={pickerVariant}
-                onChange={event => setPickerVariant(event.target.value)}
-                disabled={blocked || pickerVariants.length === 0}
-              >
-                <option value="">Selecione</option>
-                {pickerVariants.map(variant => (
-                  <option key={variant.id} value={variant.id}>
-                    {variant.label} ({variant.sku})
-                  </option>
-                ))}
-              </select>
-            </div>
-            <FormField
-              id="kit-item-quantity"
-              label="Quantidade"
-              type="number"
-              min="1"
-              value={pickerQuantity}
-              onChange={event => setPickerQuantity(event.target.value)}
-              disabled={blocked}
-            />
-            <button
-              className="account-secondary"
-              type="button"
-              onClick={addComponent}
-              disabled={blocked}
-            >
-              Adicionar componente
-            </button>
-          </div>
+            {productsMeta.pages > 1 && (
+              <div className="account-pagination">
+                <button
+                  className="account-secondary"
+                  type="button"
+                  onClick={() => setProductPage(
+                    Math.max(1, productsMeta.page - 1),
+                  )}
+                  disabled={
+                    blocked
+                    || productsStatus === 'refreshing'
+                    || productsMeta.page <= 1
+                  }
+                >
+                  Anterior
+                </button>
+                <span>
+                  Página {productsMeta.page} de {productsMeta.pages} ·{' '}
+                  {productsMeta.count} produto(s)
+                </span>
+                <button
+                  className="account-secondary"
+                  type="button"
+                  onClick={() => setProductPage(productsMeta.page + 1)}
+                  disabled={
+                    blocked
+                    || productsStatus === 'refreshing'
+                    || productsMeta.page >= productsMeta.pages
+                  }
+                >
+                  Próxima
+                </button>
+              </div>
+            )}
+          </>
         )}
         {fieldErrors.items && (
           <p className="field-error">{fieldText(fieldErrors.items)}</p>

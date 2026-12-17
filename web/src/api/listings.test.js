@@ -74,6 +74,12 @@ describe('public listing contract', () => {
   it('accepts kit summary and detail without product and rejects false discount', () => {
     expect(validPublicSummary(kitSummary)).toBe(true)
     expect(validPublicDetail({ ...kitSummary, notice: null })).toBe(true)
+    expect(validPublicDetail({ ...kitSummary, notice: 'paused' })).toBe(true)
+    expect(validPublicDetail({
+      ...kitSummary,
+      notice: 'paused',
+      sold_out: true,
+    })).toBe(true)
     expect(validPublicDetail(kitMinimalUnavailable)).toBe(true)
     expect(validPublicSummary({
       ...kitSummary,

@@ -589,6 +589,70 @@ describe('ListingDetail', () => {
     expect(screen.queryByText('Disponível')).not.toBeInTheDocument()
   })
 
+  it('marks a paused kit unavailable without available label or purchase path', async () => {
+    fetchPublicListing.mockResolvedValue({
+      kind: 'ok',
+      listing: kitListing({ notice: 'paused', sold_out: false }),
+    })
+    const { container } = renderPage()
+
+    expect(
+      await screen.findByText(/Este anúncio está pausado/),
+    ).toBeInTheDocument()
+    expect(screen.getByText('Indisponível')).toHaveClass(
+      'listing-status--unavailable',
+    )
+    expect(screen.queryByText(/\bDisponível\b/i)).not.toBeInTheDocument()
+    expect(container.querySelector('.listing-note')).toHaveTextContent(
+      'Compra online suspensa para este kit.',
+    )
+    expect(
+      screen.queryByRole('button', { name: /comprar|carrinho|checkout/i }),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('link', { name: /comprar|carrinho|checkout/i }),
+    ).not.toBeInTheDocument()
+    expect(screen.getByText('R$ 199,90')).toBeInTheDocument()
+    expect(screen.getByText(/2× Faca/)).toBeInTheDocument()
+  })
+
+  it('keeps a paused sold out kit editorially unavailable instead of esgotado', async () => {
+    fetchPublicListing.mockResolvedValue({
+      kind: 'ok',
+      listing: kitListing({ notice: 'paused', sold_out: true }),
+    })
+    renderPage()
+
+    expect(await screen.findByText('Indisponível')).toHaveClass(
+      'listing-status--unavailable',
+    )
+    expect(screen.queryByText('Esgotado')).not.toBeInTheDocument()
+  })
+
+  it('shows an ineligible paused kit as minimal unavailable', async () => {
+    fetchPublicListing.mockResolvedValue({
+      kind: 'ok',
+      listing: kitListing({
+        notice: 'unavailable',
+        description: '',
+        image: null,
+        price_from: null,
+        sold_out: true,
+        items: [],
+      }),
+    })
+    renderPage()
+
+    expect(
+      await screen.findByText(/indisponível no momento/i),
+    ).toBeInTheDocument()
+    expect(screen.getByText('Indisponível')).toHaveClass(
+      'listing-status--unavailable',
+    )
+    expect(screen.queryByText(/R\$/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Faca|Tábua/)).not.toBeInTheDocument()
+  })
+
   it('renders the minimal unavailable historical page without prices or options', async () => {
     fetchPublicListing.mockResolvedValue({
       kind: 'ok',

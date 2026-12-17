@@ -1,5 +1,12 @@
 export const KIT_PENDING_PREFIX = 'amante-da-picanha.kit-operation.v1'
 
+export function kitPendingMatches(pending, kitId) {
+  return Boolean(
+    pending
+    && (pending.kitId ?? null) === (kitId ?? null),
+  )
+}
+
 export function kitPendingKey(userId) {
   return `${KIT_PENDING_PREFIX}:${userId ?? 'anonymous'}`
 }

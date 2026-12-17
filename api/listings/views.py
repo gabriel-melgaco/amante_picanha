@@ -11,7 +11,7 @@ from django.views import View
 from accounts.admin_access import admin_user_or_error
 from accounts.views import private_json
 from categories.selectors import load_category_nodes
-from products.http import image_payload
+from products.http import image_payload, paginate
 from products.images import (
     ImageNotFound,
     ImageValidationError,
@@ -1091,16 +1091,6 @@ class PublicListingListView(View):
                 | Q(kit_items__variant__product__name__icontains=query)
                 | Q(kit_items__variant__label__icontains=query)
             ).distinct()
-        # Seeing a visible campaign on the public list is effective exposure.
-        exposed_ids = list(
-            listings.filter(exposed_at__isnull=True).values_list(
-                "pk", flat=True
-            )
-        )
-        if exposed_ids:
-            Listing.objects.filter(pk__in=exposed_ids).update(
-                exposed_at=now
-            )
         if featured is True:
             listings = listings.filter(featured=True).order_by(
                 "sort_order", "-published_at", "pk"
@@ -1111,17 +1101,30 @@ class PublicListingListView(View):
             )
         else:
             listings = listings.order_by("-published_at", "-pk")
+        count, pages, items = paginate(listings, page, page_size)
         nodes = {node.category.pk: node for node in load_category_nodes()}
-        return JsonResponse(
-            paginated_payload(
-                listings,
-                page,
-                page_size,
-                lambda listing: serialize_public_summary(
-                    listing, category_nodes=nodes
-                ),
+        exposed_ids = [
+            listing.pk
+            for listing in items
+            if listing.exposed_at is None
+            and is_publicly_eligible(listing, nodes)
+        ]
+        if exposed_ids:
+            Listing.objects.filter(pk__in=exposed_ids).update(
+                exposed_at=now
             )
-        )
+        return JsonResponse({
+            "count": count,
+            "page": page,
+            "page_size": page_size,
+            "pages": pages,
+            "results": [
+                serialize_public_summary(
+                    listing, category_nodes=nodes
+                )
+                for listing in items
+            ],
+        })
 
 
 def public_access(listing, now=None):

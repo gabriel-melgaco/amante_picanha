@@ -2,7 +2,6 @@ from django.db.models import Exists, OuterRef, Prefetch, Q
 from django.utils import timezone
 
 from categories.selectors import (
-    category_node,
     load_category_nodes,
     public_category_nodes,
 )
@@ -25,17 +24,21 @@ def public_window_q(now=None):
     )
 
 
-def is_publicly_eligible(listing):
+def is_publicly_eligible(listing, category_nodes=None):
+    nodes = (
+        category_nodes
+        if category_nodes is not None
+        else {node.category.pk: node for node in load_category_nodes()}
+    )
     if listing.kind == Listing.Kind.SINGLE:
         if listing.product_id is None:
             return False
         if not listing.product.is_active:
             return False
-        node = category_node(listing.product.category_id)
+        node = nodes.get(listing.product.category_id)
         return node is not None and node.effective_active
     if listing.kind != Listing.Kind.KIT or listing.kit_category_id is None:
         return False
-    nodes = {node.category.pk: node for node in load_category_nodes()}
     kit_node = nodes.get(listing.kit_category_id)
     if kit_node is None or not kit_node.effective_active:
         return False

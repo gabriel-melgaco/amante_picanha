@@ -4,7 +4,7 @@ import { fetchPublicListing } from '../api/listings.js'
 import { formatBRL } from '../lib/cart.js'
 
 const NOTICES = {
-  paused: 'Este anúncio está pausado no momento. Os dados abaixo são históricos e não há compra disponível.',
+  paused: 'Este anúncio está pausado no momento. Não há compra online enquanto permanecer pausado.',
   ended: 'Este anúncio foi encerrado. Os dados abaixo são históricos e não há compra disponível.',
   unavailable: 'Este anúncio está indisponível no momento. Os dados abaixo são históricos e não há compra disponível.',
 }
@@ -328,7 +328,9 @@ export default function ListingDetail() {
                 </section>
               )}
               <p className="listing-note">
-                Compra online ainda não disponível para este kit.
+                {blocked
+                  ? 'Compra online suspensa para este kit.'
+                  : 'Compra online ainda não disponível para este kit.'}
               </p>
               <p>
                 <Link className="account-link" to="/">Voltar ao catálogo</Link>
