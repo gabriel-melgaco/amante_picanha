@@ -1,10 +1,16 @@
 import uuid
+from decimal import Decimal
 
 from django.db import connection
 from django.db.migrations.executor import MigrationExecutor
 from django.test import TransactionTestCase
 
-from listings.models import Listing, ListingOperation
+from listings.models import (
+    Listing,
+    ListingKitItem,
+    ListingOperation,
+    ListingVariant,
+)
 
 MIGRATION_0004 = (
     "listings",
@@ -12,6 +18,7 @@ MIGRATION_0004 = (
 )
 MIGRATION_0005 = ("listings", "0005_listing_kit_fields")
 MIGRATION_0006 = ("listings", "0006_listing_kit_integrity")
+MIGRATION_0007 = ("listings", "0007_listing_kit_child_locking")
 
 
 class KitFieldsMigrationTests(TransactionTestCase):
@@ -81,6 +88,196 @@ class KitFieldsMigrationTests(TransactionTestCase):
                 Listing.objects.get(pk=listing.pk).state,
                 Listing.State.PUBLISHED,
             )
+            final = MigrationExecutor(connection)
+            final.migrate([MIGRATION_0007])
+            self.assertEqual(
+                Listing.objects.get(pk=listing.pk).state,
+                Listing.State.PUBLISHED,
+            )
         finally:
             restore = MigrationExecutor(connection)
-            restore.migrate([MIGRATION_0006])
+            restore.migrate([MIGRATION_0007])
+
+
+class KitChildLockingMigrationTests(TransactionTestCase):
+    def test_clean_existing_children_migrate_and_remain_unchanged(self):
+        executor = MigrationExecutor(connection)
+        try:
+            executor.migrate([MIGRATION_0005])
+            old_apps = executor.loader.project_state([MIGRATION_0005]).apps
+            OldCategory = old_apps.get_model("categories", "Category")
+            OldProduct = old_apps.get_model("products", "Product")
+            OldVariant = old_apps.get_model("products", "Variant")
+            OldListing = old_apps.get_model("listings", "Listing")
+            OldListingVariant = old_apps.get_model(
+                "listings", "ListingVariant"
+            )
+            OldListingKitItem = old_apps.get_model(
+                "listings", "ListingKitItem"
+            )
+            category = OldCategory.objects.create(
+                name="Facas Limpas", slug="facas-mig-limpo"
+            )
+            product = OldProduct.objects.create(
+                name="Faca Limpa", category=category
+            )
+            variant = OldVariant.objects.create(
+                product=product,
+                sku="MIG-LIMPO-1",
+                label="9 polegadas",
+                base_price=Decimal("100.00"),
+            )
+            single = OldListing.objects.create(
+                product=product, slug="single-mig-limpo"
+            )
+            kit = OldListing.objects.create(
+                kind="kit",
+                product=None,
+                slug="kit-mig-limpo",
+                kit_title="Kit Limpo",
+                kit_description="Base",
+                kit_category=category,
+                kit_price=Decimal("199.90"),
+            )
+            variant_entry = OldListingVariant.objects.create(
+                listing=single, variant=variant
+            )
+            kit_item = OldListingKitItem.objects.create(
+                listing=kit, variant=variant, quantity=1
+            )
+
+            forward = MigrationExecutor(connection)
+            forward.migrate([MIGRATION_0007])
+
+            self.assertIn(
+                MIGRATION_0007,
+                MigrationExecutor(connection).loader.applied_migrations,
+            )
+            self.assertTrue(
+                ListingVariant.objects.filter(pk=variant_entry.pk).exists()
+            )
+            self.assertTrue(
+                ListingKitItem.objects.filter(pk=kit_item.pk).exists()
+            )
+            self.assertEqual(
+                Listing.objects.get(pk=single.pk).kind,
+                Listing.Kind.SINGLE,
+            )
+            self.assertEqual(
+                Listing.objects.get(pk=kit.pk).kind, Listing.Kind.KIT
+            )
+        finally:
+            with connection.cursor() as cursor:
+                for table in (
+                    "listings_listingvariant",
+                    "listings_listingkititem",
+                ):
+                    cursor.execute(
+                        f"DELETE FROM {table} WHERE listing_id IN ("
+                        "SELECT id FROM listings_listing "
+                        "WHERE slug IN "
+                        "('single-mig-limpo', 'kit-mig-limpo'))"
+                    )
+                cursor.execute(
+                    "DELETE FROM listings_listing WHERE slug IN "
+                    "('single-mig-limpo', 'kit-mig-limpo')"
+                )
+            restore = MigrationExecutor(connection)
+            restore.migrate([MIGRATION_0007])
+
+    def test_incompatible_existing_children_abort_without_changing_data(self):
+        executor = MigrationExecutor(connection)
+        slugs = ("bad-kit-mig", "bad-single-mig")
+        try:
+            executor.migrate([MIGRATION_0005])
+            old_apps = executor.loader.project_state([MIGRATION_0005]).apps
+            OldCategory = old_apps.get_model("categories", "Category")
+            OldProduct = old_apps.get_model("products", "Product")
+            OldVariant = old_apps.get_model("products", "Variant")
+            OldListing = old_apps.get_model("listings", "Listing")
+            OldListingVariant = old_apps.get_model(
+                "listings", "ListingVariant"
+            )
+            OldListingKitItem = old_apps.get_model(
+                "listings", "ListingKitItem"
+            )
+            category = OldCategory.objects.create(
+                name="Facas Incompatíveis", slug="facas-mig-incompat"
+            )
+            product = OldProduct.objects.create(
+                name="Produto Incompatível", category=category
+            )
+            variant = OldVariant.objects.create(
+                product=product,
+                sku="MIG-BAD-1",
+                label="9 polegadas",
+                base_price=Decimal("100.00"),
+            )
+            bad_kit = OldListing.objects.create(
+                kind="kit",
+                product=None,
+                slug=slugs[0],
+                kit_title="Kit Ruim",
+                kit_description="Base",
+                kit_category=category,
+                kit_price=Decimal("199.90"),
+            )
+            bad_single = OldListing.objects.create(
+                product=product, slug=slugs[1]
+            )
+            OldListingVariant.objects.create(
+                listing=bad_kit, variant=variant
+            )
+            OldListingKitItem.objects.create(
+                listing=bad_single, variant=variant, quantity=1
+            )
+
+            with self.assertRaises(RuntimeError) as caught:
+                MigrationExecutor(connection).migrate([MIGRATION_0007])
+            message = str(caught.exception)
+            self.assertIn("incompatible child rows", message)
+            self.assertIn("non-single listings=1", message)
+            self.assertIn("non-kit listings=1", message)
+            self.assertNotIn(slugs[0], message)
+            self.assertNotIn(slugs[1], message)
+            self.assertNotIn(
+                MIGRATION_0007,
+                MigrationExecutor(connection).loader.applied_migrations,
+            )
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "SELECT kind FROM listings_listing WHERE slug = %s",
+                    [slugs[0]],
+                )
+                self.assertEqual(cursor.fetchone()[0], "kit")
+                cursor.execute(
+                    "SELECT count(*) FROM listings_listingvariant lv "
+                    "JOIN listings_listing l ON l.id = lv.listing_id "
+                    "WHERE l.kind <> 'single'"
+                )
+                self.assertEqual(cursor.fetchone()[0], 1)
+                cursor.execute(
+                    "SELECT count(*) FROM listings_listingkititem ki "
+                    "JOIN listings_listing l ON l.id = ki.listing_id "
+                    "WHERE l.kind <> 'kit'"
+                )
+                self.assertEqual(cursor.fetchone()[0], 1)
+        finally:
+            with connection.cursor() as cursor:
+                for table in (
+                    "listings_listingvariant",
+                    "listings_listingkititem",
+                ):
+                    cursor.execute(
+                        f"DELETE FROM {table} WHERE listing_id IN ("
+                        "SELECT id FROM listings_listing "
+                        "WHERE slug = ANY(%s::text[]))",
+                        [list(slugs)],
+                    )
+                cursor.execute(
+                    "DELETE FROM listings_listing "
+                    "WHERE slug = ANY(%s::text[])",
+                    [list(slugs)],
+                )
+            restore = MigrationExecutor(connection)
+            restore.migrate([MIGRATION_0007])

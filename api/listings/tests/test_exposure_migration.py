@@ -21,6 +21,7 @@ MIGRATION_0004 = (
 )
 MIGRATION_0005 = ("listings", "0005_listing_kit_fields")
 MIGRATION_0006 = ("listings", "0006_listing_kit_integrity")
+MIGRATION_0007 = ("listings", "0007_listing_kit_child_locking")
 
 
 class ExposureBackfillMigrationTests(TransactionTestCase):
@@ -101,7 +102,7 @@ class ExposureBackfillMigrationTests(TransactionTestCase):
             )
 
             forward = MigrationExecutor(connection)
-            forward.migrate([MIGRATION_0006])
+            forward.migrate([MIGRATION_0007])
 
             self.assertEqual(
                 Listing.objects.get(pk=immediate.pk).exposed_at, base
@@ -136,7 +137,7 @@ class ExposureBackfillMigrationTests(TransactionTestCase):
             )
         finally:
             restore = MigrationExecutor(connection)
-            restore.migrate([MIGRATION_0006])
+            restore.migrate([MIGRATION_0007])
 
 
 class ExposureReviewCommandTests(TestCase):

@@ -6,12 +6,23 @@ from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 
 import psycopg
-from django.db import close_old_connections, connection, transaction
+from django.db import (
+    DatabaseError,
+    IntegrityError,
+    close_old_connections,
+    connection,
+    transaction,
+)
 from django.test import TransactionTestCase
 
 from categories.services import create_category
 from listings.kit_services import create_kit_draft, update_kit_draft
-from listings.models import Listing, ListingKitItem, ListingOperation
+from listings.models import (
+    Listing,
+    ListingKitItem,
+    ListingOperation,
+    ListingVariant,
+)
 from listings.services import ListingConflict, ListingValidationError
 from products.models import Variant
 from products.services import create_product, create_variant, update_variant
@@ -80,11 +91,27 @@ class KitConcurrencyTests(TransactionTestCase):
             return [future.result(timeout=30) for future in futures]
 
     @staticmethod
+    def _claim_connection_pid(meta):
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT pg_backend_pid()")
+                meta["pid"] = cursor.fetchone()[0]
+        finally:
+            meta["ready"].set()
+
+    @classmethod
     def _update_contender(
-        kit_id, changes, expected_version, operation_id, outcome
+        cls,
+        kit_id,
+        changes,
+        expected_version,
+        operation_id,
+        outcome,
+        meta,
     ):
         close_old_connections()
         try:
+            cls._claim_connection_pid(meta)
             try:
                 updated = update_kit_draft(
                     kit_id,
@@ -95,6 +122,25 @@ class KitConcurrencyTests(TransactionTestCase):
                 outcome["value"] = ("ok", updated.version)
             except ListingConflict as exc:
                 outcome["value"] = ("conflict", exc.code)
+        except BaseException as exc:  # pragma: no cover - surfaced by assertion
+            outcome["error"] = exc
+        finally:
+            close_old_connections()
+
+    @classmethod
+    def _transaction_contender(cls, action, outcome, meta):
+        close_old_connections()
+        try:
+            cls._claim_connection_pid(meta)
+            try:
+                with transaction.atomic():
+                    action()
+                outcome["value"] = "ok"
+            except IntegrityError:
+                outcome["value"] = "integrity_error"
+            except DatabaseError as exc:
+                outcome["value"] = "database_error"
+                outcome["error"] = str(exc)
         except BaseException as exc:  # pragma: no cover - surfaced by assertion
             outcome["error"] = exc
         finally:
@@ -113,25 +159,34 @@ class KitConcurrencyTests(TransactionTestCase):
         )
 
     @staticmethod
-    def _lock_wait_snapshot(observer):
+    def _connection_pid():
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT pg_backend_pid()")
+            return cursor.fetchone()[0]
+
+    @staticmethod
+    def _lock_wait_snapshot(observer, pids):
         with observer.cursor() as cursor:
             cursor.execute(
                 """
                 SELECT wait_event, count(*)
                 FROM pg_stat_activity
                 WHERE datname = current_database()
-                  AND pid <> pg_backend_pid()
                   AND wait_event_type = 'Lock'
+                  AND pid = ANY(%s::integer[])
                 GROUP BY wait_event
-                """
+                """,
+                [list(pids)],
             )
             return dict(cursor.fetchall())
 
-    def _wait_for_lock_contention(self, observer, outcome, timeout=5):
+    def _wait_for_lock_contention(
+        self, observer, outcome, pids, timeout=5
+    ):
         deadline = time.monotonic() + timeout
         observed = {}
         while time.monotonic() < deadline and not outcome:
-            observed = self._lock_wait_snapshot(observer)
+            observed = self._lock_wait_snapshot(observer, pids)
             if observed:
                 return observed
             time.sleep(0.01)
@@ -161,6 +216,119 @@ class KitConcurrencyTests(TransactionTestCase):
             raise result["error"]
         return result["count"]
 
+    def _run_parent_child_race(self, *, winner_action, contender_action):
+        outcome = {}
+        meta = {"ready": threading.Event()}
+        observer = self._observer_connection()
+        thread = None
+        main_pid = self._connection_pid()
+        try:
+            with transaction.atomic():
+                winner_action()
+                thread = threading.Thread(
+                    target=self._transaction_contender,
+                    args=(contender_action, outcome, meta),
+                )
+                thread.start()
+                self.assertTrue(
+                    meta["ready"].wait(timeout=5),
+                    "contender did not establish its connection",
+                )
+                self.assertIsNotNone(meta.get("pid"))
+                observed = self._wait_for_lock_contention(
+                    observer, outcome, [main_pid, meta["pid"]]
+                )
+                self.assertTrue(
+                    observed,
+                    "the second connection did not wait on the parent row lock; "
+                    f"outcome={outcome!r}",
+                )
+                self.assertFalse(outcome)
+                self.assertTrue(thread.is_alive())
+        finally:
+            if thread is not None:
+                thread.join(timeout=10)
+            observer.close()
+        self.assertFalse(thread.is_alive())
+        self.assertNotIn("error", outcome)
+        self.assertEqual(outcome.get("value"), "integrity_error")
+
+    def _assert_no_incompatible_children(self, listing):
+        listing.refresh_from_db()
+        if listing.kind == Listing.Kind.SINGLE:
+            self.assertFalse(
+                ListingKitItem.objects.filter(listing_id=listing.pk).exists()
+            )
+        else:
+            self.assertEqual(listing.kind, Listing.Kind.KIT)
+            self.assertFalse(
+                ListingVariant.objects.filter(listing_id=listing.pk).exists()
+            )
+
+    def _insert_variant(self, listing_id):
+        def action():
+            ListingVariant.objects.bulk_create(
+                [
+                    ListingVariant(
+                        listing_id=listing_id,
+                        variant_id=self.variant.pk,
+                    )
+                ]
+            )
+
+        return action
+
+    def _insert_kit_item(self, listing_id):
+        def action():
+            ListingKitItem.objects.bulk_create(
+                [
+                    ListingKitItem(
+                        listing_id=listing_id,
+                        variant_id=self.other_variant.pk,
+                        quantity=1,
+                    )
+                ]
+            )
+
+        return action
+
+    def _single_to_kit(self, listing_id):
+        def action():
+            Listing.objects.filter(pk=listing_id).update(
+                kind=Listing.Kind.KIT,
+                product=None,
+                kit_title="Kit Convertido",
+                kit_description="Base",
+                kit_category_id=self.category.pk,
+                kit_price=Decimal("199.90"),
+            )
+
+        return action
+
+    def _kit_to_single(self, listing_id):
+        def action():
+            Listing.objects.filter(pk=listing_id).update(
+                kind=Listing.Kind.SINGLE,
+                product_id=self.product.pk,
+                kit_title=None,
+                kit_description=None,
+                kit_category_id=None,
+                kit_price=None,
+            )
+
+        return action
+
+    def _make_empty_kit(self, slug):
+        return Listing.objects.create(
+            kind=Listing.Kind.KIT,
+            product=None,
+            slug=slug,
+            kit_title="Kit Corrida",
+            kit_description="Base",
+            kit_category=self.category,
+            kit_price=Decimal("199.90"),
+        )
+
     @unittest.skipUnless(
         connection.vendor == "postgresql", "requires PostgreSQL locks"
     )
@@ -170,8 +338,10 @@ class KitConcurrencyTests(TransactionTestCase):
         winner_changes = {"featured": True, "price": "249.90"}
         contender_changes = {"featured": False, "price": "299.90"}
         outcome = {}
+        meta = {"ready": threading.Event()}
         observed = {}
         thread = None
+        main_pid = self._connection_pid()
         observer = self._observer_connection()
         try:
             with transaction.atomic():
@@ -190,11 +360,14 @@ class KitConcurrencyTests(TransactionTestCase):
                         0,
                         operation,
                         outcome,
+                        meta,
                     ),
                 )
                 thread.start()
+                self.assertTrue(meta["ready"].wait(timeout=5))
+                self.assertIsNotNone(meta.get("pid"))
                 observed = self._wait_for_lock_contention(
-                    observer, outcome
+                    observer, outcome, [main_pid, meta["pid"]]
                 )
                 self.assertTrue(
                     observed,
@@ -246,8 +419,10 @@ class KitConcurrencyTests(TransactionTestCase):
         winner_changes = {"featured": True, "price": "249.90"}
         contender_changes = {"featured": False, "price": "299.90"}
         outcome = {}
+        meta = {"ready": threading.Event()}
         observed = {}
         thread = None
+        main_pid = self._connection_pid()
         observer = self._observer_connection()
         try:
             with transaction.atomic():
@@ -266,11 +441,14 @@ class KitConcurrencyTests(TransactionTestCase):
                         0,
                         contender_operation,
                         outcome,
+                        meta,
                     ),
                 )
                 thread.start()
+                self.assertTrue(meta["ready"].wait(timeout=5))
+                self.assertIsNotNone(meta.get("pid"))
                 observed = self._wait_for_lock_contention(
-                    observer, outcome
+                    observer, outcome, [main_pid, meta["pid"]]
                 )
                 self.assertTrue(
                     observed,
@@ -326,6 +504,70 @@ class KitConcurrencyTests(TransactionTestCase):
                 ]
             ),
         )
+
+    @unittest.skipUnless(
+        connection.vendor == "postgresql", "requires PostgreSQL locks"
+    )
+    def test_single_to_kit_and_variant_race_both_commit_orders(self):
+        parent_first = Listing.objects.create(
+            product=self.product, slug="race-single-parent-first"
+        )
+        self._run_parent_child_race(
+            winner_action=self._single_to_kit(parent_first.pk),
+            contender_action=self._insert_variant(parent_first.pk),
+        )
+        parent_first.refresh_from_db()
+        self.assertEqual(parent_first.kind, Listing.Kind.KIT)
+        self.assertFalse(
+            ListingVariant.objects.filter(
+                listing_id=parent_first.pk
+            ).exists()
+        )
+        self._assert_no_incompatible_children(parent_first)
+
+        child_first = Listing.objects.create(
+            product=self.product, slug="race-single-child-first"
+        )
+        self._run_parent_child_race(
+            winner_action=self._insert_variant(child_first.pk),
+            contender_action=self._single_to_kit(child_first.pk),
+        )
+        child_first.refresh_from_db()
+        self.assertEqual(child_first.kind, Listing.Kind.SINGLE)
+        self.assertEqual(
+            ListingVariant.objects.filter(listing_id=child_first.pk).count(),
+            1,
+        )
+        self._assert_no_incompatible_children(child_first)
+
+    @unittest.skipUnless(
+        connection.vendor == "postgresql", "requires PostgreSQL locks"
+    )
+    def test_kit_to_single_and_kit_item_race_both_commit_orders(self):
+        parent_first = self._make_empty_kit("race-kit-parent-first")
+        self._run_parent_child_race(
+            winner_action=self._kit_to_single(parent_first.pk),
+            contender_action=self._insert_kit_item(parent_first.pk),
+        )
+        parent_first.refresh_from_db()
+        self.assertEqual(parent_first.kind, Listing.Kind.SINGLE)
+        self.assertFalse(
+            ListingKitItem.objects.filter(listing_id=parent_first.pk).exists()
+        )
+        self._assert_no_incompatible_children(parent_first)
+
+        child_first = self._make_empty_kit("race-kit-child-first")
+        self._run_parent_child_race(
+            winner_action=self._insert_kit_item(child_first.pk),
+            contender_action=self._kit_to_single(child_first.pk),
+        )
+        child_first.refresh_from_db()
+        self.assertEqual(child_first.kind, Listing.Kind.KIT)
+        self.assertEqual(
+            ListingKitItem.objects.filter(listing_id=child_first.pk).count(),
+            1,
+        )
+        self._assert_no_incompatible_children(child_first)
 
     def test_same_create_operation_yields_one_kit_and_receipt(self):
         operation = str(uuid.uuid4())

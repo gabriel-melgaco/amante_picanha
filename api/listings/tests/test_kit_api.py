@@ -1,5 +1,7 @@
+import json
 import uuid
 from decimal import Decimal
+from urllib.parse import quote
 
 from django.utils import timezone
 
@@ -81,6 +83,10 @@ class ManagementKitAPITests(ListingsAPITestCase):
         self.assertEqual(self.client.get(self.kit_url).status_code, 401)
         request = self.post_json(self.kit_url, self.kit_payload())
         self.assertEqual(request.status_code, 401)
+        confirm_url = f"{self.kit_url}operations/{uuid.uuid4()}/confirm/"
+        self.assertEqual(
+            self.post_json(confirm_url, self.kit_payload()).status_code, 401
+        )
 
         plain = self.create_user("plain-kit@example.com", verified=True)
         self.client.force_login(plain)
@@ -90,11 +96,20 @@ class ManagementKitAPITests(ListingsAPITestCase):
         response = self.post_json(self.kit_url, self.kit_payload())
         self.assertEqual(response.status_code, 403)
         self.assertEqual(response.json()["code"], "admin_access_denied")
+        self.assertEqual(
+            self.post_json(confirm_url, self.kit_payload()).status_code, 403
+        )
 
         self.client.force_login(self.admin)
         response = self.client.post(
             self.kit_url,
             data='{"kind":"kit"}',
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 403)
+        response = self.client.post(
+            confirm_url,
+            data=json.dumps(self.kit_payload()),
             content_type="application/json",
         )
         self.assertEqual(response.status_code, 403)
@@ -409,9 +424,32 @@ class ManagementKitAPITests(ListingsAPITestCase):
             ).status_code,
             404,
         )
+        single_confirmation = self.post_json(
+            f"{self.kit_url}operations/{single_operation}/confirm/",
+            self.kit_payload(),
+        )
+        self.assertEqual(single_confirmation.status_code, 409)
+        self.assertEqual(
+            single_confirmation.json()["code"], "operation_conflict"
+        )
+        missing_confirmation = self.post_json(
+            f"{self.kit_url}operations/{uuid.uuid4()}/confirm/",
+            self.kit_payload(),
+        )
+        self.assertEqual(missing_confirmation.status_code, 404)
+        self.assertEqual(
+            missing_confirmation.json()["code"], "operation_not_found"
+        )
         found = self.client.get(kit_operation_url)
         self.assertEqual(found.status_code, 200)
         self.assertEqual(found.json()["operation"], expected_create)
+        self.assertIs(found.json()["verified"], False)
+        valid_info = self.client.get(
+            f"{kit_operation_url}?listing_id={kit['id']}"
+        )
+        self.assertEqual(valid_info.status_code, 200)
+        self.assertEqual(valid_info.json()["operation"], expected_create)
+        self.assertIs(valid_info.json()["verified"], False)
         for query, field in (
             ("listing_id=abc", "listing_id"),
             ("listing_id=0", "listing_id"),
@@ -435,12 +473,44 @@ class ManagementKitAPITests(ListingsAPITestCase):
             ).status_code,
             404,
         )
+        info_with_signature = self.client.get(
+            f"{kit_operation_url}?intent_signature="
+            f"{stored_create.intent_signature}"
+        )
+        self.assertEqual(info_with_signature.status_code, 200)
+        self.assertIs(info_with_signature.json()["verified"], False)
+
+        create_confirm_url = (
+            f"{self.kit_url}operations/{create_operation}/confirm/"
+        )
+        confirmed_create = self.post_json(
+            create_confirm_url,
+            self.kit_payload(operation_id=create_operation),
+        )
         self.assertEqual(
-            self.client.get(
-                f"{kit_operation_url}?listing_id={kit['id']}"
-                f"&intent_signature={stored_create.intent_signature}"
-            ).status_code,
-            200,
+            confirmed_create.status_code, 200, confirmed_create.content
+        )
+        self.assertEqual(
+            confirmed_create.json(),
+            {"operation": expected_create, "verified": True},
+        )
+        divergent_create = self.post_json(
+            create_confirm_url,
+            self.kit_payload(
+                operation_id=create_operation, price="299.90"
+            ),
+        )
+        self.assertEqual(divergent_create.status_code, 409)
+        self.assertEqual(
+            divergent_create.json()["code"], "operation_conflict"
+        )
+        mismatched_body_operation = self.post_json(
+            create_confirm_url,
+            self.kit_payload(operation_id=str(uuid.uuid4())),
+        )
+        self.assertEqual(mismatched_body_operation.status_code, 400)
+        self.assertIn(
+            "operation_id", mismatched_body_operation.json()["fields"]
         )
 
         update_operation = str(uuid.uuid4())
@@ -491,6 +561,47 @@ class ManagementKitAPITests(ListingsAPITestCase):
         )
         self.assertEqual(confirmed.status_code, 200)
         self.assertEqual(confirmed.json()["operation"], expected_update)
+        self.assertIs(confirmed.json()["verified"], False)
+        update_confirm_url = (
+            f"{self.kit_url}{kit['id']}/operations/"
+            f"{update_operation}/confirm/"
+        )
+        confirmed_update = self.post_json(
+            update_confirm_url,
+            {
+                "featured": True,
+                "expected_version": 0,
+                "operation_id": update_operation,
+            },
+        )
+        self.assertEqual(
+            confirmed_update.status_code, 200, confirmed_update.content
+        )
+        self.assertEqual(
+            confirmed_update.json(),
+            {"operation": expected_update, "verified": True},
+        )
+        divergent_update = self.post_json(
+            update_confirm_url,
+            {"featured": False, "expected_version": 0},
+        )
+        self.assertEqual(divergent_update.status_code, 409)
+        self.assertEqual(
+            divergent_update.json()["code"], "operation_conflict"
+        )
+        wrong_listing = self.post_json(
+            f"{self.kit_url}{kit['id'] + 1}/operations/"
+            f"{update_operation}/confirm/",
+            {"featured": True, "expected_version": 0},
+        )
+        self.assertEqual(wrong_listing.status_code, 409)
+        missing_expected = self.post_json(
+            update_confirm_url, {"featured": True}
+        )
+        self.assertEqual(missing_expected.status_code, 400)
+        self.assertIn(
+            "expected_version", missing_expected.json()["fields"]
+        )
 
     def test_unsigned_legacy_kit_receipt_is_not_confirmed(self):
         kit = self.create_kit()
@@ -512,6 +623,14 @@ class ManagementKitAPITests(ListingsAPITestCase):
                 f"?listing_id={kit['id']}"
             ).status_code,
             404,
+        )
+        rejected_confirm = self.post_json(
+            f"{self.kit_url}{kit['id']}/operations/{operation}/confirm/",
+            {"featured": True, "expected_version": 0},
+        )
+        self.assertEqual(rejected_confirm.status_code, 409)
+        self.assertEqual(
+            rejected_confirm.json()["code"], "operation_conflict"
         )
         rejected = self.patch_kit(
             kit["id"],
@@ -608,17 +727,44 @@ class ManagementKitAPITests(ListingsAPITestCase):
             ListingOperation.objects.filter(listing_id=kit["id"]).count(),
             2,
         )
-        for url in (
-            f"{self.list_url}operations/{operation_a}/",
+        legacy = self.client.get(
+            f"{self.list_url}operations/{operation_a}/"
+        )
+        self.assertEqual(legacy.status_code, 200)
+        self.assertEqual(legacy.json()["operation"], expected_receipt)
+        informational = self.client.get(
             f"{self.kit_url}operations/{operation_a}/"
-            f"?listing_id={kit['id']}",
-        ):
-            with self.subTest(url=url):
-                response = self.client.get(url)
-                self.assertEqual(response.status_code, 200)
-                self.assertEqual(
-                    response.json()["operation"], expected_receipt
-                )
+            f"?listing_id={kit['id']}"
+        )
+        self.assertEqual(informational.status_code, 200)
+        self.assertEqual(
+            informational.json()["operation"], expected_receipt
+        )
+        self.assertIs(informational.json()["verified"], False)
+        confirm_url = (
+            f"{self.kit_url}{kit['id']}/operations/"
+            f"{operation_a}/confirm/"
+        )
+        confirmed = self.post_json(confirm_url, changes_a)
+        self.assertEqual(confirmed.status_code, 200, confirmed.content)
+        self.assertEqual(
+            confirmed.json(),
+            {"operation": expected_receipt, "verified": True},
+        )
+        divergent_confirm = self.post_json(
+            confirm_url, {**changes_a, "price": "259.90"}
+        )
+        self.assertEqual(divergent_confirm.status_code, 409)
+        self.assertEqual(
+            divergent_confirm.json()["code"], "operation_conflict"
+        )
+        row = Listing.objects.get(pk=kit["id"])
+        self.assertEqual(row.version, 2)
+        self.assertEqual(row.kit_title, "Versão B")
+        self.assertEqual(
+            ListingOperation.objects.filter(listing_id=kit["id"]).count(),
+            2,
+        )
 
         divergent = self.patch_kit(
             kit["id"], {**changes_a, "price": "259.90"}
@@ -629,6 +775,46 @@ class ManagementKitAPITests(ListingsAPITestCase):
         self.assertEqual(row.version, 2)
         self.assertEqual(row.kit_title, "Versão B")
         self.assertEqual(row.kit_price, Decimal("299.90"))
+
+    def test_kit_operation_listing_id_validation_never_500s(self):
+        operation = str(uuid.uuid4())
+        kit = self.create_kit(operation_id=operation)
+        url = f"{self.kit_url}operations/{operation}/"
+        invalid_values = [
+            "",
+            "-1",
+            "0",
+            "abc",
+            quote("²"),
+            "9223372036854775808",
+            "9" * 5000,
+            "0" * 5000,
+        ]
+        for raw in invalid_values:
+            with self.subTest(raw=raw[:24], length=len(raw)):
+                response = self.client.get(f"{url}?listing_id={raw}")
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(
+                    response.json()["code"], "validation_error"
+                )
+                self.assertIn("listing_id", response.json()["fields"])
+        valid = self.client.get(f"{url}?listing_id={kit['id']}")
+        self.assertEqual(valid.status_code, 200)
+        self.assertIs(valid.json()["verified"], False)
+
+        update_operation = str(uuid.uuid4())
+        for raw in (quote("²"), "9" * 5000):
+            with self.subTest(confirm_path=raw[:24], length=len(raw)):
+                response = self.post_json(
+                    f"{self.kit_url}{raw}/operations/"
+                    f"{update_operation}/confirm/",
+                    {"featured": True, "expected_version": 0},
+                )
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(
+                    response.json()["code"], "validation_error"
+                )
+                self.assertIn("listing_id", response.json()["fields"])
 
     def test_component_base_price_edit_does_not_change_kit_price(self):
         kit = self.create_kit()

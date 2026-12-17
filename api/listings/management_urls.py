@@ -13,6 +13,16 @@ urlpatterns = [
         name="kit_operation",
     ),
     path(
+        "kits/operations/<uuid:operation_id>/confirm/",
+        views.ManagementKitOperationConfirmView.as_view(),
+        name="kit_operation_confirm_create",
+    ),
+    path(
+        "kits/<str:listing_id>/operations/<uuid:operation_id>/confirm/",
+        views.ManagementKitOperationConfirmView.as_view(),
+        name="kit_operation_confirm_update",
+    ),
+    path(
         "kits/<int:listing_id>/",
         views.ManagementKitDetailView.as_view(),
         name="kit_detail",

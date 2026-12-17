@@ -1,6 +1,6 @@
 from decimal import Decimal
 
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, connection, transaction
 from django.db.models import ProtectedError
 from django.test import TestCase
 
@@ -255,6 +255,77 @@ class ListingKitModelTests(TestCase):
         )
         self.assertEqual(ListingVariant.objects.filter(listing=single).count(), 2)
         self.assertEqual(ListingKitItem.objects.filter(listing=kit).count(), 2)
+
+    def test_direct_sql_writes_cannot_mix_listing_kinds(self):
+        kit = self.make_kit(slug="kit-bypass-sql")
+        single = Listing.objects.create(
+            product=self.product, slug="single-bypass-sql"
+        )
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                with connection.cursor() as cursor:
+                    cursor.execute(
+                        """
+                        INSERT INTO listings_listingkititem
+                            (listing_id, variant_id, quantity, sort_order,
+                             created_at, updated_at)
+                        VALUES (%s, %s, 1, 0, NOW(), NOW())
+                        """,
+                        [single.pk, self.variant.pk],
+                    )
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                with connection.cursor() as cursor:
+                    cursor.execute(
+                        """
+                        INSERT INTO listings_listingvariant
+                            (listing_id, variant_id, sort_order,
+                             created_at, updated_at)
+                        VALUES (%s, %s, 0, NOW(), NOW())
+                        """,
+                        [kit.pk, self.variant.pk],
+                    )
+        entry = ListingVariant.objects.create(
+            listing=single, variant=self.variant
+        )
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                with connection.cursor() as cursor:
+                    cursor.execute(
+                        """
+                        UPDATE listings_listingvariant
+                        SET listing_id = %s
+                        WHERE id = %s
+                        """,
+                        [kit.pk, entry.pk],
+                    )
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                with connection.cursor() as cursor:
+                    cursor.execute(
+                        """
+                        UPDATE listings_listing
+                        SET kind = 'kit', product_id = NULL,
+                            kit_title = 'Kit SQL',
+                            kit_description = '',
+                            kit_category_id = %s,
+                            kit_price = 10.00
+                        WHERE id = %s
+                        """,
+                        [self.category.pk, single.pk],
+                    )
+        entry.refresh_from_db()
+        single.refresh_from_db()
+        kit.refresh_from_db()
+        self.assertEqual(entry.listing_id, single.pk)
+        self.assertEqual(single.kind, Listing.Kind.SINGLE)
+        self.assertEqual(kit.kind, Listing.Kind.KIT)
+        self.assertFalse(
+            ListingKitItem.objects.filter(listing_id=single.pk).exists()
+        )
+        self.assertFalse(
+            ListingVariant.objects.filter(listing_id=kit.pk).exists()
+        )
 
     def test_kit_item_links_distinct_products_with_positive_integer_quantity(self):
         kit = self.make_kit()

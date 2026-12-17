@@ -28,7 +28,12 @@ from .http import (
     validate_kit_create_payload,
     _query_bool,
 )
-from .kit_services import create_kit_draft, update_kit_draft
+from .kit_services import (
+    confirm_kit_create_operation,
+    confirm_kit_update_operation,
+    create_kit_draft,
+    update_kit_draft,
+)
 from .models import Listing, ListingOperation, ListingVariant
 from .selectors import (
     is_publicly_eligible,
@@ -92,6 +97,22 @@ def _service_error(exc):
 
 def _method_not_allowed():
     return error_response(405, "method_not_allowed", "Método não permitido.")
+
+
+def _parse_positive_id(raw):
+    if raw is None:
+        return None
+    value = raw.strip()
+    if (
+        not value
+        or len(value) > 19
+        or any(char < "0" or char > "9" for char in value)
+    ):
+        return None
+    parsed = int(value)
+    if not 1 <= parsed <= 2**63 - 1:
+        return None
+    return parsed
 
 
 def _operation_receipt(operation_id):
@@ -457,15 +478,13 @@ class ManagementKitOperationView(View):
     def get(self, request, operation_id):
         listing_id = None
         if "listing_id" in request.GET:
-            raw_listing = request.GET.get("listing_id", "").strip()
-            if (
-                not raw_listing.isdigit()
-                or not 1 <= int(raw_listing) <= 2**63 - 1
-            ):
+            listing_id = _parse_positive_id(
+                request.GET.get("listing_id", "")
+            )
+            if listing_id is None:
                 return field_error_response(
                     {"listing_id": ["ID inválido."]}
                 )
-            listing_id = int(raw_listing)
         intent_signature = None
         if "intent_signature" in request.GET:
             raw_signature = (
@@ -503,7 +522,112 @@ class ManagementKitOperationView(View):
                 {"listing_id": ["Informe o anúncio do kit."]}
             )
         return private_json(
-            {"operation": serialize_operation(receipt)}
+            {
+                "operation": serialize_operation(receipt),
+                "verified": False,
+            }
+        )
+
+
+class ManagementKitOperationConfirmView(View):
+    http_method_names = ["post"]
+
+    def dispatch(self, request, *args, **kwargs):
+        return _admin_dispatch(self, request, *args, **kwargs)
+
+    @staticmethod
+    def _check_body_operation_id(data, path_operation_id):
+        if "operation_id" not in data:
+            return None
+        raw = data.pop("operation_id")
+        if not isinstance(raw, str):
+            return field_error_response(
+                {"operation_id": ["Identificador da operação inválido."]}
+            )
+        try:
+            parsed = uuid.UUID(raw)
+        except (ValueError, AttributeError, TypeError):
+            return field_error_response(
+                {"operation_id": ["Identificador da operação inválido."]}
+            )
+        if parsed != path_operation_id:
+            return field_error_response(
+                {"operation_id": ["A operação não corresponde ao recibo."]}
+            )
+        return None
+
+    def post(self, request, operation_id, listing_id=None):
+        data, error = parse_json_object(request)
+        if error is not None:
+            return error
+        if listing_id is None:
+            errors = validate_kit_create_payload(data)
+            if errors:
+                return field_error_response(errors)
+            mismatch = self._check_body_operation_id(data, operation_id)
+            if mismatch is not None:
+                return mismatch
+            try:
+                receipt = confirm_kit_create_operation(
+                    operation_id,
+                    title=data.get("title"),
+                    description=data.get("description", ""),
+                    category_id=data.get("category"),
+                    price=data.get("price"),
+                    items=data.get("items"),
+                    starts_at=data.get("starts_at"),
+                    ends_at=data.get("ends_at"),
+                    featured=data.get("featured", False),
+                    sort_order=data.get("sort_order", 0),
+                )
+            except (
+                ListingValidationError,
+                ListingConflict,
+                DatabaseError,
+            ) as exc:
+                return _service_error(exc)
+        else:
+            parsed_listing_id = _parse_positive_id(listing_id)
+            if parsed_listing_id is None:
+                return field_error_response(
+                    {"listing_id": ["ID inválido."]}
+                )
+            mismatch = self._check_body_operation_id(data, operation_id)
+            if mismatch is not None:
+                return mismatch
+            if "expected_version" not in data:
+                return field_error_response(
+                    {
+                        "expected_version": [
+                            "Informe a versão atual do anúncio."
+                        ]
+                    }
+                )
+            expected_version = data.pop("expected_version")
+            try:
+                receipt = confirm_kit_update_operation(
+                    parsed_listing_id,
+                    operation_id,
+                    data,
+                    expected_version,
+                )
+            except (
+                ListingValidationError,
+                ListingConflict,
+                DatabaseError,
+            ) as exc:
+                return _service_error(exc)
+        if receipt is None:
+            return error_response(
+                404,
+                "operation_not_found",
+                "Operação não encontrada.",
+            )
+        return private_json(
+            {
+                "operation": serialize_operation(receipt),
+                "verified": True,
+            }
         )
 
 

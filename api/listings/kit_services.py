@@ -245,7 +245,7 @@ def _create_kit_with_slug(title, operation_id, **values):
                 raise
 
 
-def create_kit_draft(
+def normalize_kit_create_intent(
     *,
     title,
     description="",
@@ -256,7 +256,6 @@ def create_kit_draft(
     ends_at=None,
     featured=False,
     sort_order=0,
-    operation_id=None,
 ):
     title = _text(title, "title", maximum=MAX_TITLE, required=True)
     description = _text(
@@ -273,7 +272,6 @@ def create_kit_draft(
     featured = _boolean(featured, "featured")
     sort_order = _nonnegative_int(sort_order, "sort_order")
     cleaned_items = _canonical_kit_items(items)
-    operation = _operation_id(operation_id)
     signature = _hash_intent(
         {
             "action": "create",
@@ -292,6 +290,55 @@ def create_kit_draft(
             },
         }
     )
+    return {
+        "title": title,
+        "description": description,
+        "category_id": category_id,
+        "price": price,
+        "starts": starts,
+        "ends": ends,
+        "featured": featured,
+        "sort_order": sort_order,
+        "cleaned_items": cleaned_items,
+        "signature": signature,
+    }
+
+
+def create_kit_draft(
+    *,
+    title,
+    description="",
+    category_id,
+    price,
+    items=None,
+    starts_at=None,
+    ends_at=None,
+    featured=False,
+    sort_order=0,
+    operation_id=None,
+):
+    normalized = normalize_kit_create_intent(
+        title=title,
+        description=description,
+        category_id=category_id,
+        price=price,
+        items=items,
+        starts_at=starts_at,
+        ends_at=ends_at,
+        featured=featured,
+        sort_order=sort_order,
+    )
+    operation = _operation_id(operation_id)
+    title = normalized["title"]
+    description = normalized["description"]
+    category_id = normalized["category_id"]
+    price = normalized["price"]
+    starts = normalized["starts"]
+    ends = normalized["ends"]
+    featured = normalized["featured"]
+    sort_order = normalized["sort_order"]
+    cleaned_items = normalized["cleaned_items"]
+    signature = normalized["signature"]
 
     with transaction.atomic():
         if operation is not None:
@@ -341,13 +388,7 @@ def create_kit_draft(
         return listing
 
 
-def update_kit_draft(
-    listing_id,
-    changes,
-    expected_version,
-    *,
-    operation_id=None,
-):
+def normalize_kit_update_intent(listing_id, changes, expected_version):
     if not isinstance(changes, dict):
         raise ListingValidationError(
             {"non_field_errors": ["Envie um objeto JSON."]}
@@ -361,7 +402,6 @@ def update_kit_draft(
             {"non_field_errors": ["Nenhum campo para atualizar."]}
         )
     expected = _expected_version(expected_version)
-    operation = _operation_id(operation_id)
     listing_target = _positive_id(listing_id, "listing_id")
 
     canonical = {}
@@ -417,6 +457,35 @@ def update_kit_draft(
             "payload": canonical,
         }
     )
+    return {
+        "listing_target": listing_target,
+        "expected": expected,
+        "canonical": canonical,
+        "cleaned_items": cleaned_items,
+        "parsed_starts": parsed_starts,
+        "parsed_ends": parsed_ends,
+        "signature": signature,
+    }
+
+
+def update_kit_draft(
+    listing_id,
+    changes,
+    expected_version,
+    *,
+    operation_id=None,
+):
+    normalized = normalize_kit_update_intent(
+        listing_id, changes, expected_version
+    )
+    operation = _operation_id(operation_id)
+    listing_target = normalized["listing_target"]
+    expected = normalized["expected"]
+    canonical = normalized["canonical"]
+    cleaned_items = normalized["cleaned_items"]
+    parsed_starts = normalized["parsed_starts"]
+    parsed_ends = normalized["parsed_ends"]
+    signature = normalized["signature"]
 
     with transaction.atomic():
         if operation is not None:
@@ -503,6 +572,88 @@ def update_kit_draft(
             intent_signature=signature,
         )
         return listing
+
+
+def _required_kit_operation(operation_id):
+    if operation_id is None:
+        raise ListingValidationError(
+            {"operation_id": ["Identificador da operação inválido."]}
+        )
+    operation = _operation_id(
+        operation_id if isinstance(operation_id, str) else str(operation_id)
+    )
+    if operation is None:
+        raise ListingValidationError(
+            {"operation_id": ["Identificador da operação inválido."]}
+        )
+    return operation
+
+
+def _confirmed_kit_receipt(
+    operation_id, *, action, signature, listing_id=None
+):
+    operation = _required_kit_operation(operation_id)
+    receipt = (
+        ListingOperation.objects.select_related("listing")
+        .filter(operation_id=operation)
+        .first()
+    )
+    if receipt is None:
+        return None
+    if (
+        receipt.listing.kind != Listing.Kind.KIT
+        or receipt.action != action
+        or (listing_id is not None and receipt.listing_id != listing_id)
+        or receipt.intent_signature is None
+        or receipt.intent_signature != signature
+    ):
+        raise _operation_conflict()
+    return receipt
+
+
+def confirm_kit_create_operation(
+    operation_id,
+    *,
+    title,
+    description="",
+    category_id,
+    price,
+    items=None,
+    starts_at=None,
+    ends_at=None,
+    featured=False,
+    sort_order=0,
+):
+    normalized = normalize_kit_create_intent(
+        title=title,
+        description=description,
+        category_id=category_id,
+        price=price,
+        items=items,
+        starts_at=starts_at,
+        ends_at=ends_at,
+        featured=featured,
+        sort_order=sort_order,
+    )
+    return _confirmed_kit_receipt(
+        operation_id,
+        action="create",
+        signature=normalized["signature"],
+    )
+
+
+def confirm_kit_update_operation(
+    listing_id, operation_id, changes, expected_version
+):
+    normalized = normalize_kit_update_intent(
+        listing_id, changes, expected_version
+    )
+    return _confirmed_kit_receipt(
+        operation_id,
+        action="update",
+        signature=normalized["signature"],
+        listing_id=normalized["listing_target"],
+    )
 
 
 def ensure_kit_publishable(listing):
