@@ -8,7 +8,7 @@ from django.urls import reverse
 
 from accounts.views import private_json
 from categories.selectors import category_node, path_label
-from products.http import paginate
+from products.http import image_payload, paginate
 
 from .kit_services import KIT_CREATE_FIELDS
 from .models import Listing
@@ -59,6 +59,8 @@ KNOWN_ERROR_FIELDS = frozenset(
         "quantity",
         "listing_id",
         "intent_signature",
+        "image",
+        "action",
         "non_field_errors",
     }
 )
@@ -220,8 +222,12 @@ def _percent(value):
     return format(value, ".2f") if value is not None else None
 
 
-def _category_payload_from_id(category_id, *, public=False):
-    node = category_node(category_id)
+def _category_payload_from_id(category_id, *, public=False, nodes=None):
+    node = (
+        nodes.get(category_id)
+        if nodes is not None
+        else category_node(category_id)
+    )
     if node is None:
         return {
             "id": None,
@@ -249,9 +255,9 @@ def _category_payload_from_id(category_id, *, public=False):
     return payload
 
 
-def _category_payload(product, *, public=False):
+def _category_payload(product, *, public=False, nodes=None):
     return _category_payload_from_id(
-        product.category_id, public=public
+        product.category_id, public=public, nodes=nodes
     )
 
 
@@ -273,6 +279,21 @@ def variant_image_url(listing, variant):
     return reverse(
         "listings:variant_image", args=[listing.slug, variant.pk]
     )
+
+
+def kit_management_image_url(listing):
+    if listing.image_id is None:
+        return None
+    return (
+        reverse(
+            "listings_management:kit_image", args=[listing.pk]
+        )
+        + f"?v={listing.image_id}"
+    )
+
+
+def kit_public_image_url(listing):
+    return reverse("listings:product_image", args=[listing.slug])
 
 
 def _public_variant(listing, entry):
@@ -344,6 +365,7 @@ def _summary_prices(variants):
 
 def _base_payload(listing):
     return {
+        "kind": listing.kind,
         "slug": listing.slug,
         "featured": listing.featured,
         "sort_order": listing.sort_order,
@@ -352,26 +374,32 @@ def _base_payload(listing):
     }
 
 
-def _public_product(listing, *, image=None, minimal=False):
+def _public_product(listing, *, image=None, minimal=False, nodes=None):
     product = listing.product
     if minimal:
         return {
             "id": product.pk,
             "name": product.name,
             "description": "",
-            "category": _category_payload(product, public=True),
+            "category": _category_payload(product, public=True, nodes=nodes),
             "image": None,
         }
     return {
         "id": product.pk,
         "name": product.name,
         "description": product.description,
-        "category": _category_payload(product, public=True),
+        "category": _category_payload(product, public=True, nodes=nodes),
         "image": image,
     }
 
 
-def serialize_public_summary(listing, *, variants=None):
+def serialize_public_summary(
+    listing, *, variants=None, category_nodes=None
+):
+    if listing.kind == Listing.Kind.KIT:
+        return serialize_public_kit_summary(
+            listing, category_nodes=category_nodes
+        )
     variants = variants if variants is not None else public_variants(listing)
     image = _listing_image(listing, variants)
     for item in variants:
@@ -381,7 +409,9 @@ def serialize_public_summary(listing, *, variants=None):
     payload = _base_payload(listing)
     payload.update(
         {
-            "product": _public_product(listing, image=image),
+            "product": _public_product(
+                listing, image=image, nodes=category_nodes
+            ),
             "variant_count": len(variants),
             "sold_out": _listing_sold_out(variants),
             "price_from": price_from,
@@ -392,12 +422,103 @@ def serialize_public_summary(listing, *, variants=None):
     return payload
 
 
-def serialize_public_historical(listing, *, notice):
-    """Minimal historical page: no variants, options, prices or media."""
+def _public_kit_items(listing):
+    items = list(listing.kit_items.all())
+    payload_items = []
+    sold_out = not items
+    for item in items:
+        variant = item.variant
+        product = variant.product
+        if (
+            not variant.is_active
+            or not product.is_active
+            or variant.stock_quantity < item.quantity
+        ):
+            sold_out = True
+        payload_items.append(
+            {
+                "product": {"id": product.pk, "name": product.name},
+                "variant": {
+                    "id": variant.pk,
+                    "label": variant.label,
+                    "attributes": variant.attributes or {},
+                },
+                "quantity": item.quantity,
+            }
+        )
+    return payload_items, sold_out
+
+
+def serialize_public_kit_summary(listing, *, category_nodes=None):
+    items, sold_out = _public_kit_items(listing)
     payload = _base_payload(listing)
     payload.update(
         {
-            "product": _public_product(listing, minimal=True),
+            "title": listing.kit_title,
+            "description": listing.kit_description,
+            "category": _category_payload_from_id(
+                listing.kit_category_id, public=True, nodes=category_nodes
+            ),
+            "image": (
+                _public_image(
+                    listing.image, kit_public_image_url(listing)
+                )
+                if listing.image_id is not None
+                else None
+            ),
+            "product": None,
+            "price_from": _money(listing.kit_price),
+            "base_price_from": None,
+            "discount_percent": None,
+            "sold_out": sold_out,
+            "items": items,
+        }
+    )
+    return payload
+
+
+def serialize_public_kit_detail(
+    listing, *, notice=None, category_nodes=None
+):
+    payload = serialize_public_kit_summary(
+        listing, category_nodes=category_nodes
+    )
+    payload["notice"] = notice
+    return payload
+
+
+def serialize_public_historical(
+    listing, *, notice, category_nodes=None
+):
+    """Minimal historical page: no variants, options, prices or media."""
+    if listing.kind == Listing.Kind.KIT:
+        payload = _base_payload(listing)
+        payload.update(
+            {
+                "title": listing.kit_title,
+                "description": "",
+                "category": _category_payload_from_id(
+                    listing.kit_category_id,
+                    public=True,
+                    nodes=category_nodes,
+                ),
+                "image": None,
+                "product": None,
+                "price_from": None,
+                "base_price_from": None,
+                "discount_percent": None,
+                "sold_out": True,
+                "items": [],
+                "notice": notice,
+            }
+        )
+        return payload
+    payload = _base_payload(listing)
+    payload.update(
+        {
+            "product": _public_product(
+                listing, minimal=True, nodes=category_nodes
+            ),
             "variant_count": 0,
             "sold_out": True,
             "price_from": None,
@@ -411,14 +532,20 @@ def serialize_public_historical(listing, *, notice):
     return payload
 
 
-def serialize_public_detail(listing, *, notice=None):
+def serialize_public_detail(listing, *, notice=None, category_nodes=None):
+    if listing.kind == Listing.Kind.KIT:
+        return serialize_public_kit_detail(
+            listing, notice=notice, category_nodes=category_nodes
+        )
     variants = public_variants(listing)
     if notice is not None:
         # A paused or historical campaign is never purchasable, even when
         # the physical stock is positive.
         for item in variants:
             item["available"] = False
-    payload = serialize_public_summary(listing, variants=variants)
+    payload = serialize_public_summary(
+        listing, variants=variants, category_nodes=category_nodes
+    )
     payload["notice"] = notice
     payload["variants"] = variants
     payload["options"] = [
@@ -572,6 +699,11 @@ def serialize_management_kit(listing):
             else None
         ),
         "product": None,
+        "image": (
+            image_payload(listing.image, kit_management_image_url(listing))
+            if listing.image_id is not None
+            else None
+        ),
         "items": items,
         "created_at": listing.created_at.isoformat(),
         "updated_at": listing.updated_at.isoformat(),

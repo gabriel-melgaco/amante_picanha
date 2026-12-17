@@ -1,7 +1,13 @@
 from django.db import IntegrityError, connection, transaction
+from django.utils import timezone
 from django.utils.text import slugify
 
 from categories.selectors import category_node
+from products.images import (
+    ImageNotFound,
+    StorageUnavailable,
+    open_image,
+)
 from products.models import Product, Variant
 from products.services import ProductValidationError, normalize_base_price
 
@@ -14,6 +20,7 @@ from .services import (
     _boolean,
     _canonical_moment,
     _expected_version,
+    _finish_operation,
     _hash_intent,
     _moment,
     _nonnegative_int,
@@ -216,7 +223,10 @@ def _ensure_kit_receipt_matches(
     if (
         receipt.action != action
         or receipt.listing.kind != Listing.Kind.KIT
-        or (action == "update" and receipt.listing_id != listing_id)
+        or (
+            listing_id is not None
+            and receipt.listing_id != listing_id
+        )
         or receipt.intent_signature is None
         or receipt.intent_signature != signature
     ):
@@ -656,8 +666,248 @@ def confirm_kit_update_operation(
     )
 
 
+KIT_ACTIONS = frozenset({"publish", "pause", "resume", "end"})
+
+
+def _kit_action_signature(action, listing_id):
+    return _hash_intent(
+        {
+            "action": action,
+            "kind": Listing.Kind.KIT,
+            "target": {"listing_id": listing_id},
+        }
+    )
+
+
+def confirm_kit_action_operation(listing_id, action, operation_id):
+    if action not in KIT_ACTIONS:
+        raise ListingValidationError(
+            {"action": ["Ação inválida para kit."]}
+        )
+    listing_target = _positive_id(listing_id, "listing_id")
+    return _confirmed_kit_receipt(
+        operation_id,
+        action=action,
+        signature=_kit_action_signature(action, listing_target),
+        listing_id=listing_target,
+    )
+
+
+def _lock_kit(listing_id):
+    listing = (
+        Listing.objects.select_for_update()
+        .filter(pk=listing_id, kind=Listing.Kind.KIT)
+        .first()
+    )
+    if listing is None:
+        raise ListingNotFound("listing not found")
+    return listing
+
+
+def _kit_action_receipt(listing, action, operation_id, signature):
+    operation = _operation_id(operation_id)
+    if operation is None:
+        return None, None
+    existing = (
+        ListingOperation.objects.filter(operation_id=operation)
+        .select_related("listing")
+        .first()
+    )
+    if existing is not None:
+        _ensure_kit_receipt_matches(
+            existing,
+            action=action,
+            signature=signature,
+            listing_id=listing.pk,
+        )
+        return existing.listing, None
+    return None, operation
+
+
+def _kit_public_eligible(listing):
+    from .selectors import is_publicly_eligible
+
+    return is_publicly_eligible(listing)
+
+
+def _kit_exposure_due(listing, now):
+    if listing.state not in (
+        Listing.State.SCHEDULED,
+        Listing.State.PUBLISHED,
+    ):
+        return False
+    if listing.starts_at is None or listing.starts_at > now:
+        return False
+    if listing.ends_at is not None and listing.ends_at <= now:
+        return False
+    return _kit_public_eligible(listing)
+
+
+def _mark_kit_exposed(listing, now):
+    if listing.exposed_at is None:
+        listing.exposed_at = now
+
+
+def publish_kit(listing_id, *, now=None, operation_id=None):
+    now = now or timezone.now()
+    listing_target = _positive_id(listing_id, "listing_id")
+    signature = _kit_action_signature("publish", listing_target)
+    with transaction.atomic():
+        listing = _lock_kit(listing_target)
+        replay, operation = _kit_action_receipt(
+            listing, "publish", operation_id, signature
+        )
+        if replay is not None:
+            return replay
+        if listing.state != Listing.State.DRAFT:
+            raise ListingConflict(
+                "listing_state_conflict",
+                "Somente rascunhos podem ser publicados.",
+            )
+        if listing.starts_at is None:
+            listing.starts_at = now
+        if listing.ends_at is not None and listing.ends_at <= now:
+            raise ListingConflict(
+                "listing_window_ended",
+                "A janela deste kit já terminou.",
+            )
+        _window(listing.starts_at, listing.ends_at)
+        ensure_kit_publishable(listing)
+        listing.state = (
+            Listing.State.SCHEDULED
+            if listing.starts_at > now
+            else Listing.State.PUBLISHED
+        )
+        if listing.published_at is None:
+            listing.published_at = now
+        if listing.state == Listing.State.PUBLISHED:
+            _mark_kit_exposed(listing, now)
+        return _finish_operation(
+            listing,
+            "publish",
+            operation,
+            fields=[
+                "state",
+                "starts_at",
+                "published_at",
+                "exposed_at",
+            ],
+            intent_signature=signature,
+        )
+
+
+def pause_kit(listing_id, *, now=None, operation_id=None):
+    now = now or timezone.now()
+    listing_target = _positive_id(listing_id, "listing_id")
+    signature = _kit_action_signature("pause", listing_target)
+    with transaction.atomic():
+        listing = _lock_kit(listing_target)
+        replay, operation = _kit_action_receipt(
+            listing, "pause", operation_id, signature
+        )
+        if replay is not None:
+            return replay
+        if listing.state not in (
+            Listing.State.SCHEDULED,
+            Listing.State.PUBLISHED,
+        ):
+            raise ListingConflict(
+                "listing_state_conflict",
+                "Somente kits ativos podem ser pausados.",
+            )
+        if listing.ends_at is not None and listing.ends_at <= now:
+            raise ListingConflict(
+                "listing_window_ended",
+                "A janela deste kit já terminou.",
+            )
+        if _kit_exposure_due(listing, now):
+            _mark_kit_exposed(listing, now)
+        listing.state = Listing.State.PAUSED
+        return _finish_operation(
+            listing,
+            "pause",
+            operation,
+            fields=["state", "exposed_at"],
+            intent_signature=signature,
+        )
+
+
+def resume_kit(listing_id, *, now=None, operation_id=None):
+    now = now or timezone.now()
+    listing_target = _positive_id(listing_id, "listing_id")
+    signature = _kit_action_signature("resume", listing_target)
+    with transaction.atomic():
+        listing = _lock_kit(listing_target)
+        replay, operation = _kit_action_receipt(
+            listing, "resume", operation_id, signature
+        )
+        if replay is not None:
+            return replay
+        if listing.state != Listing.State.PAUSED:
+            raise ListingConflict(
+                "listing_state_conflict",
+                "Somente kits pausados podem ser retomados.",
+            )
+        if listing.starts_at is None:
+            raise ListingValidationError(
+                {"starts_at": ["Defina o início antes de retomar."]}
+            )
+        if listing.ends_at is not None and listing.ends_at <= now:
+            raise ListingConflict(
+                "listing_window_ended",
+                "A janela deste kit já terminou.",
+            )
+        ensure_kit_publishable(listing)
+        listing.state = (
+            Listing.State.SCHEDULED
+            if listing.starts_at > now
+            else Listing.State.PUBLISHED
+        )
+        if listing.state == Listing.State.PUBLISHED:
+            _mark_kit_exposed(listing, now)
+        return _finish_operation(
+            listing,
+            "resume",
+            operation,
+            fields=["state", "exposed_at"],
+            intent_signature=signature,
+        )
+
+
+def end_kit(listing_id, *, now=None, operation_id=None):
+    now = now or timezone.now()
+    listing_target = _positive_id(listing_id, "listing_id")
+    signature = _kit_action_signature("end", listing_target)
+    with transaction.atomic():
+        listing = _lock_kit(listing_target)
+        replay, operation = _kit_action_receipt(
+            listing, "end", operation_id, signature
+        )
+        if replay is not None:
+            return replay
+        if listing.state == Listing.State.ENDED:
+            raise ListingConflict(
+                "listing_state_conflict", "O kit já está encerrado."
+            )
+        if listing.state == Listing.State.DRAFT:
+            raise ListingConflict(
+                "listing_state_conflict",
+                "Rascunho não pode ser encerrado: ele nunca foi público.",
+            )
+        if _kit_exposure_due(listing, now):
+            _mark_kit_exposed(listing, now)
+        listing.state = Listing.State.ENDED
+        return _finish_operation(
+            listing,
+            "end",
+            operation,
+            fields=["state", "exposed_at"],
+            intent_signature=signature,
+        )
+
+
 def ensure_kit_publishable(listing):
-    """Validate a kit's composition for the future publication phase."""
+    """Validate a kit's composition, photo and window for publication."""
     if listing.kind != Listing.Kind.KIT:
         raise ListingValidationError(
             {"kind": ["O anúncio não é um kit."]}
@@ -685,6 +935,21 @@ def ensure_kit_publishable(listing):
         raise ListingValidationError(
             {"category": ["Categoria indisponível."]}
         )
+    _window(listing.starts_at, listing.ends_at)
+    if listing.image_id is None or listing.image.kit_id != listing.pk:
+        raise ListingValidationError(
+            {"image": ["Envie uma foto do kit antes de publicar."]}
+        )
+    try:
+        handle = open_image(listing.image.storage_key)
+    except (ImageNotFound, StorageUnavailable):
+        raise ListingValidationError(
+            {"image": ["A foto do kit precisa estar disponível e legível."]}
+        )
+    try:
+        handle.close()
+    except Exception:
+        pass
     for item in items:
         variant = item.variant
         product = variant.product

@@ -51,6 +51,52 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+const kitListing = {
+  kind: 'kit',
+  slug: 'kit-churrasco',
+  featured: false,
+  sort_order: 1,
+  starts_at: null,
+  ends_at: null,
+  title: 'Kit Churrasco',
+  description: 'Faca e tábua',
+  category: { id: 2, name: 'Kits', slug: 'kits', path: 'Kits' },
+  image: { url: '/api/listings/kit-churrasco/image/?v=3', width: 10, height: 10 },
+  product: null,
+  price_from: '199.90',
+  base_price_from: null,
+  discount_percent: null,
+  sold_out: true,
+  items: [
+    {
+      product: { id: 1, name: 'Faca' },
+      variant: { id: 10, label: '9 polegadas', attributes: {} },
+      quantity: 2,
+    },
+  ],
+}
+
+it('maps public kit listings without product and keeps items', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse(page([kitListing]))))
+
+  const products = await listProducts()
+
+  expect(products).toEqual([listingToProduct(kitListing)])
+  expect(products[0]).toMatchObject({
+    listing: true,
+    kind: 'kit',
+    name: 'Kit Churrasco',
+    detail: '1 item',
+    price: '199.90',
+    basePrice: null,
+    discountPercent: null,
+    category: 'kits',
+    image: '/api/listings/kit-churrasco/image/?v=3',
+    soldOut: true,
+    items: kitListing.items,
+  })
+})
+
 it('uses the real catalog by default', async () => {
   expect(mocksEnabled()).toBe(false)
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse(page([listing]))))

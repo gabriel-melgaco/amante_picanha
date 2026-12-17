@@ -1,9 +1,14 @@
+import io
 import json
 import uuid
+from datetime import timedelta
 from decimal import Decimal
 from urllib.parse import quote
 
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import override_settings
 from django.utils import timezone
+from PIL import Image
 
 from listings.models import (
     Listing,
@@ -14,7 +19,23 @@ from products.services import update_variant
 
 from .utils import ListingsAPITestCase
 
+STORAGES = {
+    "default": {
+        "BACKEND": "django.core.files.storage.InMemoryStorage",
+    },
+    "staticfiles": {
+        "BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage",
+    },
+}
 
+
+def kit_image_bytes(size=(10, 10), color=(20, 120, 200)):
+    buffer = io.BytesIO()
+    Image.new("RGB", size, color).save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+@override_settings(STORAGES=STORAGES)
 class ManagementKitAPITests(ListingsAPITestCase):
     def setUp(self):
         super().setUp()
@@ -77,6 +98,29 @@ class ManagementKitAPITests(ListingsAPITestCase):
         return self.patch_json(
             self.kit_detail.format(listing_id), payload
         )
+
+    def kit_image_url(self, listing_id):
+        return f"{self.kit_url}{listing_id}/image/"
+
+    def kit_action_url(self, listing_id, action):
+        return f"{self.kit_url}{listing_id}/{action}/"
+
+    def upload_kit_photo(self, listing_id, *, operation=None, data=None):
+        operation = operation or str(uuid.uuid4())
+        response = self.client.post(
+            self.kit_image_url(listing_id),
+            data={
+                "image": SimpleUploadedFile(
+                    "kit.png",
+                    data if data is not None else kit_image_bytes(),
+                    content_type="image/png",
+                ),
+                "operation_id": operation,
+            },
+            HTTP_X_CSRFTOKEN=self.csrf_token(),
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        return response.json()["image"]
 
     def test_admin_access_and_csrf_are_required(self):
         self.client.logout()
@@ -775,6 +819,149 @@ class ManagementKitAPITests(ListingsAPITestCase):
         self.assertEqual(row.version, 2)
         self.assertEqual(row.kit_title, "Versão B")
         self.assertEqual(row.kit_price, Decimal("299.90"))
+
+    def test_kit_publish_requires_photo_and_lifecycle_actions_are_idempotent(self):
+        kit = self.create_kit()
+        publish_url = self.kit_action_url(kit["id"], "publish")
+        missing_photo = self.post_json(
+            publish_url, {"operation_id": str(uuid.uuid4())}
+        )
+        self.assertEqual(missing_photo.status_code, 400)
+        self.assertIn("image", missing_photo.json()["fields"])
+        row = Listing.objects.get(pk=kit["id"])
+        self.assertEqual(row.state, Listing.State.DRAFT)
+        self.assertEqual(row.version, 0)
+
+        image = self.upload_kit_photo(kit["id"])
+        publish_operation = str(uuid.uuid4())
+        published = self.post_json(
+            publish_url, {"operation_id": publish_operation}
+        )
+        self.assertEqual(published.status_code, 200, published.content)
+        self.assertEqual(published.json()["listing"]["state"], "published")
+        self.assertEqual(published.json()["listing"]["version"], 1)
+        self.assertEqual(published.json()["listing"]["image"]["id"], image["id"])
+        self.assertEqual(
+            published.json()["operation"]["action"], "publish"
+        )
+        replay = self.post_json(
+            publish_url, {"operation_id": publish_operation}
+        )
+        self.assertEqual(replay.status_code, 200)
+        self.assertEqual(replay.json()["listing"]["version"], 1)
+        self.assertEqual(
+            ListingOperation.objects.filter(
+                operation_id=publish_operation
+            ).count(),
+            1,
+        )
+
+        confirm_url = (
+            f"{self.kit_url}{kit['id']}/actions/publish/operations/"
+            f"{publish_operation}/confirm/"
+        )
+        confirmed = self.post_json(
+            confirm_url, {"operation_id": publish_operation}
+        )
+        self.assertEqual(confirmed.status_code, 200, confirmed.content)
+        self.assertIs(confirmed.json()["verified"], True)
+        self.assertEqual(
+            confirmed.json()["operation"]["listing_kind"], "kit"
+        )
+        wrong_action = self.post_json(
+            f"{self.kit_url}{kit['id']}/actions/pause/operations/"
+            f"{publish_operation}/confirm/",
+            {},
+        )
+        self.assertEqual(wrong_action.status_code, 409)
+
+        paused = self.post_json(
+            self.kit_action_url(kit["id"], "pause"),
+            {"operation_id": str(uuid.uuid4())},
+        )
+        self.assertEqual(paused.status_code, 200, paused.content)
+        self.assertEqual(paused.json()["listing"]["state"], "paused")
+        self.assertEqual(paused.json()["listing"]["version"], 2)
+        resumed = self.post_json(
+            self.kit_action_url(kit["id"], "resume"),
+            {"operation_id": str(uuid.uuid4())},
+        )
+        self.assertEqual(resumed.status_code, 200, resumed.content)
+        self.assertEqual(resumed.json()["listing"]["state"], "published")
+        self.assertEqual(resumed.json()["listing"]["version"], 3)
+        ended = self.post_json(
+            self.kit_action_url(kit["id"], "end"),
+            {"operation_id": str(uuid.uuid4())},
+        )
+        self.assertEqual(ended.status_code, 200, ended.content)
+        self.assertEqual(ended.json()["listing"]["state"], "ended")
+        self.assertEqual(ended.json()["listing"]["version"], 4)
+
+        no_csrf = self.client.post(
+            publish_url,
+            data="{}",
+            content_type="application/json",
+        )
+        self.assertEqual(no_csrf.status_code, 403)
+        self.assertEqual(no_csrf.json()["code"], "csrf_failed")
+
+    def test_kit_scheduled_action_and_old_single_routes_remain_blocked(self):
+        kit = self.create_kit(
+            starts_at=(timezone.now() + timedelta(days=2)).isoformat()
+        )
+        self.upload_kit_photo(kit["id"])
+        response = self.post_json(
+            self.kit_action_url(kit["id"], "publish"),
+            {"operation_id": str(uuid.uuid4())},
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(response.json()["listing"]["state"], "scheduled")
+        row = Listing.objects.get(pk=kit["id"])
+        self.assertIsNotNone(row.published_at)
+        self.assertIsNone(row.exposed_at)
+
+        for action in ("publish", "pause", "resume", "republish", "end"):
+            with self.subTest(action=action):
+                legacy = self.post_json(
+                    self.action_url(kit["id"], action),
+                    {"operation_id": str(uuid.uuid4())},
+                )
+                self.assertEqual(legacy.status_code, 409)
+                self.assertIn("kit", legacy.json()["code"])
+        patch = self.patch_json(
+            self.listing_url(kit["id"]),
+            {"featured": True, "expected_version": 0},
+        )
+        self.assertEqual(patch.status_code, 404)
+        self.assertEqual(
+            self.delete(self.listing_url(kit["id"])).status_code, 404
+        )
+        row.refresh_from_db()
+        self.assertEqual(row.state, Listing.State.SCHEDULED)
+
+    def test_kit_list_filters_search_and_image_serialization(self):
+        draft = self.create_kit()
+        published = self.create_kit(title="Kit Publicado")
+        self.upload_kit_photo(published["id"])
+        self.post_json(
+            self.kit_action_url(published["id"], "publish"),
+            {"operation_id": str(uuid.uuid4())},
+        )
+        response = self.client.get(f"{self.kit_url}?group=drafts")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            [item["id"] for item in response.json()["results"]],
+            [draft["id"]],
+        )
+        response = self.client.get(f"{self.kit_url}?q=Publicado")
+        self.assertEqual(response.status_code, 200)
+        data = response.json()["results"][0]
+        self.assertEqual(data["id"], published["id"])
+        self.assertIsNotNone(data["image"])
+        self.assertIn(
+            f"/api/management/listings/kits/{published['id']}/image/",
+            data["image"]["url"],
+        )
 
     def test_kit_operation_listing_id_validation_never_500s(self):
         operation = str(uuid.uuid4())

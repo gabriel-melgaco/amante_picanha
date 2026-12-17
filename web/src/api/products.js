@@ -4,6 +4,29 @@ import { fetchAllPublicListings } from './listings.js'
 
 /** Map a public listing onto the catalog shape used by the storefront. */
 export function listingToProduct(listing) {
+  if (listing.kind === 'kit') {
+    const count = listing.items.length
+    return {
+      id: listing.slug,
+      slug: listing.slug,
+      name: listing.title,
+      detail: `${count} ${count === 1 ? 'item' : 'itens'}`,
+      price: listing.price_from ?? '',
+      basePrice: null,
+      discountPercent: null,
+      image: listing.image?.url ?? null,
+      category: listing.category?.slug ?? '',
+      categoryPath: listing.category?.path || listing.category?.name || '',
+      listing: true,
+      kind: 'kit',
+      description: listing.description,
+      items: listing.items,
+      featured: listing.featured,
+      sortOrder: listing.sort_order,
+      soldOut: listing.sold_out,
+      variantCount: count,
+    }
+  }
   return {
     id: listing.product.id,
     slug: listing.slug,
@@ -17,6 +40,7 @@ export function listingToProduct(listing) {
     image: listing.product.image?.url ?? null,
     category: listing.product.category?.slug ?? '',
     listing: true,
+    kind: 'single',
     featured: listing.featured,
     sortOrder: listing.sort_order,
     soldOut: listing.sold_out,

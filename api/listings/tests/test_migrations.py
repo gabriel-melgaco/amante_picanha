@@ -14,6 +14,7 @@ INTENT_SIGNATURE = (
 KIT_FIELDS = ("listings", "0005_listing_kit_fields")
 KIT_INTEGRITY = ("listings", "0006_listing_kit_integrity")
 KIT_LOCKING = ("listings", "0007_listing_kit_child_locking")
+KIT_PUBLICATION = ("listings", "0008_kit_publication")
 
 
 class ListingMigrationTests(TestCase):
@@ -46,6 +47,12 @@ class ListingMigrationTests(TestCase):
     def test_kit_locking_migration_is_applied(self):
         executor = MigrationExecutor(connection)
         self.assertIn(KIT_LOCKING, executor.loader.applied_migrations)
+
+    def test_kit_publication_migration_is_applied(self):
+        executor = MigrationExecutor(connection)
+        self.assertIn(
+            KIT_PUBLICATION, executor.loader.applied_migrations
+        )
 
     def test_migration_does_not_create_listings(self):
         self.assertEqual(Listing.objects.count(), 0)

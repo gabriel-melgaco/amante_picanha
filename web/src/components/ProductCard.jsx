@@ -9,6 +9,7 @@ import { formatBRL } from '../lib/cart.js'
 export default function ProductCard({ product, position, inert, collectionSlug, onSelect }) {
   const { add } = useCart()
   const isListing = Boolean(product.listing)
+  const isKit = product.kind === 'kit'
   const [loadedSrc, setLoadedSrc] = useState(null)
   const [failedSrc, setFailedSrc] = useState(null)
   const src = product.image ?? null
@@ -26,7 +27,11 @@ export default function ProductCard({ product, position, inert, collectionSlug, 
 
   return (
     <article
-      className={isListing ? 'card card--listing' : 'card'}
+      className={
+        isListing
+          ? `card card--listing${isKit ? ' card--kit' : ''}`
+          : 'card'
+      }
       data-position={position}
       inert={inert}
       onClickCapture={onSelect ? handleSelect : undefined}
@@ -55,9 +60,21 @@ export default function ProductCard({ product, position, inert, collectionSlug, 
         <small>{product.detail}</small>
         <h3>
           {isListing ? (
-            <Link to={`/produto/${product.slug}`} state={detailState}>{product.name}</Link>
+            <Link to={`/produto/${product.slug}`} state={detailState}>
+              {product.name}
+            </Link>
           ) : product.name}
         </h3>
+        {isKit && Array.isArray(product.items) && (
+          <ul className="kit-card-items" aria-label="Componentes do kit">
+            {product.items.map((item, index) => (
+              <li key={`${item.product.id}-${item.variant.id}-${index}`}>
+                {item.quantity}× {item.product.name}
+                {item.variant.label ? ` — ${item.variant.label}` : ''}
+              </li>
+            ))}
+          </ul>
+        )}
         <div className="product-action">
           <strong>
             {product.price ? formatBRL(product.price) : 'Preço indisponível'}
@@ -66,17 +83,20 @@ export default function ProductCard({ product, position, inert, collectionSlug, 
             <span className="product-discount">-{product.discountPercent}%</span>
           )}
           {isListing ? (
-            product.soldOut ? (
-              <span className="product-soldout">Esgotado</span>
-            ) : (
-              <Link
-                className="product-more"
-                to={`/produto/${product.slug}`}
-                state={detailState}
-              >
-                Ver opções
-              </Link>
-            )
+            <>
+              {product.soldOut && (
+                <span className="product-soldout">Esgotado</span>
+              )}
+              {(!product.soldOut || isKit) && (
+                <Link
+                  className="product-more"
+                  to={`/produto/${product.slug}`}
+                  state={detailState}
+                >
+                  Ver opções
+                </Link>
+              )}
+            </>
           ) : (
             <button
               type="button"

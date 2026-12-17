@@ -60,6 +60,12 @@ export default function ListingDetail() {
         if (result.kind === 'ok') {
           setState({ status: 'ready', listing: result.listing, error: null })
           setSelected(current => {
+            if (
+              result.listing.kind === 'kit'
+              || !Array.isArray(result.listing.variants)
+            ) {
+              return null
+            }
             if (result.listing.variants.some(item => item.id === current)) {
               return current
             }
@@ -105,36 +111,44 @@ export default function ListingDetail() {
   }
 
   const listing = state.listing
+  const isKit = listing.kind === 'kit'
+  const category = isKit ? listing.category : listing.product?.category
+  const variants = isKit ? [] : (listing.variants ?? [])
+  const options = isKit ? [] : (listing.options ?? [])
   const fromCatalog = location.state?.catalogHit
   const backHit = fromCatalog?.slug
     ? { slug: fromCatalog.slug, productSlug: listing.slug }
-    : listing.product.category?.slug
-      ? { slug: listing.product.category.slug, productSlug: listing.slug }
+    : category?.slug
+      ? { slug: category.slug, productSlug: listing.slug }
       : null
   const backTo = backHit
     ? { pathname: '/', hash: `#${backHit.slug}` }
     : '/'
-  const variant = (
-    listing.variants.find(item => item.id === selected)
-    ?? listing.variants[0]
+  const variant = isKit ? null : (
+    variants.find(item => item.id === selected)
+    ?? variants[0]
     ?? null
   )
+  const title = isKit ? listing.title : listing.product.name
+  const description = isKit ? listing.description : listing.product.description
   const blocked = Boolean(listing.notice)
-  const purchasable = (
+  const purchasable = !isKit && (
     !blocked
     && Boolean(variant)
     && variant.available
     && !variant.sold_out
     && !listing.sold_out
   )
-  const media = variant?.image ?? listing.product.image
+  const media = isKit
+    ? listing.image
+    : (variant?.image ?? listing.product?.image)
   const mediaLoaded = Boolean(media) && loadedMedia === media.url
   const mediaFailed = Boolean(media) && failedMedia === media.url
 
   return (
     <section className="listing-page" aria-labelledby="listing-title">
       <p className="eyebrow">
-        {listing.product.category.path || listing.product.category.name}
+        {category?.path || category?.name}
       </p>
       <div className="listing-heading">
         <Link
@@ -148,7 +162,7 @@ export default function ListingDetail() {
           </svg>
           <span>Voltar</span>
         </Link>
-        <h1 id="listing-title">{listing.product.name}</h1>
+        <h1 id="listing-title">{title}</h1>
       </div>
 
       {listing.notice && (
@@ -175,11 +189,11 @@ export default function ListingDetail() {
           ) : 'Sem foto'}
         </div>
         <div className="listing-info">
-          {listing.variants.length > 0 && (
+          {!isKit && variants.length > 0 && (
             <fieldset className="listing-variants">
               <legend>Escolha a variante</legend>
               <div className="listing-variant-grid">
-                {listing.variants.map(item => {
+                {variants.map(item => {
                   const image = item.image ?? listing.product.image
                   const thumbLoaded = Boolean(image) && Boolean(loadedThumbs[image.url])
                   const thumbFailed = Boolean(image) && Boolean(failedThumbs[image.url])
@@ -240,7 +254,7 @@ export default function ListingDetail() {
             </fieldset>
           )}
 
-          {variant && (
+          {!isKit && variant && (
             <div className="listing-price" aria-live="polite">
               <div className="listing-price-values">
                 {variant.offer_price && variant.base_price && (
@@ -271,16 +285,67 @@ export default function ListingDetail() {
             </div>
           )}
 
-          {variant?.purchase_limit !== null && variant?.purchase_limit !== undefined && (
+          {isKit && (
+            <>
+              <div className="listing-price" aria-live="polite">
+                <div className="listing-price-values">
+                  <strong>
+                    {listing.price_from
+                      ? formatBRL(listing.price_from)
+                      : 'Preço indisponível'}
+                  </strong>
+                </div>
+                <span className={
+                  blocked
+                    ? 'listing-status listing-status--unavailable'
+                    : listing.sold_out
+                      ? 'listing-status listing-status--soldout'
+                      : 'listing-status listing-status--available'
+                }>
+                  {blocked ? 'Indisponível' : listing.sold_out ? 'Esgotado' : 'Disponível'}
+                </span>
+              </div>
+              {listing.items.length > 0 && (
+                <section
+                  className="listing-kit-items"
+                  aria-labelledby="kit-items-title"
+                >
+                  <h2 id="kit-items-title">Componentes do kit</h2>
+                  <ul>
+                    {listing.items.map((item, index) => (
+                      <li key={`${item.product.id}-${item.variant.id}-${index}`}>
+                        <strong>{item.quantity}× {item.product.name}</strong>
+                        {item.variant.label && (
+                          <span>{item.variant.label}</span>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                  <p className="field-hint">
+                    Quantidades fixas do kit. A disponibilidade depende do
+                    estoque dos componentes e não constitui reserva.
+                  </p>
+                </section>
+              )}
+              <p className="listing-note">
+                Compra online ainda não disponível para este kit.
+              </p>
+              <p>
+                <Link className="account-link" to="/">Voltar ao catálogo</Link>
+              </p>
+            </>
+          )}
+
+          {!isKit && variant?.purchase_limit !== null && variant?.purchase_limit !== undefined && (
             <p className="field-hint">
               Limite comercial de {variant.purchase_limit} unidade(s) por
               variante. O limite não garante reserva de estoque.
             </p>
           )}
 
-          {listing.options.length > 0 && (
+          {!isKit && options.length > 0 && (
             <div className="listing-options">
-              {listing.options.map((option, index) => (
+              {options.map((option, index) => (
                 <fieldset key={option.name}>
                   <legend>
                     {option.name}
@@ -322,22 +387,26 @@ export default function ListingDetail() {
             </div>
           )}
 
-          <p className="listing-note">
-            Compra online ainda não disponível para este anúncio.
-          </p>
-          <p>
-            <Link className="account-link" to="/">Voltar ao catálogo</Link>
-          </p>
+          {!isKit && (
+            <>
+              <p className="listing-note">
+                Compra online ainda não disponível para este anúncio.
+              </p>
+              <p>
+                <Link className="account-link" to="/">Voltar ao catálogo</Link>
+              </p>
+            </>
+          )}
         </div>
       </div>
 
-      {listing.product.description && (
+      {description && (
         <section
           className="listing-description-card"
           aria-labelledby="listing-description-title"
         >
           <h2 id="listing-description-title">Descrição</h2>
-          <p className="listing-description">{listing.product.description}</p>
+          <p className="listing-description">{description}</p>
         </section>
       )}
     </section>

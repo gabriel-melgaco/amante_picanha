@@ -1,23 +1,43 @@
+import uuid
 from datetime import timedelta
-from decimal import Decimal
+from unittest.mock import patch
 
-from django.db import IntegrityError, transaction
-from django.test import TestCase
+from django.core.files.base import ContentFile
+from django.core.files.storage import default_storage
+from django.test import TestCase, override_settings
 from django.utils import timezone
 
 from categories.services import create_category
-from listings.kit_services import create_kit_draft
+from listings.kit_services import (
+    create_kit_draft,
+    end_kit,
+    pause_kit,
+    publish_kit,
+)
 from listings.models import Listing
-from listings.selectors import is_publicly_eligible
 from listings.services import create_listing, publish_listing
 from listings.views import public_access
+from products.models import ImageAsset, Variant
 from products.services import create_product, create_variant
 
+STORAGES = {
+    "default": {
+        "BACKEND": "django.core.files.storage.InMemoryStorage",
+    },
+    "staticfiles": {
+        "BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage",
+    },
+}
 
+
+@override_settings(STORAGES=STORAGES)
 class KitPublicExposureTests(TestCase):
     def setUp(self):
         self.category = create_category(
             name="Facas", slug="facas-kits-publico"
+        )
+        self.kit_category = create_category(
+            name="Kits", slug="kits-publico"
         )
         self.product = create_product(
             name="Faca Pública", category=self.category.pk
@@ -30,12 +50,17 @@ class KitPublicExposureTests(TestCase):
             sku="KIT-P-FACA",
             label="9 polegadas",
             base_price="100.00",
+            attributes={"aço": "carbono"},
         )
         self.other_variant = create_variant(
             self.other_product.pk,
             sku="KIT-P-TABUA",
             label="Grande",
             base_price="80.00",
+        )
+        Variant.objects.filter(pk=self.variant.pk).update(stock_quantity=2)
+        Variant.objects.filter(pk=self.other_variant.pk).update(
+            stock_quantity=1
         )
         self.single = create_listing(
             product_id=self.product.pk,
@@ -45,7 +70,7 @@ class KitPublicExposureTests(TestCase):
         self.kit = create_kit_draft(
             title="Kit Secreto",
             description="Não deve aparecer",
-            category_id=self.category.pk,
+            category_id=self.kit_category.pk,
             price="199.90",
             items=[
                 {"variant": self.variant.pk, "quantity": 2},
@@ -53,7 +78,31 @@ class KitPublicExposureTests(TestCase):
             ],
         )
 
+    def attach_photo(self, kit):
+        asset = ImageAsset.objects.create(
+            operation_id=uuid.uuid4(),
+            kit=kit,
+            storage_key=default_storage.save(
+                f"kits/{uuid.uuid4().hex}.png",
+                ContentFile(b"public-kit-image"),
+            ),
+            content_type="image/png",
+            byte_size=17,
+            width=1,
+            height=1,
+            sha256="d" * 64,
+        )
+        kit.image = asset
+        kit.save(update_fields=["image"])
+        kit.refresh_from_db()
+        return asset
+
+    def publish_kit_with_photo(self, kit, **kwargs):
+        self.attach_photo(kit)
+        return publish_kit(kit.pk, **kwargs)
+
     def test_public_list_search_detail_and_images_never_expose_drafts(self):
+        self.attach_photo(self.kit)
         response = self.client.get("/api/listings/")
         self.assertEqual(response.status_code, 200)
         data = response.json()
@@ -90,70 +139,337 @@ class KitPublicExposureTests(TestCase):
             404,
         )
 
-    def test_forced_published_kit_is_rejected_and_public_guards_remain(self):
-        now = timezone.now()
-        with self.assertRaises(IntegrityError):
-            with transaction.atomic():
-                Listing.objects.filter(pk=self.kit.pk).update(
-                    state=Listing.State.PUBLISHED,
-                    starts_at=now - timedelta(hours=1),
-                    ends_at=now + timedelta(hours=1),
-                    published_at=now,
-                    exposed_at=now,
-                )
-        self.kit.refresh_from_db()
-        self.assertEqual(self.kit.state, Listing.State.DRAFT)
-        self.assertIsNone(self.kit.exposed_at)
-
-        forced = Listing.objects.get(pk=self.kit.pk)
-        forced.state = Listing.State.PUBLISHED
-        forced.starts_at = now - timedelta(hours=1)
-        forced.ends_at = now + timedelta(hours=1)
-        forced.published_at = now
-        forced.exposed_at = now
-        self.assertFalse(is_publicly_eligible(forced))
-        self.assertIsNone(public_access(forced))
+    def test_published_kit_appears_with_own_identity_items_and_no_false_discount(self):
+        self.publish_kit_with_photo(self.kit)
 
         response = self.client.get("/api/listings/")
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json()["count"], 1)
+        results = response.json()["results"]
+        self.assertEqual(len(results), 2)
+        item = next(row for row in results if row["slug"] == self.kit.slug)
+        self.assertEqual(item["kind"], "kit")
+        self.assertEqual(item["title"], "Kit Secreto")
+        self.assertEqual(item["description"], "Não deve aparecer")
+        self.assertEqual(item["category"]["slug"], self.kit_category.slug)
+        self.assertIsNone(item["product"])
+        self.assertIn(
+            f"/api/listings/{self.kit.slug}/image/", item["image"]["url"]
+        )
+        self.assertEqual(item["price_from"], "199.90")
+        self.assertIsNone(item["base_price_from"])
+        self.assertIsNone(item["discount_percent"])
+        self.assertFalse(item["sold_out"])
         self.assertEqual(
-            [item["slug"] for item in response.json()["results"]],
+            item["items"],
+            [
+                {
+                    "product": {
+                        "id": self.product.pk,
+                        "name": self.product.name,
+                    },
+                    "variant": {
+                        "id": self.variant.pk,
+                        "label": "9 polegadas",
+                        "attributes": {"aço": "carbono"},
+                    },
+                    "quantity": 2,
+                },
+                {
+                    "product": {
+                        "id": self.other_product.pk,
+                        "name": self.other_product.name,
+                    },
+                    "variant": {
+                        "id": self.other_variant.pk,
+                        "label": "Grande",
+                        "attributes": {},
+                    },
+                    "quantity": 1,
+                },
+            ],
+        )
+
+        detail = self.client.get(
+            f"/api/listings/{self.kit.slug}/"
+        ).json()["listing"]
+        self.assertEqual(detail["kind"], "kit")
+        self.assertIsNone(detail["notice"])
+        self.assertEqual(detail["price_from"], "199.90")
+        self.assertIsNone(detail["base_price_from"])
+        self.assertIsNone(detail["discount_percent"])
+        self.assertEqual(detail["items"], item["items"])
+        for forbidden in (
+            "stock_quantity",
+            "is_active",
+            "sku",
+            "offer_price",
+            "effective_price",
+            "commercial_limit",
+        ):
+            self.assertNotIn(forbidden, str(detail))
+        self.assertNotIn("base_price", str(detail["items"]))
+
+        served = self.client.get(
+            f"/api/listings/{self.kit.slug}/image/"
+        )
+        self.assertEqual(served.status_code, 200)
+        self.assertEqual(served["Content-Type"], "image/png")
+        self.assertEqual(
+            b"".join(served.streaming_content), b"public-kit-image"
+        )
+
+    def test_category_search_featured_and_kind_discrimination(self):
+        self.publish_kit_with_photo(self.kit)
+        self.kit.featured = True
+        self.kit.save(update_fields=["featured"])
+
+        by_kit_category = self.client.get(
+            f"/api/listings/?category={self.kit_category.slug}"
+        ).json()
+        self.assertEqual(
+            [row["slug"] for row in by_kit_category["results"]],
+            [self.kit.slug],
+        )
+        by_product_category = self.client.get(
+            f"/api/listings/?category={self.category.slug}"
+        ).json()
+        self.assertEqual(
+            [row["slug"] for row in by_product_category["results"]],
+            [self.single.slug],
+        )
+        self.assertEqual(
+            by_product_category["results"][0]["kind"], "single"
+        )
+
+        searched = self.client.get("/api/listings/?q=Secreto").json()
+        self.assertEqual(
+            [row["slug"] for row in searched["results"]],
+            [self.kit.slug],
+        )
+        by_component = self.client.get(
+            "/api/listings/?q=Tábua"
+        ).json()
+        self.assertIn(self.kit.slug, [row["slug"] for row in by_component["results"]])
+
+        featured = self.client.get(
+            "/api/listings/?featured=true"
+        ).json()
+        self.assertEqual(
+            [row["slug"] for row in featured["results"]],
+            [self.kit.slug],
+        )
+        self.kit.featured = False
+        self.kit.save(update_fields=["featured"])
+        self.single.featured = True
+        self.single.save(update_fields=["featured"])
+        featured = self.client.get(
+            "/api/listings/?featured=true"
+        ).json()
+        self.assertEqual(
+            [row["slug"] for row in featured["results"]],
             [self.single.slug],
         )
 
-        response = self.client.get("/api/listings/?q=Kit")
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json()["count"], 0)
-
-        self.assertEqual(
-            self.client.get(f"/api/listings/{self.kit.slug}/").status_code,
-            404,
+    def test_insufficient_component_stock_keeps_kit_visible_sold_out(self):
+        self.publish_kit_with_photo(self.kit)
+        Variant.objects.filter(pk=self.variant.pk).update(stock_quantity=1)
+        response = self.client.get("/api/listings/")
+        item = next(
+            row for row in response.json()["results"]
+            if row["slug"] == self.kit.slug
         )
+        self.assertTrue(item["sold_out"])
+        detail = self.client.get(
+            f"/api/listings/{self.kit.slug}/"
+        ).json()["listing"]
+        self.assertTrue(detail["sold_out"])
+        self.assertEqual(len(detail["items"]), 2)
+
+        Variant.objects.filter(pk=self.variant.pk).update(stock_quantity=0)
+        detail = self.client.get(
+            f"/api/listings/{self.kit.slug}/"
+        ).json()["listing"]
+        self.assertTrue(detail["sold_out"])
+        self.assertEqual(
+            self.client.get("/api/listings/").json()["count"], 2
+        )
+
+    def test_category_or_component_deactivation_follows_eligibility_and_history(self):
+        self.publish_kit_with_photo(self.kit)
+        self.assertEqual(
+            self.client.get(
+                f"/api/listings/{self.kit.slug}/"
+            ).status_code,
+            200,
+        )
+        self.kit.refresh_from_db()
+        self.assertIsNotNone(self.kit.exposed_at)
+
+        self.kit_category.is_active = False
+        self.kit_category.save(update_fields=["is_active"])
+        listed = self.client.get("/api/listings/").json()
+        self.assertEqual(
+            [row["slug"] for row in listed["results"]],
+            [self.single.slug],
+        )
+        detail_response = self.client.get(
+            f"/api/listings/{self.kit.slug}/"
+        )
+        self.assertEqual(detail_response.status_code, 200)
+        detail = detail_response.json()["listing"]
+        self.assertEqual(detail["notice"], "unavailable")
+        self.assertIsNone(detail["price_from"])
+        self.assertIsNone(detail["image"])
+        self.assertEqual(detail["items"], [])
+        self.assertNotIn("Tábua Pública", str(detail))
         self.assertEqual(
             self.client.get(
                 f"/api/listings/{self.kit.slug}/image/"
             ).status_code,
             404,
         )
+
+        self.kit_category.is_active = True
+        self.kit_category.save(update_fields=["is_active"])
+        Variant.objects.filter(pk=self.variant.pk).update(is_active=False)
+        listed = self.client.get("/api/listings/").json()
+        self.assertEqual(
+            [row["slug"] for row in listed["results"]],
+            [self.single.slug],
+        )
+        detail = self.client.get(
+            f"/api/listings/{self.kit.slug}/"
+        ).json()["listing"]
+        self.assertEqual(detail["notice"], "unavailable")
+        self.assertEqual(detail["items"], [])
+        self.assertIsNone(detail["image"])
+
+    def test_ended_kit_history_is_minimal_and_image_is_private(self):
+        self.publish_kit_with_photo(self.kit)
+        end_kit(self.kit.pk)
+        response = self.client.get(f"/api/listings/{self.kit.slug}/")
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()["listing"]
+        self.assertEqual(payload["notice"], "ended")
+        self.assertEqual(payload["kind"], "kit")
+        self.assertEqual(payload["description"], "")
+        self.assertIsNone(payload["price_from"])
+        self.assertIsNone(payload["base_price_from"])
+        self.assertIsNone(payload["discount_percent"])
+        self.assertIsNone(payload["image"])
+        self.assertEqual(payload["items"], [])
+        self.assertTrue(payload["sold_out"])
+        self.assertNotIn("Não deve aparecer", response.content.decode())
+        self.assertNotIn("Tábua Pública", response.content.decode())
         self.assertEqual(
             self.client.get(
-                f"/api/listings/{self.kit.slug}/variants/{self.variant.pk}/image/"
+                f"/api/listings/{self.kit.slug}/image/"
             ).status_code,
             404,
         )
 
+    def test_scheduled_or_paused_before_exposure_never_gets_history(self):
+        future = timezone.now() + timedelta(days=2)
+        scheduled = create_kit_draft(
+            title="Kit Agendado",
+            description="Agenda",
+            category_id=self.kit_category.pk,
+            price="249.90",
+            items=[
+                {"variant": self.variant.pk, "quantity": 1},
+                {"variant": self.other_variant.pk, "quantity": 1},
+            ],
+            starts_at=future.isoformat(),
+        )
+        self.attach_photo(scheduled)
+        publish_kit(scheduled.pk)
+        self.assertEqual(
+            self.client.get(
+                f"/api/listings/{scheduled.slug}/"
+            ).status_code,
+            404,
+        )
+        self.assertEqual(
+            self.client.get(
+                f"/api/listings/{scheduled.slug}/image/"
+            ).status_code,
+            404,
+        )
+        pause_kit(scheduled.pk)
+        scheduled.refresh_from_db()
+        self.assertIsNone(scheduled.exposed_at)
+        self.assertEqual(
+            self.client.get(
+                f"/api/listings/{scheduled.slug}/"
+            ).status_code,
+            404,
+        )
+        self.assertFalse(
+            Listing.objects.get(pk=scheduled.pk).exposed_at is not None
+        )
+        self.assertIsNone(public_access(scheduled))
+        self.assertEqual(
+            self.client.get(
+                f"/api/listings/{scheduled.slug}/image/"
+            ).status_code,
+            404,
+        )
+
+    def test_category_deactivated_scheduled_kit_never_gets_history(self):
+        now = timezone.now()
+        start = now + timedelta(days=1)
+        end = start + timedelta(days=1)
+        kit = create_kit_draft(
+            title="Kit Agenda Categoria",
+            description="Agenda",
+            category_id=self.kit_category.pk,
+            price="299.90",
+            items=[
+                {"variant": self.variant.pk, "quantity": 1},
+                {"variant": self.other_variant.pk, "quantity": 1},
+            ],
+            starts_at=start.isoformat(),
+            ends_at=end.isoformat(),
+        )
+        self.attach_photo(kit)
+        publish_kit(kit.pk, now=now)
+        self.kit_category.is_active = False
+        self.kit_category.save(update_fields=["is_active"])
+        with patch(
+            "django.utils.timezone.now",
+            return_value=start + timedelta(hours=1),
+        ):
+            response = self.client.get(
+                f"/api/listings/{kit.slug}/"
+            )
+            self.assertEqual(response.status_code, 404)
+            kit.refresh_from_db()
+            self.assertIsNone(kit.exposed_at)
+        self.kit_category.is_active = True
+        self.kit_category.save(update_fields=["is_active"])
+        with patch(
+            "django.utils.timezone.now",
+            return_value=end + timedelta(hours=1),
+        ):
+            response = self.client.get(
+                f"/api/listings/{kit.slug}/"
+            )
+            self.assertEqual(response.status_code, 404)
+            kit.refresh_from_db()
+            self.assertIsNone(kit.exposed_at)
+
     def test_single_listing_payload_is_unchanged_when_kit_exists(self):
+        self.publish_kit_with_photo(self.kit)
         response = self.client.get(f"/api/listings/{self.single.slug}/")
         self.assertEqual(response.status_code, 200)
         listing = response.json()["listing"]
+        self.assertEqual(listing["kind"], "single")
         self.assertEqual(listing["slug"], self.single.slug)
         self.assertEqual(listing["product"]["name"], self.product.name)
         self.assertEqual(
             listing["variants"][0]["base_price"], "100.00"
         )
         self.assertEqual(
-            listing["variants"][0]["effective_price"],
-            "100.00",
+            listing["variants"][0]["effective_price"], "100.00"
         )
         self.assertNotIn("kit_title", listing)

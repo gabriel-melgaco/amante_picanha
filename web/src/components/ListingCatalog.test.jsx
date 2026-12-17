@@ -57,7 +57,59 @@ function renderCollection(products, searchHit = null) {
   )
 }
 
+function kitProduct(overrides = {}) {
+  return {
+    id: 'kit-churrasco',
+    slug: 'kit-churrasco',
+    name: 'Kit Churrasco',
+    detail: '2 itens',
+    price: '199.90',
+    image: '/api/listings/kit-churrasco/image/?v=7',
+    category: 'kits',
+    listing: true,
+    kind: 'kit',
+    featured: false,
+    sortOrder: 1,
+    soldOut: true,
+    variantCount: 2,
+    items: [
+      {
+        product: { id: 1, name: 'Faca' },
+        variant: { id: 10, label: '9 polegadas', attributes: {} },
+        quantity: 2,
+      },
+      {
+        product: { id: 2, name: 'Tábua' },
+        variant: { id: 11, label: 'Grande', attributes: {} },
+        quantity: 1,
+      },
+    ],
+    ...overrides,
+  }
+}
+
 describe('listing catalog', () => {
+  it('renders kit card with own components and no cart button', () => {
+    renderCollection([kitProduct()])
+
+    const card = screen.getByRole('article')
+    expect(card).toHaveClass('card--listing')
+    expect(card).toHaveClass('card--kit')
+    expect(screen.getByText('2 itens')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Kit Churrasco' })).toHaveAttribute(
+      'href', '/produto/kit-churrasco',
+    )
+    expect(screen.getByText(/2× Faca/)).toBeInTheDocument()
+    expect(screen.getByText(/1× Tábua/)).toBeInTheDocument()
+    expect(screen.getByText('Esgotado')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Ver opções' })).toHaveAttribute(
+      'href', '/produto/kit-churrasco',
+    )
+    expect(
+      screen.queryByRole('button', { name: /carrinho/i }),
+    ).not.toBeInTheDocument()
+  })
+
   it('renders one card per listing with two variants and no mock purchase', () => {
     renderCollection([listingProduct()])
 

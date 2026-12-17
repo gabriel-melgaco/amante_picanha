@@ -88,6 +88,40 @@ function HomeProbe() {
   )
 }
 
+function kitListing(overrides = {}) {
+  return {
+    kind: 'kit',
+    slug: 'kit-churrasco',
+    notice: null,
+    featured: false,
+    sort_order: 1,
+    starts_at: '2026-12-15T12:00:00+00:00',
+    ends_at: null,
+    title: 'Kit Churrasco',
+    description: 'Faca e tábua para o churrasco',
+    category: { id: 2, name: 'Kits', slug: 'kits', path: 'Kits' },
+    image: { url: '/api/listings/kit-churrasco/image/?v=7', width: 10, height: 10 },
+    product: null,
+    price_from: '199.90',
+    base_price_from: null,
+    discount_percent: null,
+    sold_out: false,
+    items: [
+      {
+        product: { id: 1, name: 'Faca' },
+        variant: { id: 10, label: '9 polegadas', attributes: {} },
+        quantity: 2,
+      },
+      {
+        product: { id: 2, name: 'Tábua' },
+        variant: { id: 11, label: 'Grande', attributes: {} },
+        quantity: 1,
+      },
+    ],
+    ...overrides,
+  }
+}
+
 function renderPage() {
   return render(
     <MemoryRouter initialEntries={['/produto/faca-heineken']}>
@@ -105,6 +139,71 @@ beforeEach(() => {
 })
 
 describe('ListingDetail', () => {
+  it('renders a kit with own photo, price, components and no cart or checkout', async () => {
+    fetchPublicListing.mockResolvedValue({
+      kind: 'ok',
+      listing: kitListing(),
+    })
+    const { container } = renderPage()
+
+    expect(
+      await screen.findByRole('heading', { name: 'Kit Churrasco' }),
+    ).toBeInTheDocument()
+    expect(screen.getByText('Kits')).toBeInTheDocument()
+    expect(screen.getByText('R$ 199,90')).toBeInTheDocument()
+    expect(screen.getByText('Disponível')).toBeInTheDocument()
+    expect(screen.getByText(/2× Faca/)).toBeInTheDocument()
+    expect(screen.getByText('9 polegadas')).toBeInTheDocument()
+    expect(screen.getByText(/1× Tábua/)).toBeInTheDocument()
+    expect(screen.getByText('Grande')).toBeInTheDocument()
+    expect(container.querySelector('.listing-media img')).toHaveAttribute(
+      'src', '/api/listings/kit-churrasco/image/?v=7',
+    )
+    expect(screen.queryByText('Escolha a variante')).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: /comprar|carrinho|checkout/i }),
+    ).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: /pre-checkout|comprar/i }))
+      .not.toBeInTheDocument()
+    expect(
+      screen.getByText('Compra online ainda não disponível para este kit.'),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Voltar' })).toHaveAttribute(
+      'href', '/#kits',
+    )
+  })
+
+  it('shows sold out kit and minimal historical kit without leaks', async () => {
+    fetchPublicListing.mockResolvedValue({
+      kind: 'ok',
+      listing: kitListing({ sold_out: true }),
+    })
+    const first = renderPage()
+    expect(await screen.findByText('Esgotado')).toBeInTheDocument()
+    first.unmount()
+
+    fetchPublicListing.mockResolvedValue({
+      kind: 'ok',
+      listing: kitListing({
+        notice: 'ended',
+        description: '',
+        image: null,
+        price_from: null,
+        sold_out: true,
+        items: [],
+      }),
+    })
+    renderPage()
+    expect(
+      await screen.findByText(/Este anúncio foi encerrado/),
+    ).toBeInTheDocument()
+    expect(screen.getByText('Preço indisponível')).toBeInTheDocument()
+    expect(screen.getByText('Sem foto')).toBeInTheDocument()
+    expect(screen.queryByText(/Faca/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Tábua/)).not.toBeInTheDocument()
+    expect(screen.queryByText('R$ 199,90')).not.toBeInTheDocument()
+  })
+
   it('shows variants, prices, discount and informative options without purchase', async () => {
     const user = userEvent.setup()
     renderPage()

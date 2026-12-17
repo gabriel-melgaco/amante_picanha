@@ -19,6 +19,8 @@ MIGRATION_0004 = (
 MIGRATION_0005 = ("listings", "0005_listing_kit_fields")
 MIGRATION_0006 = ("listings", "0006_listing_kit_integrity")
 MIGRATION_0007 = ("listings", "0007_listing_kit_child_locking")
+MIGRATION_0008 = ("listings", "0008_kit_publication")
+PRODUCT_KIT_MIGRATION = ("products", "0003_imageasset_kit")
 
 
 class KitFieldsMigrationTests(TransactionTestCase):
@@ -60,7 +62,7 @@ class KitFieldsMigrationTests(TransactionTestCase):
             )
 
             forward = MigrationExecutor(connection)
-            forward.migrate([MIGRATION_0005])
+            forward.migrate([MIGRATION_0008, PRODUCT_KIT_MIGRATION])
 
             migrated = Listing.objects.get(pk=listing.pk)
             self.assertEqual(migrated.kind, Listing.Kind.SINGLE)
@@ -81,22 +83,9 @@ class KitFieldsMigrationTests(TransactionTestCase):
             self.assertEqual(copied.listing_id, listing.pk)
             self.assertEqual(copied.action, "publish")
             self.assertEqual(copied.resulting_version, 3)
-
-            latest = MigrationExecutor(connection)
-            latest.migrate([MIGRATION_0006])
-            self.assertEqual(
-                Listing.objects.get(pk=listing.pk).state,
-                Listing.State.PUBLISHED,
-            )
-            final = MigrationExecutor(connection)
-            final.migrate([MIGRATION_0007])
-            self.assertEqual(
-                Listing.objects.get(pk=listing.pk).state,
-                Listing.State.PUBLISHED,
-            )
         finally:
             restore = MigrationExecutor(connection)
-            restore.migrate([MIGRATION_0007])
+            restore.migrate([MIGRATION_0008, PRODUCT_KIT_MIGRATION])
 
 
 class KitChildLockingMigrationTests(TransactionTestCase):
@@ -159,13 +148,17 @@ class KitChildLockingMigrationTests(TransactionTestCase):
             self.assertTrue(
                 ListingKitItem.objects.filter(pk=kit_item.pk).exists()
             )
-            self.assertEqual(
-                Listing.objects.get(pk=single.pk).kind,
-                Listing.Kind.SINGLE,
-            )
-            self.assertEqual(
-                Listing.objects.get(pk=kit.pk).kind, Listing.Kind.KIT
-            )
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "SELECT kind FROM listings_listing WHERE id = %s",
+                    [single.pk],
+                )
+                self.assertEqual(cursor.fetchone()[0], "single")
+                cursor.execute(
+                    "SELECT kind FROM listings_listing WHERE id = %s",
+                    [kit.pk],
+                )
+                self.assertEqual(cursor.fetchone()[0], "kit")
         finally:
             with connection.cursor() as cursor:
                 for table in (
@@ -183,7 +176,7 @@ class KitChildLockingMigrationTests(TransactionTestCase):
                     "('single-mig-limpo', 'kit-mig-limpo')"
                 )
             restore = MigrationExecutor(connection)
-            restore.migrate([MIGRATION_0007])
+            restore.migrate([MIGRATION_0008, PRODUCT_KIT_MIGRATION])
 
     def test_incompatible_existing_children_abort_without_changing_data(self):
         executor = MigrationExecutor(connection)
@@ -280,4 +273,4 @@ class KitChildLockingMigrationTests(TransactionTestCase):
                     [list(slugs)],
                 )
             restore = MigrationExecutor(connection)
-            restore.migrate([MIGRATION_0007])
+            restore.migrate([MIGRATION_0008, PRODUCT_KIT_MIGRATION])

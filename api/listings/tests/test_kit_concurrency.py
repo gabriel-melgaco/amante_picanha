@@ -6,6 +6,8 @@ from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 
 import psycopg
+from django.core.files.base import ContentFile
+from django.core.files.storage import default_storage
 from django.db import (
     DatabaseError,
     IntegrityError,
@@ -13,10 +15,14 @@ from django.db import (
     connection,
     transaction,
 )
-from django.test import TransactionTestCase
+from django.test import TransactionTestCase, override_settings
 
 from categories.services import create_category
-from listings.kit_services import create_kit_draft, update_kit_draft
+from listings.kit_services import (
+    create_kit_draft,
+    publish_kit,
+    update_kit_draft,
+)
 from listings.models import (
     Listing,
     ListingKitItem,
@@ -24,8 +30,17 @@ from listings.models import (
     ListingVariant,
 )
 from listings.services import ListingConflict, ListingValidationError
-from products.models import Variant
+from products.models import ImageAsset, Variant
 from products.services import create_product, create_variant, update_variant
+
+STORAGES = {
+    "default": {
+        "BACKEND": "django.core.files.storage.InMemoryStorage",
+    },
+    "staticfiles": {
+        "BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage",
+    },
+}
 
 
 class KitConcurrencyTests(TransactionTestCase):
@@ -329,6 +344,41 @@ class KitConcurrencyTests(TransactionTestCase):
             kit_price=Decimal("199.90"),
         )
 
+    def _attach_kit_photo(self, kit):
+        asset = ImageAsset.objects.create(
+            operation_id=uuid.uuid4(),
+            kit=kit,
+            storage_key=default_storage.save(
+                f"kits/{uuid.uuid4().hex}.png",
+                ContentFile(b"concurrency-photo"),
+            ),
+            content_type="image/png",
+            byte_size=17,
+            width=1,
+            height=1,
+            sha256="e" * 64,
+        )
+        Listing.objects.filter(pk=kit.pk).update(image=asset)
+        kit.refresh_from_db()
+        return asset
+
+    @classmethod
+    def _publish_contender(cls, kit_id, operation_id, outcome, meta):
+        close_old_connections()
+        try:
+            cls._claim_connection_pid(meta)
+            try:
+                updated = publish_kit(
+                    kit_id, operation_id=operation_id
+                )
+                outcome["value"] = ("ok", updated.version)
+            except ListingConflict as exc:
+                outcome["value"] = ("conflict", exc.code)
+        except BaseException as exc:  # pragma: no cover
+            outcome["error"] = exc
+        finally:
+            close_old_connections()
+
     @unittest.skipUnless(
         connection.vendor == "postgresql", "requires PostgreSQL locks"
     )
@@ -407,6 +457,67 @@ class KitConcurrencyTests(TransactionTestCase):
                     (self.other_variant.pk, 1),
                 ]
             ),
+        )
+
+    @override_settings(STORAGES=STORAGES)
+    @unittest.skipUnless(
+        connection.vendor == "postgresql", "requires PostgreSQL locks"
+    )
+    def test_concurrent_publish_actions_have_one_winner(self):
+        kit = self.make_kit(title="Kit Concorrente Publicacao")
+        self._attach_kit_photo(kit)
+        first_operation = str(uuid.uuid4())
+        second_operation = str(uuid.uuid4())
+        outcome = {}
+        meta = {"ready": threading.Event()}
+        observer = self._observer_connection()
+        thread = None
+        main_pid = self._connection_pid()
+        try:
+            with transaction.atomic():
+                published = publish_kit(
+                    kit.pk, operation_id=first_operation
+                )
+                self.assertEqual(published.version, 1)
+                self.assertEqual(published.state, Listing.State.PUBLISHED)
+                thread = threading.Thread(
+                    target=self._publish_contender,
+                    args=(kit.pk, second_operation, outcome, meta),
+                )
+                thread.start()
+                self.assertTrue(meta["ready"].wait(timeout=5))
+                observed = self._wait_for_lock_contention(
+                    observer, outcome, [main_pid, meta["pid"]]
+                )
+                self.assertTrue(
+                    observed,
+                    "the second publish action never waited on the row lock",
+                )
+                self.assertFalse(outcome)
+                self.assertTrue(thread.is_alive())
+        finally:
+            if thread is not None:
+                thread.join(timeout=10)
+            observer.close()
+        self.assertFalse(thread.is_alive())
+        self.assertNotIn("error", outcome)
+        self.assertEqual(
+            outcome.get("value"),
+            ("conflict", "listing_state_conflict"),
+        )
+        kit.refresh_from_db()
+        self.assertEqual(kit.version, 1)
+        self.assertEqual(kit.state, Listing.State.PUBLISHED)
+        self.assertEqual(
+            ListingOperation.objects.filter(
+                listing_id=kit.pk, action="publish"
+            ).count(),
+            1,
+        )
+        self.assertFalse(
+            ListingOperation.objects.filter(
+                operation_id=second_operation
+            ).exists()
         )
 
     @unittest.skipUnless(

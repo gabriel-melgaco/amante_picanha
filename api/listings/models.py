@@ -49,6 +49,13 @@ class Listing(models.Model):
         null=True,
         blank=True,
     )
+    image = models.ForeignKey(
+        "products.ImageAsset",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="+",
+    )
     slug = models.SlugField(max_length=160, unique=True)
     # Legacy mirror of the create receipt (authority is ListingOperation).
     operation_id = models.UUIDField(null=True, blank=True)
@@ -93,17 +100,10 @@ class Listing(models.Model):
                         & models.Q(kit_description__isnull=True)
                         & models.Q(kit_category__isnull=True)
                         & models.Q(kit_price__isnull=True)
+                        & models.Q(image__isnull=True)
                     )
                 ),
                 name="listings_single_shape",
-            ),
-            # Phase 1 only: phase 2 replaces this when kits can be published.
-            models.CheckConstraint(
-                condition=(
-                    ~models.Q(kind="kit")
-                    | models.Q(state="draft")
-                ),
-                name="listings_kit_draft_only",
             ),
             models.CheckConstraint(
                 condition=(

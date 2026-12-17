@@ -1,7 +1,11 @@
-from django.db.models import Prefetch, Q
+from django.db.models import Exists, OuterRef, Prefetch, Q
 from django.utils import timezone
 
-from categories.selectors import category_node, public_category_nodes
+from categories.selectors import (
+    category_node,
+    load_category_nodes,
+    public_category_nodes,
+)
 
 from .models import (
     Listing,
@@ -22,25 +26,57 @@ def public_window_q(now=None):
 
 
 def is_publicly_eligible(listing):
-    if (
-        listing.kind != Listing.Kind.SINGLE
-        or listing.product_id is None
-    ):
+    if listing.kind == Listing.Kind.SINGLE:
+        if listing.product_id is None:
+            return False
+        if not listing.product.is_active:
+            return False
+        node = category_node(listing.product.category_id)
+        return node is not None and node.effective_active
+    if listing.kind != Listing.Kind.KIT or listing.kit_category_id is None:
         return False
-    if not listing.product.is_active:
+    nodes = {node.category.pk: node for node in load_category_nodes()}
+    kit_node = nodes.get(listing.kit_category_id)
+    if kit_node is None or not kit_node.effective_active:
         return False
-    node = category_node(listing.product.category_id)
-    return node is not None and node.effective_active
+    items = list(listing.kit_items.all()) if hasattr(
+        listing, "_prefetched_objects_cache"
+    ) and "kit_items" in listing._prefetched_objects_cache else list(
+        listing.kit_items.select_related("variant", "variant__product")
+    )
+    if not items:
+        return False
+    for item in items:
+        variant = item.variant
+        product = variant.product
+        if not variant.is_active or not product.is_active:
+            return False
+        product_node = nodes.get(product.category_id)
+        if product_node is None or not product_node.effective_active:
+            return False
+    return True
 
 
 def _detail_queryset(queryset):
     return queryset.select_related(
-        "product", "product__category", "product__image"
+        "product",
+        "product__category",
+        "product__image",
+        "kit_category",
+        "image",
     ).prefetch_related(
         Prefetch(
             "variants",
             queryset=ListingVariant.objects.select_related(
                 "variant", "variant__image"
+            ).order_by("sort_order", "pk"),
+        ),
+        Prefetch(
+            "kit_items",
+            queryset=ListingKitItem.objects.select_related(
+                "variant",
+                "variant__product",
+                "variant__product__category",
             ).order_by("sort_order", "pk"),
         ),
         Prefetch(
@@ -74,7 +110,7 @@ def management_listing(listing_id):
 def management_kit_queryset():
     return (
         Listing.objects.filter(kind=Listing.Kind.KIT)
-        .select_related("kit_category")
+        .select_related("kit_category", "image")
         .prefetch_related(
             Prefetch(
                 "kit_items",
@@ -98,19 +134,43 @@ def public_list_queryset(now=None):
     ]
     if not category_ids:
         return _detail_queryset(Listing.objects.none())
-    return _detail_queryset(
-        Listing.objects.filter(
-            public_window_q(now),
-            kind=Listing.Kind.SINGLE,
-            product__is_active=True,
-            product__category_id__in=category_ids,
+    active_items = ListingKitItem.objects.filter(
+        listing_id=OuterRef("pk"),
+        variant__is_active=True,
+        variant__product__is_active=True,
+        variant__product__category_id__in=category_ids,
+    )
+    invalid_items = ListingKitItem.objects.filter(
+        listing_id=OuterRef("pk"),
+    ).exclude(
+        variant__is_active=True,
+        variant__product__is_active=True,
+        variant__product__category_id__in=category_ids,
+    )
+    return (
+        _detail_queryset(
+            Listing.objects.annotate(
+                _has_active_kit_item=Exists(active_items),
+                _has_invalid_kit_item=Exists(invalid_items),
+            ).filter(
+                Q(
+                    kind=Listing.Kind.SINGLE,
+                    product__is_active=True,
+                    product__category_id__in=category_ids,
+                )
+                | Q(
+                    kind=Listing.Kind.KIT,
+                    kit_category_id__in=category_ids,
+                    _has_active_kit_item=True,
+                    _has_invalid_kit_item=False,
+                ),
+                public_window_q(now),
+            )
         )
     )
 
 
 def public_listing_by_slug(slug):
     return _detail_queryset(
-        Listing.objects.filter(
-            slug=slug, kind=Listing.Kind.SINGLE
-        )
+        Listing.objects.filter(slug=slug)
     ).first()

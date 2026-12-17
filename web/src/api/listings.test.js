@@ -1,5 +1,47 @@
 import { describe, expect, it } from 'vitest'
-import { validPublicDetail } from './listings.js'
+import { validPublicDetail, validPublicSummary } from './listings.js'
+
+const kitItems = [
+  {
+    product: { id: 1, name: 'Faca' },
+    variant: { id: 10, label: '9 polegadas', attributes: { aco: 'carbono' } },
+    quantity: 2,
+  },
+  {
+    product: { id: 2, name: 'Tábua' },
+    variant: { id: 11, label: 'Grande', attributes: {} },
+    quantity: 1,
+  },
+]
+
+const kitSummary = {
+  kind: 'kit',
+  slug: 'kit-churrasco',
+  featured: false,
+  sort_order: 0,
+  starts_at: null,
+  ends_at: null,
+  title: 'Kit Churrasco',
+  description: 'Faca e tábua',
+  category: { id: 2, name: 'Kits', slug: 'kits', path: 'Kits' },
+  image: { url: '/api/listings/kit-churrasco/image/?v=7', width: 10, height: 10 },
+  product: null,
+  price_from: '199.90',
+  base_price_from: null,
+  discount_percent: null,
+  sold_out: false,
+  items: kitItems,
+}
+
+const kitMinimalUnavailable = {
+  ...kitSummary,
+  description: '',
+  image: null,
+  price_from: null,
+  sold_out: true,
+  items: [],
+  notice: 'ended',
+}
 
 const minimalUnavailable = {
   slug: 'faca-historica',
@@ -27,6 +69,36 @@ const minimalUnavailable = {
 describe('public listing contract', () => {
   it('accepts an unavailable minimal historical response', () => {
     expect(validPublicDetail(minimalUnavailable)).toBe(true)
+  })
+
+  it('accepts kit summary and detail without product and rejects false discount', () => {
+    expect(validPublicSummary(kitSummary)).toBe(true)
+    expect(validPublicDetail({ ...kitSummary, notice: null })).toBe(true)
+    expect(validPublicDetail(kitMinimalUnavailable)).toBe(true)
+    expect(validPublicSummary({
+      ...kitSummary,
+      discount_percent: '9.09',
+    })).toBe(false)
+    expect(validPublicSummary({
+      ...kitSummary,
+      base_price_from: '229.90',
+    })).toBe(false)
+    expect(validPublicSummary({
+      ...kitSummary,
+      items: [{ product: { id: 1, name: 'Faca' } }],
+    })).toBe(false)
+    expect(validPublicDetail({
+      ...kitMinimalUnavailable,
+      price_from: '10.00',
+    })).toBe(false)
+    expect(validPublicDetail({
+      ...kitMinimalUnavailable,
+      items: kitItems,
+    })).toBe(false)
+    expect(validPublicDetail({
+      ...kitMinimalUnavailable,
+      image: kitSummary.image,
+    })).toBe(false)
   })
 
   it('rejects an unknown notice', () => {

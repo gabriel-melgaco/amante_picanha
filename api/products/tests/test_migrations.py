@@ -8,6 +8,7 @@ from products.models import ImageAsset, Product, Variant
 
 INITIAL = ("products", "0001_initial")
 BASE_PRICE = ("products", "0002_variant_base_price")
+PRODUCT_KIT = ("products", "0003_imageasset_kit")
 
 
 class ProductMigrationTests(TestCase):
@@ -22,6 +23,13 @@ class ProductMigrationTests(TestCase):
         executor = MigrationExecutor(connection)
         self.assertIn(
             BASE_PRICE,
+            executor.loader.applied_migrations,
+        )
+
+    def test_product_kit_image_migration_is_applied(self):
+        executor = MigrationExecutor(connection)
+        self.assertIn(
+            PRODUCT_KIT,
             executor.loader.applied_migrations,
         )
 
@@ -133,4 +141,4 @@ class VariantBasePriceMigrationTests(TransactionTestCase):
             )
         finally:
             restore = MigrationExecutor(connection)
-            restore.migrate([BASE_PRICE])
+            restore.migrate([PRODUCT_KIT])

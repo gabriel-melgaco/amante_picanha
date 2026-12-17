@@ -23,6 +23,37 @@ urlpatterns = [
         name="kit_operation_confirm_update",
     ),
     path(
+        "kits/<str:listing_id>/actions/<str:action>/operations/"
+        "<uuid:operation_id>/confirm/",
+        views.ManagementKitActionConfirmView.as_view(),
+        name="kit_action_confirm",
+    ),
+    path(
+        "kits/<int:listing_id>/publish/",
+        views.ManagementKitActionView.as_view(action="publish"),
+        name="kit_publish",
+    ),
+    path(
+        "kits/<int:listing_id>/pause/",
+        views.ManagementKitActionView.as_view(action="pause"),
+        name="kit_pause",
+    ),
+    path(
+        "kits/<int:listing_id>/resume/",
+        views.ManagementKitActionView.as_view(action="resume"),
+        name="kit_resume",
+    ),
+    path(
+        "kits/<int:listing_id>/end/",
+        views.ManagementKitActionView.as_view(action="end"),
+        name="kit_end",
+    ),
+    path(
+        "kits/<int:listing_id>/image/",
+        views.ManagementKitImageView.as_view(),
+        name="kit_image",
+    ),
+    path(
         "kits/<int:listing_id>/",
         views.ManagementKitDetailView.as_view(),
         name="kit_detail",

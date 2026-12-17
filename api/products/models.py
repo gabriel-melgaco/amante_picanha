@@ -118,6 +118,13 @@ class ImageAsset(models.Model):
         on_delete=models.PROTECT,
         related_name="image_assets",
     )
+    kit = models.ForeignKey(
+        "listings.Listing",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="image_assets",
+    )
     storage_key = models.CharField(max_length=255, unique=True)
     content_type = models.CharField(max_length=40)
     byte_size = models.PositiveIntegerField()
@@ -131,8 +138,18 @@ class ImageAsset(models.Model):
         constraints = [
             models.CheckConstraint(
                 condition=~(
-                    models.Q(product__isnull=False)
-                    & models.Q(variant__isnull=False)
+                    (
+                        models.Q(product__isnull=False)
+                        & models.Q(variant__isnull=False)
+                    )
+                    | (
+                        models.Q(product__isnull=False)
+                        & models.Q(kit__isnull=False)
+                    )
+                    | (
+                        models.Q(variant__isnull=False)
+                        & models.Q(kit__isnull=False)
+                    )
                 ),
                 name="products_image_single_owner",
             ),

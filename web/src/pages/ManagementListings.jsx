@@ -8,6 +8,7 @@ import FormField from '../components/FormField.jsx'
 import ListingEditor, { STATE_LABELS } from '../components/ListingEditor.jsx'
 import ProductEditorModal from '../components/ProductEditorModal.jsx'
 import { adminErrorMessage } from '../components/managementMessages.js'
+import KitManagement from './KitManagement.jsx'
 
 const PAGE_SIZE = 20
 const LISTING_TABS = [
@@ -40,6 +41,7 @@ export default function ManagementListings() {
   const [attempt, setAttempt] = useState(0)
   const [editor, setEditor] = useState(null)
   const [editorBusy, setEditorBusy] = useState(false)
+  const [catalogMode, setCatalogMode] = useState('listings')
   const request = useRef(null)
   const mounted = useRef(true)
 
@@ -132,6 +134,35 @@ export default function ManagementListings() {
 
   return (
     <section className="account-section admin-listings" aria-labelledby="listings-title">
+      <div
+        className="listing-type-switch"
+        role="tablist"
+        aria-label="Tipo de anúncio"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={catalogMode === 'listings'}
+          onClick={() => setCatalogMode('listings')}
+        >
+          Anúncios individuais
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={catalogMode === 'kits'}
+          onClick={() => setCatalogMode('kits')}
+        >
+          Kits
+        </button>
+      </div>
+      {catalogMode === 'kits' ? (
+        <KitManagement
+          key={`kits:${user?.id ?? 'anonymous'}`}
+          userId={user?.id ?? null}
+        />
+      ) : (
+        <>
       <div className="account-toolbar category-toolbar">
         <div>
           <p className="eyebrow">Catálogo</p>
@@ -346,6 +377,8 @@ export default function ManagementListings() {
             />
           )}
         />
+      )}
+        </>
       )}
     </section>
   )

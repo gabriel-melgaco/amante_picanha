@@ -1,3 +1,4 @@
+import uuid
 from decimal import Decimal
 
 from django.db import IntegrityError, connection, transaction
@@ -6,6 +7,7 @@ from django.test import TestCase
 
 from categories.services import create_category
 from listings.models import Listing, ListingKitItem, ListingVariant
+from products.models import ImageAsset
 from products.services import create_product, create_variant
 
 
@@ -130,33 +132,70 @@ class ListingKitModelTests(TestCase):
                     slug="kind-invalido",
                 )
 
-    def test_kit_is_draft_only_in_phase_one(self):
-        for state in (
-            Listing.State.SCHEDULED,
-            Listing.State.PUBLISHED,
-            Listing.State.PAUSED,
-            Listing.State.ENDED,
-        ):
-            with self.subTest(state=state):
-                with self.assertRaises(IntegrityError):
-                    with transaction.atomic():
-                        self.make_kit(
-                            slug=f"kit-estado-{state}", state=state
-                        )
-        kit = self.make_kit(slug="kit-somente-rascunho")
+    def test_kit_states_and_kit_owned_image_are_allowed_in_phase_two(self):
+        kit = self.make_kit(
+            slug="kit-publicado-modelo", state=Listing.State.PUBLISHED
+        )
+        kit.refresh_from_db()
+        self.assertEqual(kit.state, Listing.State.PUBLISHED)
+        asset = ImageAsset.objects.create(
+            operation_id=uuid.uuid4(),
+            kit=kit,
+            storage_key="kits/test-model.png",
+            content_type="image/png",
+            byte_size=10,
+            width=1,
+            height=1,
+            sha256="a" * 64,
+        )
+        Listing.objects.filter(pk=kit.pk).update(image=asset)
+        kit.refresh_from_db()
+        self.assertEqual(kit.image_id, asset.pk)
         with self.assertRaises(IntegrityError):
             with transaction.atomic():
-                Listing.objects.filter(pk=kit.pk).update(
-                    state=Listing.State.PUBLISHED
+                Listing.objects.create(
+                    product=self.product,
+                    slug="single-com-foto-de-kit",
+                    image=asset,
                 )
-        kit.refresh_from_db()
-        self.assertEqual(kit.state, Listing.State.DRAFT)
         single = Listing.objects.create(
             product=self.product,
             slug="single-publicado",
             state=Listing.State.PUBLISHED,
         )
         self.assertEqual(single.state, Listing.State.PUBLISHED)
+
+    def test_image_asset_owner_is_unique_across_product_variant_and_kit(self):
+        kit = self.make_kit(slug="kit-dono-asset")
+        for owners in (
+            {"product": self.product, "kit": kit},
+            {"variant": self.variant, "kit": kit},
+            {"product": self.product, "variant": self.variant},
+        ):
+            with self.subTest(owners=tuple(owners)):
+                with self.assertRaises(IntegrityError):
+                    with transaction.atomic():
+                        ImageAsset.objects.create(
+                            operation_id=uuid.uuid4(),
+                            storage_key=f"kits/owner-{uuid.uuid4().hex}.png",
+                            content_type="image/png",
+                            byte_size=10,
+                            width=1,
+                            height=1,
+                            sha256="b" * 64,
+                            **owners,
+                        )
+        kit_asset = ImageAsset.objects.create(
+            operation_id=uuid.uuid4(),
+            kit=kit,
+            storage_key="kits/owner-only-kit.png",
+            content_type="image/png",
+            byte_size=10,
+            width=1,
+            height=1,
+            sha256="c" * 64,
+        )
+        self.assertEqual(kit_asset.kit_id, kit.pk)
 
     def test_orm_bypasses_cannot_mix_listing_kinds(self):
         kit = self.make_kit(slug="kit-bypass-orm")

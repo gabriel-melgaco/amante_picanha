@@ -1,15 +1,22 @@
 import uuid
 from datetime import timedelta
 from decimal import Decimal
+from unittest import mock
 
+from django.core.files.base import ContentFile
+from django.core.files.storage import default_storage
 from django.db import IntegrityError, transaction
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.utils import timezone
 
 from categories.services import create_category
 from listings.kit_services import (
     create_kit_draft,
+    end_kit,
     ensure_kit_publishable,
+    pause_kit,
+    publish_kit,
+    resume_kit,
     update_kit_draft,
 )
 from listings.models import (
@@ -31,13 +38,25 @@ from listings.services import (
     resume_listing,
     update_listing,
 )
+from products.images import StorageUnavailable
+from products.models import ImageAsset
 from products.services import (
     create_product,
     create_variant,
     update_variant,
 )
 
+STORAGES = {
+    "default": {
+        "BACKEND": "django.core.files.storage.InMemoryStorage",
+    },
+    "staticfiles": {
+        "BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage",
+    },
+}
 
+
+@override_settings(STORAGES=STORAGES)
 class KitServiceTests(TestCase):
     def setUp(self):
         self.category = create_category(
@@ -91,6 +110,25 @@ class KitServiceTests(TestCase):
             ),
             **extra,
         )
+
+    def attach_photo(self, kit):
+        asset = ImageAsset.objects.create(
+            operation_id=uuid.uuid4(),
+            kit=kit,
+            storage_key=default_storage.save(
+                f"kits/{uuid.uuid4().hex}.png",
+                ContentFile(b"png-data"),
+            ),
+            content_type="image/png",
+            byte_size=8,
+            width=1,
+            height=1,
+            sha256="a" * 64,
+        )
+        kit.image = asset
+        kit.save(update_fields=["image"])
+        kit.refresh_from_db()
+        return asset
 
     def test_create_draft_with_two_products_fixed_quantities_and_manual_price(self):
         kit = self.draft()
@@ -333,13 +371,14 @@ class KitServiceTests(TestCase):
         self.assertTrue(kit.featured)
         self.assertEqual(kit.version, 1)
 
-        with self.assertRaises(IntegrityError):
-            with transaction.atomic():
-                Listing.objects.filter(pk=kit.pk).update(
-                    state=Listing.State.PUBLISHED
-                )
+        Listing.objects.filter(pk=kit.pk).update(
+            state=Listing.State.PUBLISHED
+        )
+        with self.assertRaises(ListingConflict) as caught:
+            self.patch(kit, {"price": "300.00"})
+        self.assertEqual(caught.exception.code, "listing_not_editable")
         kit.refresh_from_db()
-        self.assertEqual(kit.state, Listing.State.DRAFT)
+        self.assertEqual(kit.state, Listing.State.PUBLISHED)
         self.assertEqual(kit.version, 1)
 
     def test_update_rejects_identity_changes_unknown_fields_and_bad_items(self):
@@ -644,7 +683,7 @@ class KitServiceTests(TestCase):
         published = publish_listing(single.pk)
         self.assertEqual(published.state, Listing.State.PUBLISHED)
 
-    def test_kit_publish_validation_helper_is_prepared_for_phase_two(self):
+    def test_kit_publish_validation_requires_photo_and_preserves_distinct_variants_rule(self):
         incomplete = self.draft(
             items=[{"variant": self.variant.pk, "quantity": 1}]
         )
@@ -653,7 +692,30 @@ class KitServiceTests(TestCase):
         self.assertIn("items", caught.exception.fields)
 
         complete = self.draft(title="Kit completo")
+        with self.assertRaises(ListingValidationError) as caught:
+            ensure_kit_publishable(complete)
+        self.assertIn("image", caught.exception.fields)
+
+        self.attach_photo(complete)
         ensure_kit_publishable(complete)
+
+        same_product = self.draft(
+            title="Kit duas variantes do mesmo produto",
+            items=[
+                {"variant": self.variant.pk, "quantity": 1},
+                {"variant": self.second_variant.pk, "quantity": 1},
+            ],
+        )
+        self.attach_photo(same_product)
+        ensure_kit_publishable(same_product)
+
+        with mock.patch(
+            "listings.kit_services.open_image",
+            side_effect=StorageUnavailable,
+        ):
+            with self.assertRaises(ListingValidationError) as caught:
+                ensure_kit_publishable(complete)
+        self.assertIn("image", caught.exception.fields)
 
         self.variant.is_active = False
         self.variant.save(update_fields=["is_active"])
@@ -661,3 +723,158 @@ class KitServiceTests(TestCase):
         with self.assertRaises(ListingValidationError) as caught:
             ensure_kit_publishable(complete)
         self.assertIn("items", caught.exception.fields)
+
+    def test_publish_kit_sets_state_exposure_version_and_receipt(self):
+        kit = self.draft()
+        self.attach_photo(kit)
+        now = timezone.now()
+        published = publish_kit(
+            kit.pk, now=now, operation_id=str(uuid.uuid4())
+        )
+        self.assertEqual(published.state, Listing.State.PUBLISHED)
+        self.assertEqual(published.published_at, now)
+        self.assertEqual(published.exposed_at, now)
+        self.assertEqual(published.version, 1)
+        receipt = ListingOperation.objects.get()
+        self.assertEqual(receipt.action, "publish")
+        self.assertEqual(receipt.resulting_version, 1)
+        self.assertIsNotNone(receipt.intent_signature)
+
+    def test_scheduled_kit_is_published_without_exposure_until_window(self):
+        future = timezone.now() + timedelta(days=2)
+        kit = self.draft(starts_at=future.isoformat())
+        self.attach_photo(kit)
+        now = timezone.now()
+        scheduled = publish_kit(kit.pk, now=now)
+        self.assertEqual(scheduled.state, Listing.State.SCHEDULED)
+        self.assertEqual(scheduled.published_at, now)
+        self.assertIsNone(scheduled.exposed_at)
+        self.assertEqual(scheduled.version, 1)
+
+    def test_publish_kit_rejects_missing_photo_or_invalid_kit_transactionally(self):
+        kit = self.draft()
+        with self.assertRaises(ListingValidationError) as caught:
+            publish_kit(kit.pk)
+        self.assertIn("image", caught.exception.fields)
+        kit.refresh_from_db()
+        self.assertEqual(kit.state, Listing.State.DRAFT)
+        self.assertEqual(kit.version, 0)
+        self.assertIsNone(kit.published_at)
+        self.assertIsNone(kit.exposed_at)
+
+        self.attach_photo(kit)
+        ended = self.draft(
+            title="Kit janela vencida",
+            starts_at=(timezone.now() - timedelta(days=2)).isoformat(),
+            ends_at=(timezone.now() - timedelta(days=1)).isoformat(),
+        )
+        self.attach_photo(ended)
+        with self.assertRaises(ListingConflict) as caught:
+            publish_kit(ended.pk)
+        self.assertEqual(caught.exception.code, "listing_window_ended")
+        ended.refresh_from_db()
+        self.assertEqual(ended.state, Listing.State.DRAFT)
+        self.assertEqual(ended.version, 0)
+        self.assertFalse(
+            ListingOperation.objects.filter(listing=ended).exists()
+        )
+
+    def test_publish_kit_replay_is_idempotent_and_conflicts_on_other_intent(self):
+        kit = self.draft()
+        self.attach_photo(kit)
+        operation = str(uuid.uuid4())
+        first = publish_kit(kit.pk, operation_id=operation)
+        replay = publish_kit(kit.pk, operation_id=operation)
+        self.assertEqual(first.version, 1)
+        self.assertEqual(replay.version, 1)
+        self.assertEqual(replay.state, Listing.State.PUBLISHED)
+        self.assertEqual(
+            ListingOperation.objects.filter(
+                operation_id=operation
+            ).count(),
+            1,
+        )
+        with self.assertRaises(ListingConflict) as caught:
+            pause_kit(kit.pk, operation_id=operation)
+        self.assertEqual(caught.exception.code, "operation_conflict")
+        other = self.draft(title="Outro kit operação")
+        self.attach_photo(other)
+        with self.assertRaises(ListingConflict) as caught:
+            publish_kit(other.pk, operation_id=operation)
+        self.assertEqual(caught.exception.code, "operation_conflict")
+
+    def test_kit_pause_resume_end_lifecycle_and_exposure_history(self):
+        kit = self.draft()
+        self.attach_photo(kit)
+        now = timezone.now()
+        publish_kit(kit.pk, now=now)
+        paused = pause_kit(kit.pk, now=now + timedelta(minutes=1))
+        self.assertEqual(paused.state, Listing.State.PAUSED)
+        self.assertEqual(paused.version, 2)
+        self.assertIsNotNone(paused.exposed_at)
+        resumed = resume_kit(kit.pk, now=now + timedelta(minutes=2))
+        self.assertEqual(resumed.state, Listing.State.PUBLISHED)
+        self.assertEqual(resumed.version, 3)
+        ended = end_kit(kit.pk, now=now + timedelta(minutes=3))
+        self.assertEqual(ended.state, Listing.State.ENDED)
+        self.assertEqual(ended.version, 4)
+
+        scheduled = self.draft(
+            title="Kit agendado ciclo",
+            starts_at=(now + timedelta(days=2)).isoformat(),
+        )
+        self.attach_photo(scheduled)
+        publish_kit(scheduled.pk, now=now)
+        scheduled.refresh_from_db()
+        self.assertIsNone(scheduled.exposed_at)
+        paused_scheduled = pause_kit(
+            scheduled.pk, now=now + timedelta(hours=1)
+        )
+        self.assertEqual(paused_scheduled.state, Listing.State.PAUSED)
+        self.assertIsNone(paused_scheduled.exposed_at)
+        ended_never_exposed = end_kit(
+            scheduled.pk, now=now + timedelta(hours=2)
+        )
+        self.assertEqual(ended_never_exposed.state, Listing.State.ENDED)
+        self.assertIsNone(ended_never_exposed.exposed_at)
+
+    def test_kit_lifecycle_rejects_invalid_transitions_without_side_effects(self):
+        draft = self.draft()
+        self.attach_photo(draft)
+        for action, call in (
+            ("pause", lambda: pause_kit(draft.pk)),
+            ("resume", lambda: resume_kit(draft.pk)),
+            ("end", lambda: end_kit(draft.pk)),
+        ):
+            with self.subTest(action=action):
+                with self.assertRaises(ListingConflict) as caught:
+                    call()
+                self.assertEqual(
+                    caught.exception.code, "listing_state_conflict"
+                )
+        draft.refresh_from_db()
+        self.assertEqual(draft.state, Listing.State.DRAFT)
+        self.assertEqual(draft.version, 0)
+        self.assertFalse(ListingOperation.objects.filter(listing=draft).exists())
+
+        publish_kit(draft.pk)
+        with self.assertRaises(ListingConflict) as caught:
+            publish_kit(draft.pk)
+        self.assertEqual(caught.exception.code, "listing_state_conflict")
+        with self.assertRaises(ListingNotFound):
+            end_kit(999999)
+
+    def test_publish_and_resume_kit_validate_photo_after_removal(self):
+        kit = self.draft()
+        self.attach_photo(kit)
+        publish_kit(kit.pk)
+        pause_kit(kit.pk)
+        with mock.patch(
+            "listings.kit_services.open_image",
+            side_effect=StorageUnavailable,
+        ):
+            with self.assertRaises(ListingValidationError) as caught:
+                resume_kit(kit.pk)
+        self.assertIn("image", caught.exception.fields)
+        kit.refresh_from_db()
+        self.assertEqual(kit.state, Listing.State.PAUSED)

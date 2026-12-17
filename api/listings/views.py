@@ -1,14 +1,27 @@
 import uuid
 
-from django.db import DatabaseError
+from django.conf import settings
+from django.db import DatabaseError, IntegrityError, transaction
 from django.db.models import Q
 from django.http import FileResponse, JsonResponse
 from django.utils import timezone
+from django.utils.cache import patch_vary_headers
 from django.views import View
 
 from accounts.admin_access import admin_user_or_error
 from accounts.views import private_json
-from products.images import ImageNotFound, StorageUnavailable, open_image
+from categories.selectors import load_category_nodes
+from products.http import image_payload
+from products.images import (
+    ImageNotFound,
+    ImageValidationError,
+    StorageUnavailable,
+    delete_image_best_effort,
+    open_image,
+    save_image,
+    validate_image,
+)
+from products.models import ImageAsset
 
 from .http import (
     error_response,
@@ -16,6 +29,7 @@ from .http import (
     paginated_payload,
     parse_json_object,
     parse_pagination,
+    kit_management_image_url,
     public_error,
     serialize_management,
     serialize_management_kit,
@@ -29,9 +43,14 @@ from .http import (
     _query_bool,
 )
 from .kit_services import (
+    confirm_kit_action_operation,
     confirm_kit_create_operation,
     confirm_kit_update_operation,
     create_kit_draft,
+    end_kit,
+    pause_kit,
+    publish_kit,
+    resume_kit,
     update_kit_draft,
 )
 from .models import Listing, ListingOperation, ListingVariant
@@ -64,6 +83,13 @@ ACTIONS = {
     "resume": resume_listing,
     "republish": republish_listing,
     "end": end_listing,
+}
+
+KIT_ACTIONS = {
+    "publish": publish_kit,
+    "pause": pause_kit,
+    "resume": resume_kit,
+    "end": end_kit,
 }
 
 LISTING_GROUPS = {
@@ -140,6 +166,252 @@ def _admin_dispatch(view, request, *args, **kwargs):
         return _method_not_allowed()
     view.user = user
     return View.dispatch(view, request, *args, **kwargs)
+
+
+KIT_IMAGE_UPLOAD_OVERHEAD = 64 * 1024
+
+
+def _parse_kit_upload(request):
+    content_type = (request.content_type or "").split(";", 1)[0].strip().lower()
+    if content_type != "multipart/form-data":
+        return None, None, error_response(
+            415,
+            "unsupported_media_type",
+            "Envie a imagem como multipart/form-data.",
+        )
+    max_bytes = getattr(
+        settings, "PRODUCTS_IMAGE_MAX_BYTES", 10 * 1024 * 1024
+    )
+    raw_length = request.META.get("CONTENT_LENGTH")
+    if raw_length not in (None, ""):
+        try:
+            length = int(raw_length)
+        except (TypeError, ValueError):
+            return None, None, field_error_response(
+                {"image": ["Tamanho de upload inválido."]}
+            )
+        if length > max_bytes + KIT_IMAGE_UPLOAD_OVERHEAD:
+            return None, None, error_response(
+                413, "payload_too_large", "Arquivo muito grande."
+            )
+    try:
+        uploaded = request.FILES.get("image")
+    except Exception:
+        return None, None, error_response(
+            400, "invalid_payload", "Não foi possível ler o upload."
+        )
+    if uploaded is None:
+        return None, None, field_error_response(
+            {"image": ["Envie um arquivo de imagem."]}
+        )
+    raw_operation = request.POST.get("operation_id")
+    try:
+        operation = uuid.UUID(raw_operation)
+    except (TypeError, ValueError, AttributeError):
+        return None, None, field_error_response(
+            {"operation_id": ["Identificador da operação inválido."]}
+        )
+    if operation.version not in (1, 3, 4, 5, 6, 7):
+        return None, None, field_error_response(
+            {"operation_id": ["Identificador da operação inválido."]}
+        )
+    return uploaded, operation, None
+
+
+def _current_kit_image_payload(listing):
+    listing.refresh_from_db(fields=["image"])
+    if listing.image_id is None:
+        return None
+    return image_payload(
+        listing.image, kit_management_image_url(listing)
+    )
+
+
+def _kit_image_conflict(listing, *, replaced):
+    if replaced:
+        return error_response(
+            409,
+            "image_operation_replaced",
+            "Esta operação foi substituída por outra imagem. "
+            "Consulte a imagem atual.",
+            current_image=_current_kit_image_payload(listing),
+        )
+    return error_response(
+        409,
+        "operation_conflict",
+        "Esta operação já foi usada com outros dados.",
+        current_image=_current_kit_image_payload(listing),
+    )
+
+
+def _existing_kit_image_reply(existing, info, listing):
+    if existing.kit_id != listing.pk:
+        return None, error_response(
+            409,
+            "operation_conflict",
+            "Esta operação já foi usada com outros dados.",
+        )
+    if existing.sha256 != info.sha256:
+        return None, _kit_image_conflict(listing, replaced=False)
+    listing.refresh_from_db(fields=["image"])
+    if listing.image_id != existing.pk:
+        return None, _kit_image_conflict(listing, replaced=True)
+    return existing, None
+
+
+def _upload_kit_image(request, listing):
+    uploaded, operation, error = _parse_kit_upload(request)
+    if error is not None:
+        return None, error
+    try:
+        info = validate_image(uploaded)
+    except ImageValidationError as exc:
+        return None, field_error_response({"image": [str(exc)]})
+
+    existing = ImageAsset.objects.filter(operation_id=operation).first()
+    if existing is not None:
+        return _existing_kit_image_reply(existing, info, listing)
+
+    try:
+        key = save_image(info)
+    except StorageUnavailable:
+        return None, error_response(
+            503,
+            "storage_unavailable",
+            "O armazenamento de imagens está indisponível.",
+        )
+    try:
+        with transaction.atomic():
+            kit = (
+                Listing.objects.select_for_update()
+                .filter(pk=listing.pk, kind=Listing.Kind.KIT)
+                .first()
+            )
+            if kit is None:
+                delete_image_best_effort(key)
+                return None, error_response(
+                    404, "listing_not_found", "Anúncio não encontrado."
+                )
+            asset = ImageAsset.objects.create(
+                operation_id=operation,
+                kit=kit,
+                product=None,
+                variant=None,
+                storage_key=key,
+                content_type=info.content_type,
+                byte_size=len(info.data),
+                width=info.width,
+                height=info.height,
+                sha256=info.sha256,
+            )
+            kit.image = asset
+            kit.save(update_fields=["image", "updated_at"])
+    except IntegrityError:
+        delete_image_best_effort(key)
+        existing = ImageAsset.objects.filter(
+            operation_id=operation
+        ).first()
+        if existing is None:
+            return None, error_response(
+                409,
+                "operation_conflict",
+                "Esta operação já foi usada com outros dados.",
+            )
+        current = Listing.objects.filter(
+            pk=listing.pk, kind=Listing.Kind.KIT
+        ).first()
+        if current is None:
+            return None, error_response(
+                404, "listing_not_found", "Anúncio não encontrado."
+            )
+        return _existing_kit_image_reply(existing, info, current)
+    except Exception:
+        delete_image_best_effort(key)
+        return None, error_response(
+            409,
+            "request_conflict",
+            "Não foi possível concluir o upload.",
+        )
+    return asset, None
+
+
+def _serve_private_asset(asset, *, prefix, object_id):
+    if asset is None:
+        return error_response(
+            404, "image_not_found", "Imagem não encontrada."
+        )
+    try:
+        handle = open_image(asset.storage_key)
+    except ImageNotFound:
+        return error_response(
+            404, "image_not_found", "Imagem não encontrada."
+        )
+    except StorageUnavailable:
+        return error_response(
+            503,
+            "storage_unavailable",
+            "O armazenamento de imagens está indisponível.",
+        )
+    response = FileResponse(
+        handle,
+        content_type=asset.content_type,
+        as_attachment=False,
+        filename=_image_filename(asset, prefix, object_id),
+    )
+    response["Cache-Control"] = "private, no-store"
+    response["X-Content-Type-Options"] = "nosniff"
+    patch_vary_headers(response, ("Cookie",))
+    return response
+
+
+class ManagementKitImageView(View):
+    http_method_names = ["get", "post"]
+
+    def dispatch(self, request, *args, **kwargs):
+        return _admin_dispatch(self, request, *args, **kwargs)
+
+    def get(self, request, listing_id):
+        kit = Listing.objects.select_related("image").filter(
+            pk=listing_id, kind=Listing.Kind.KIT
+        ).first()
+        if kit is None:
+            return error_response(
+                404, "listing_not_found", "Anúncio não encontrado."
+            )
+        asset = kit.image
+        raw = request.GET.get("v")
+        if raw not in (None, ""):
+            parsed = _parse_positive_id(raw)
+            if parsed is None:
+                return error_response(
+                    404, "image_not_found", "Imagem não encontrada."
+                )
+            asset = ImageAsset.objects.filter(
+                pk=parsed, kit_id=kit.pk
+            ).first()
+        return _serve_private_asset(
+            asset, prefix="kit", object_id=kit.pk
+        )
+
+    def post(self, request, listing_id):
+        kit = Listing.objects.filter(
+            pk=listing_id, kind=Listing.Kind.KIT
+        ).first()
+        if kit is None:
+            return error_response(
+                404, "listing_not_found", "Anúncio não encontrado."
+            )
+        asset, error = _upload_kit_image(request, kit)
+        if error is not None:
+            return error
+        kit.refresh_from_db(fields=["image"])
+        return private_json(
+            {
+                "image": image_payload(
+                    asset, kit_management_image_url(kit)
+                )
+            }
+        )
 
 
 class ManagementListingListView(View):
@@ -306,10 +578,33 @@ class ManagementKitListView(View):
         return _admin_dispatch(self, request, *args, **kwargs)
 
     def get(self, request):
+        query = request.GET.get("q", "").strip()
+        if len(query) > 120:
+            return field_error_response({"q": ["Busca muito longa."]})
+        state = request.GET.get("state", "").strip()
+        if state and state not in Listing.State.values:
+            return field_error_response({"state": ["Estado inválido."]})
+        group = request.GET.get("group", "").strip()
+        if group and group not in LISTING_GROUPS:
+            return field_error_response({"group": ["Grupo inválido."]})
         page, page_size, errors = parse_pagination(request)
         if errors is not None:
             return field_error_response(errors)
         listings = management_kit_queryset()
+        if state:
+            listings = listings.filter(state=state)
+        if group:
+            listings = listings.filter(state__in=LISTING_GROUPS[group])
+        if query:
+            listings = listings.filter(
+                Q(kit_title__icontains=query)
+                | Q(kit_description__icontains=query)
+                | Q(slug__icontains=query)
+                | Q(kit_category__name__icontains=query)
+                | Q(
+                    kit_items__variant__product__name__icontains=query
+                )
+            ).distinct()
         return private_json(
             paginated_payload(
                 listings, page, page_size, serialize_management_kit
@@ -405,6 +700,119 @@ class ManagementKitDetailView(View):
         if receipt is not None:
             payload["operation"] = serialize_operation(receipt)
         return private_json(payload)
+
+
+class ManagementKitActionView(View):
+    http_method_names = ["post"]
+    action = None
+
+    def dispatch(self, request, *args, **kwargs):
+        return _admin_dispatch(self, request, *args, **kwargs)
+
+    def post(self, request, listing_id):
+        handler = KIT_ACTIONS.get(self.action)
+        if handler is None:
+            return _method_not_allowed()
+        payload = {}
+        operation_id = None
+        if request.body:
+            payload, error = parse_json_object(request)
+            if error is not None:
+                return error
+            if set(payload) - {"operation_id"}:
+                return field_error_response(
+                    {"non_field_errors": ["Campo desconhecido."]}
+                )
+            operation_id = payload.get("operation_id")
+        try:
+            listing = handler(
+                listing_id, operation_id=operation_id
+            )
+        except (
+            ListingValidationError,
+            ListingNotFound,
+            ListingConflict,
+            DatabaseError,
+        ) as exc:
+            return _service_error(exc)
+        kit = management_kit_listing(listing.pk)
+        if kit is None:
+            return error_response(
+                404, "listing_not_found", "Anúncio não encontrado."
+            )
+        response_payload = {
+            "listing": serialize_management_kit(kit)
+        }
+        receipt = _operation_receipt(operation_id)
+        if receipt is not None:
+            response_payload["operation"] = serialize_operation(receipt)
+        return private_json(response_payload)
+
+
+class ManagementKitActionConfirmView(View):
+    http_method_names = ["post"]
+
+    def dispatch(self, request, *args, **kwargs):
+        return _admin_dispatch(self, request, *args, **kwargs)
+
+    def post(self, request, listing_id, action, operation_id):
+        parsed_listing_id = _parse_positive_id(listing_id)
+        if parsed_listing_id is None:
+            return field_error_response(
+                {"listing_id": ["ID inválido."]}
+            )
+        if request.body:
+            data, error = parse_json_object(request)
+            if error is not None:
+                return error
+            if set(data) - {"operation_id"}:
+                return field_error_response(
+                    {"non_field_errors": ["Campo desconhecido."]}
+                )
+            raw_operation = data.get("operation_id")
+            if raw_operation is not None:
+                try:
+                    parsed_operation = uuid.UUID(
+                        str(raw_operation)
+                    )
+                except (ValueError, TypeError, AttributeError):
+                    return field_error_response(
+                        {
+                            "operation_id": [
+                                "Identificador da operação inválido."
+                            ]
+                        }
+                    )
+                if parsed_operation != operation_id:
+                    return field_error_response(
+                        {
+                            "operation_id": [
+                                "A operação não corresponde ao recibo."
+                            ]
+                        }
+                    )
+        try:
+            receipt = confirm_kit_action_operation(
+                parsed_listing_id, action, operation_id
+            )
+        except (
+            ListingValidationError,
+            ListingConflict,
+            DatabaseError,
+        ) as exc:
+            return _service_error(exc)
+        if receipt is None:
+            return error_response(
+                404,
+                "operation_not_found",
+                "Operação não encontrada.",
+            )
+        return private_json(
+            {
+                "operation": serialize_operation(receipt),
+                "verified": True,
+            }
+        )
 
 
 class ManagementListingActionView(View):
@@ -668,13 +1076,21 @@ class PublicListingListView(View):
         now = timezone.now()
         listings = public_list_queryset(now)
         if category:
-            listings = listings.filter(product__category__slug=category)
+            listings = listings.filter(
+                Q(product__category__slug=category)
+                | Q(kit_category__slug=category)
+            )
         if query:
             listings = listings.filter(
                 Q(product__name__icontains=query)
                 | Q(product__description__icontains=query)
                 | Q(slug__icontains=query)
-            )
+                | Q(kit_title__icontains=query)
+                | Q(kit_description__icontains=query)
+                | Q(kit_category__name__icontains=query)
+                | Q(kit_items__variant__product__name__icontains=query)
+                | Q(kit_items__variant__label__icontains=query)
+            ).distinct()
         # Seeing a visible campaign on the public list is effective exposure.
         exposed_ids = list(
             listings.filter(exposed_at__isnull=True).values_list(
@@ -695,9 +1111,15 @@ class PublicListingListView(View):
             )
         else:
             listings = listings.order_by("-published_at", "-pk")
+        nodes = {node.category.pk: node for node in load_category_nodes()}
         return JsonResponse(
             paginated_payload(
-                listings, page, page_size, serialize_public_summary
+                listings,
+                page,
+                page_size,
+                lambda listing: serialize_public_summary(
+                    listing, category_nodes=nodes
+                ),
             )
         )
 
@@ -709,7 +1131,13 @@ def public_access(listing, now=None):
     visible, or recorded when it entered its window) unlocks a historical
     page. A campaign paused/ended before its first exposure stays 404.
     """
-    if listing.kind != Listing.Kind.SINGLE or listing.product_id is None:
+    if listing.kind == Listing.Kind.SINGLE:
+        if listing.product_id is None:
+            return None
+    elif listing.kind == Listing.Kind.KIT:
+        if listing.kit_category_id is None:
+            return None
+    else:
         return None
     now = now or timezone.now()
     if listing.starts_at is None or listing.starts_at > now:
@@ -774,16 +1202,21 @@ class PublicListingDetailView(View):
         notice, minimal = access
         if not minimal:
             _materialize_exposure(listing, now)
+        nodes = {node.category.pk: node for node in load_category_nodes()}
         if minimal:
             return JsonResponse(
                 {
                     "listing": serialize_public_historical(
-                        listing, notice=notice
+                        listing, notice=notice, category_nodes=nodes
                     )
                 }
             )
         return JsonResponse(
-            {"listing": serialize_public_detail(listing, notice=notice)}
+            {
+                "listing": serialize_public_detail(
+                    listing, notice=notice, category_nodes=nodes
+                )
+            }
         )
 
 
@@ -848,6 +1281,12 @@ class PublicListingProductImageView(View):
         if listing is None:
             return public_error(
                 404, "listing_not_found", "Anúncio não encontrado."
+            )
+        if listing.kind == Listing.Kind.KIT:
+            return _serve_asset(
+                listing.image,
+                prefix="kit",
+                object_id=listing.pk,
             )
         return _serve_asset(
             listing.product.image,

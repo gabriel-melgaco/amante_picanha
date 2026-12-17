@@ -20,6 +20,17 @@ function validImage(image) {
   )
 }
 
+function validPublicCategory(category) {
+  return Boolean(
+    category
+    && typeof category === 'object'
+    && (category.id === null || Number.isInteger(category.id))
+    && typeof category.name === 'string'
+    && typeof category.slug === 'string'
+    && typeof category.path === 'string',
+  )
+}
+
 function validProduct(product) {
   return Boolean(
     product
@@ -28,32 +39,76 @@ function validProduct(product) {
     && typeof product.name === 'string'
     && typeof product.description === 'string'
     && validImage(product.image)
-    && product.category
-    && typeof product.category === 'object'
-    && (product.category.id === null || Number.isInteger(product.category.id))
-    && typeof product.category.name === 'string'
-    && typeof product.category.slug === 'string'
-    && typeof product.category.path === 'string',
+    && validPublicCategory(product.category),
+  )
+}
+
+function listingKind(listing) {
+  if (listing?.kind === undefined || listing?.kind === 'single') return 'single'
+  if (listing?.kind === 'kit') return 'kit'
+  return null
+}
+
+function validKitItem(item) {
+  return Boolean(
+    item
+    && typeof item === 'object'
+    && item.product
+    && typeof item.product === 'object'
+    && Number.isInteger(item.product.id)
+    && typeof item.product.name === 'string'
+    && item.variant
+    && typeof item.variant === 'object'
+    && Number.isInteger(item.variant.id)
+    && typeof item.variant.label === 'string'
+    && item.variant.attributes
+    && typeof item.variant.attributes === 'object'
+    && !Array.isArray(item.variant.attributes)
+    && Number.isInteger(item.quantity)
+    && item.quantity >= 1,
+  )
+}
+
+function validKitSummary(listing) {
+  return Boolean(
+    typeof listing.title === 'string'
+    && listing.title.length > 0
+    && typeof listing.description === 'string'
+    && validPublicCategory(listing.category)
+    && validImage(listing.image)
+    && (listing.product === null || listing.product === undefined)
+    && validPrice(listing.price_from)
+    && listing.base_price_from === null
+    && listing.discount_percent === null
+    && typeof listing.sold_out === 'boolean'
+    && Array.isArray(listing.items)
+    && listing.items.every(validKitItem),
   )
 }
 
 export function validPublicSummary(listing) {
-  return Boolean(
+  const kind = listingKind(listing)
+  const common = Boolean(
     listing
     && typeof listing === 'object'
+    && kind
     && typeof listing.slug === 'string'
     && listing.slug.length > 0
     && typeof listing.featured === 'boolean'
     && Number.isInteger(listing.sort_order)
     && listing.sort_order >= 0
     && typeof listing.sold_out === 'boolean'
-    && Number.isInteger(listing.variant_count)
-    && listing.variant_count >= 0
     && validPrice(listing.price_from)
     && validPrice(listing.base_price_from)
     && validPrice(listing.discount_percent)
     && (listing.starts_at === null || typeof listing.starts_at === 'string')
-    && (listing.ends_at === null || typeof listing.ends_at === 'string')
+    && (listing.ends_at === null || typeof listing.ends_at === 'string'),
+  )
+  if (!common) return false
+  if (kind === 'kit') return validKitSummary(listing)
+  return Boolean(
+    Number.isInteger(listing.variant_count)
+    && listing.variant_count >= 0
     && validProduct(listing.product),
   )
 }
@@ -105,6 +160,20 @@ export function validPublicDetail(listing) {
     && !['paused', 'ended', 'unavailable'].includes(listing.notice)
   ) {
     return false
+  }
+  if (listingKind(listing) === 'kit') {
+    if (['ended', 'unavailable'].includes(listing.notice)) {
+      return (
+        listing.description === ''
+        && listing.image === null
+        && listing.price_from === null
+        && listing.base_price_from === null
+        && listing.discount_percent === null
+        && listing.items.length === 0
+        && listing.sold_out === true
+      )
+    }
+    return true
   }
   if (
     !Array.isArray(listing.variants)
