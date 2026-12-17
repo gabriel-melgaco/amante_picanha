@@ -305,6 +305,7 @@ class ManagementKitAPITests(ListingsAPITestCase):
             f"{self.list_url}operations/{operation}/"
         )
         self.assertEqual(receipt.status_code, 200)
+        stored = ListingOperation.objects.get(operation_id=operation)
         self.assertEqual(
             receipt.json()["operation"],
             {
@@ -312,9 +313,14 @@ class ManagementKitAPITests(ListingsAPITestCase):
                 "kind": "create",
                 "action": "create",
                 "listing_id": first["id"],
+                "listing_kind": "kit",
                 "resulting_version": None,
+                "intent_signature": stored.intent_signature,
+                "current_version": 0,
             },
         )
+        self.assertEqual(len(stored.intent_signature), 64)
+        self.assertNotIn("Kit Churrasco", receipt.content.decode())
         divergent = self.post_json(
             self.kit_url,
             self.kit_payload(operation_id=operation, price="299.90"),
@@ -365,6 +371,264 @@ class ManagementKitAPITests(ListingsAPITestCase):
         )
         self.assertEqual(divergent.status_code, 409)
         self.assertEqual(divergent.json()["code"], "operation_conflict")
+
+    def test_kit_receipt_lookup_binds_kind_identity_and_intent(self):
+        single_operation = str(uuid.uuid4())
+        self.create_single(operation_id=single_operation)
+        create_operation = str(uuid.uuid4())
+        response = self.post_json(
+            self.kit_url,
+            self.kit_payload(operation_id=create_operation),
+        )
+        self.assertEqual(response.status_code, 201, response.content)
+        kit = response.json()["listing"]
+        stored_create = ListingOperation.objects.get(
+            operation_id=create_operation
+        )
+        expected_create = {
+            "operation_id": create_operation,
+            "kind": "create",
+            "action": "create",
+            "listing_id": kit["id"],
+            "listing_kind": "kit",
+            "resulting_version": None,
+            "intent_signature": stored_create.intent_signature,
+            "current_version": 0,
+        }
+        self.assertEqual(response.json()["operation"], expected_create)
+
+        kit_operation_url = f"{self.kit_url}operations/{create_operation}/"
+        old_route = self.client.get(
+            f"{self.list_url}operations/{create_operation}/"
+        )
+        self.assertEqual(old_route.status_code, 200)
+        self.assertEqual(old_route.json()["operation"], expected_create)
+        self.assertEqual(
+            self.client.get(
+                f"{self.kit_url}operations/{single_operation}/"
+            ).status_code,
+            404,
+        )
+        found = self.client.get(kit_operation_url)
+        self.assertEqual(found.status_code, 200)
+        self.assertEqual(found.json()["operation"], expected_create)
+        for query, field in (
+            ("listing_id=abc", "listing_id"),
+            ("listing_id=0", "listing_id"),
+            ("intent_signature=not-a-signature", "intent_signature"),
+        ):
+            with self.subTest(query=query):
+                invalid = self.client.get(
+                    f"{kit_operation_url}?{query}"
+                )
+                self.assertEqual(invalid.status_code, 400)
+                self.assertIn(field, invalid.json()["fields"])
+        self.assertEqual(
+            self.client.get(
+                f"{kit_operation_url}?listing_id={kit['id'] + 1}"
+            ).status_code,
+            404,
+        )
+        self.assertEqual(
+            self.client.get(
+                f"{kit_operation_url}?intent_signature={'0' * 64}"
+            ).status_code,
+            404,
+        )
+        self.assertEqual(
+            self.client.get(
+                f"{kit_operation_url}?listing_id={kit['id']}"
+                f"&intent_signature={stored_create.intent_signature}"
+            ).status_code,
+            200,
+        )
+
+        update_operation = str(uuid.uuid4())
+        response = self.patch_kit(
+            kit["id"],
+            {
+                "featured": True,
+                "expected_version": 0,
+                "operation_id": update_operation,
+            },
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        stored_update = ListingOperation.objects.get(
+            operation_id=update_operation
+        )
+        expected_update = {
+            "operation_id": update_operation,
+            "kind": "action",
+            "action": "update",
+            "listing_id": kit["id"],
+            "listing_kind": "kit",
+            "resulting_version": 1,
+            "intent_signature": stored_update.intent_signature,
+            "current_version": 1,
+        }
+        self.assertEqual(response.json()["operation"], expected_update)
+
+        update_url = f"{self.kit_url}operations/{update_operation}/"
+        missing = self.client.get(update_url)
+        self.assertEqual(missing.status_code, 400)
+        self.assertIn("listing_id", missing.json()["fields"])
+        self.assertEqual(
+            self.client.get(
+                f"{update_url}?listing_id={kit['id'] + 1}"
+            ).status_code,
+            404,
+        )
+        self.assertEqual(
+            self.client.get(
+                f"{update_url}?listing_id={kit['id']}"
+                f"&intent_signature={'0' * 64}"
+            ).status_code,
+            404,
+        )
+        confirmed = self.client.get(
+            f"{update_url}?listing_id={kit['id']}"
+            f"&intent_signature={stored_update.intent_signature}"
+        )
+        self.assertEqual(confirmed.status_code, 200)
+        self.assertEqual(confirmed.json()["operation"], expected_update)
+
+    def test_unsigned_legacy_kit_receipt_is_not_confirmed(self):
+        kit = self.create_kit()
+        operation = str(uuid.uuid4())
+        ListingOperation.objects.create(
+            listing=Listing.objects.get(pk=kit["id"]),
+            action="update",
+            operation_id=operation,
+            intent_signature=None,
+            resulting_version=None,
+        )
+        legacy = self.client.get(f"{self.list_url}operations/{operation}/")
+        self.assertEqual(legacy.status_code, 200)
+        self.assertEqual(legacy.json()["operation"]["listing_kind"], "kit")
+        self.assertIsNone(legacy.json()["operation"]["intent_signature"])
+        self.assertEqual(
+            self.client.get(
+                f"{self.kit_url}operations/{operation}/"
+                f"?listing_id={kit['id']}"
+            ).status_code,
+            404,
+        )
+        rejected = self.patch_kit(
+            kit["id"],
+            {
+                "featured": True,
+                "expected_version": 0,
+                "operation_id": operation,
+            },
+        )
+        self.assertEqual(rejected.status_code, 409)
+        self.assertEqual(rejected.json()["code"], "operation_conflict")
+
+    def test_replay_after_later_edit_identifies_original_receipt_and_current_state(self):
+        kit = self.create_kit()
+        operation_a = str(uuid.uuid4())
+        changes_a = {
+            "title": "Versão A",
+            "description": "A",
+            "price": "249.90",
+            "featured": True,
+            "items": [
+                {"variant": self.second_variant.pk, "quantity": 4}
+            ],
+            "expected_version": 0,
+            "operation_id": operation_a,
+        }
+        first = self.patch_kit(kit["id"], changes_a)
+        self.assertEqual(first.status_code, 200, first.content)
+        self.assertEqual(first.json()["listing"]["version"], 1)
+        self.assertEqual(
+            first.json()["operation"]["resulting_version"], 1
+        )
+        self.assertEqual(first.json()["operation"]["current_version"], 1)
+
+        operation_b = str(uuid.uuid4())
+        changes_b = {
+            "title": "Versão B",
+            "description": "B",
+            "price": "299.90",
+            "featured": False,
+            "items": [
+                {"variant": self.other_variant.pk, "quantity": 3}
+            ],
+            "expected_version": 1,
+            "operation_id": operation_b,
+        }
+        second = self.patch_kit(kit["id"], changes_b)
+        self.assertEqual(second.status_code, 200, second.content)
+        self.assertEqual(second.json()["listing"]["version"], 2)
+        self.assertEqual(
+            second.json()["operation"]["resulting_version"], 2
+        )
+        self.assertEqual(
+            second.json()["operation"]["current_version"], 2
+        )
+
+        replay = self.patch_kit(kit["id"], changes_a)
+        self.assertEqual(replay.status_code, 200, replay.content)
+        data = replay.json()
+        current = data["listing"]
+        self.assertEqual(current["version"], 2)
+        self.assertEqual(current["title"], "Versão B")
+        self.assertEqual(current["description"], "B")
+        self.assertEqual(current["price"], "299.90")
+        self.assertFalse(current["featured"])
+        self.assertEqual(
+            [
+                (item["variant_id"], item["quantity"])
+                for item in current["items"]
+            ],
+            [(self.other_variant.pk, 3)],
+        )
+        stored_a = ListingOperation.objects.get(
+            operation_id=operation_a
+        )
+        stored_b = ListingOperation.objects.get(
+            operation_id=operation_b
+        )
+        self.assertNotEqual(
+            stored_a.intent_signature, stored_b.intent_signature
+        )
+        expected_receipt = {
+            "operation_id": operation_a,
+            "kind": "action",
+            "action": "update",
+            "listing_id": kit["id"],
+            "listing_kind": "kit",
+            "resulting_version": 1,
+            "intent_signature": stored_a.intent_signature,
+            "current_version": 2,
+        }
+        self.assertEqual(data["operation"], expected_receipt)
+        self.assertEqual(
+            ListingOperation.objects.filter(listing_id=kit["id"]).count(),
+            2,
+        )
+        for url in (
+            f"{self.list_url}operations/{operation_a}/",
+            f"{self.kit_url}operations/{operation_a}/"
+            f"?listing_id={kit['id']}",
+        ):
+            with self.subTest(url=url):
+                response = self.client.get(url)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(
+                    response.json()["operation"], expected_receipt
+                )
+
+        divergent = self.patch_kit(
+            kit["id"], {**changes_a, "price": "259.90"}
+        )
+        self.assertEqual(divergent.status_code, 409)
+        self.assertEqual(divergent.json()["code"], "operation_conflict")
+        row = Listing.objects.get(pk=kit["id"])
+        self.assertEqual(row.version, 2)
+        self.assertEqual(row.kit_title, "Versão B")
+        self.assertEqual(row.kit_price, Decimal("299.90"))
 
     def test_component_base_price_edit_does_not_change_kit_price(self):
         kit = self.create_kit()

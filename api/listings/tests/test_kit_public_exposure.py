@@ -1,6 +1,7 @@
 from datetime import timedelta
 from decimal import Decimal
 
+from django.db import IntegrityError, transaction
 from django.test import TestCase
 from django.utils import timezone
 
@@ -52,17 +53,6 @@ class KitPublicExposureTests(TestCase):
             ],
         )
 
-    def force_kit_as_public_bad_data(self):
-        now = timezone.now()
-        Listing.objects.filter(pk=self.kit.pk).update(
-            state=Listing.State.PUBLISHED,
-            starts_at=now - timedelta(hours=1),
-            ends_at=now + timedelta(hours=1),
-            published_at=now,
-            exposed_at=now,
-        )
-        self.kit.refresh_from_db()
-
     def test_public_list_search_detail_and_images_never_expose_drafts(self):
         response = self.client.get("/api/listings/")
         self.assertEqual(response.status_code, 200)
@@ -100,10 +90,29 @@ class KitPublicExposureTests(TestCase):
             404,
         )
 
-    def test_even_forced_published_kit_is_hidden_without_null_dereference(self):
-        self.force_kit_as_public_bad_data()
-        self.assertFalse(is_publicly_eligible(self.kit))
-        self.assertIsNone(public_access(self.kit))
+    def test_forced_published_kit_is_rejected_and_public_guards_remain(self):
+        now = timezone.now()
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                Listing.objects.filter(pk=self.kit.pk).update(
+                    state=Listing.State.PUBLISHED,
+                    starts_at=now - timedelta(hours=1),
+                    ends_at=now + timedelta(hours=1),
+                    published_at=now,
+                    exposed_at=now,
+                )
+        self.kit.refresh_from_db()
+        self.assertEqual(self.kit.state, Listing.State.DRAFT)
+        self.assertIsNone(self.kit.exposed_at)
+
+        forced = Listing.objects.get(pk=self.kit.pk)
+        forced.state = Listing.State.PUBLISHED
+        forced.starts_at = now - timedelta(hours=1)
+        forced.ends_at = now + timedelta(hours=1)
+        forced.published_at = now
+        forced.exposed_at = now
+        self.assertFalse(is_publicly_eligible(forced))
+        self.assertIsNone(public_access(forced))
 
         response = self.client.get("/api/listings/")
         self.assertEqual(response.status_code, 200)

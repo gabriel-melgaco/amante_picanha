@@ -20,6 +20,7 @@ MIGRATION_0004 = (
     "0004_listingoperation_intent_signature_and_more",
 )
 MIGRATION_0005 = ("listings", "0005_listing_kit_fields")
+MIGRATION_0006 = ("listings", "0006_listing_kit_integrity")
 
 
 class ExposureBackfillMigrationTests(TransactionTestCase):
@@ -100,7 +101,7 @@ class ExposureBackfillMigrationTests(TransactionTestCase):
             )
 
             forward = MigrationExecutor(connection)
-            forward.migrate([MIGRATION_0005])
+            forward.migrate([MIGRATION_0006])
 
             self.assertEqual(
                 Listing.objects.get(pk=immediate.pk).exposed_at, base
@@ -135,7 +136,7 @@ class ExposureBackfillMigrationTests(TransactionTestCase):
             )
         finally:
             restore = MigrationExecutor(connection)
-            restore.migrate([MIGRATION_0005])
+            restore.migrate([MIGRATION_0006])
 
 
 class ExposureReviewCommandTests(TestCase):

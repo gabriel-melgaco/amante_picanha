@@ -8,6 +8,11 @@ urlpatterns = [
     path("", views.ManagementListingListView.as_view(), name="list"),
     path("kits/", views.ManagementKitListView.as_view(), name="kit_list"),
     path(
+        "kits/operations/<uuid:operation_id>/",
+        views.ManagementKitOperationView.as_view(),
+        name="kit_operation",
+    ),
+    path(
         "kits/<int:listing_id>/",
         views.ManagementKitDetailView.as_view(),
         name="kit_detail",

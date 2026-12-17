@@ -57,6 +57,8 @@ KNOWN_ERROR_FIELDS = frozenset(
         "price",
         "items",
         "quantity",
+        "listing_id",
+        "intent_signature",
         "non_field_errors",
     }
 )
@@ -573,6 +575,20 @@ def serialize_management_kit(listing):
         "items": items,
         "created_at": listing.created_at.isoformat(),
         "updated_at": listing.updated_at.isoformat(),
+    }
+
+
+def serialize_operation(receipt):
+    """Receipt metadata only; never exposes the normalized payload itself."""
+    return {
+        "operation_id": str(receipt.operation_id),
+        "kind": "create" if receipt.action == "create" else "action",
+        "action": receipt.action,
+        "listing_id": receipt.listing_id,
+        "listing_kind": receipt.listing.kind,
+        "resulting_version": receipt.resulting_version,
+        "intent_signature": receipt.intent_signature,
+        "current_version": receipt.listing.version,
     }
 
 

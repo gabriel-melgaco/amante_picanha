@@ -333,12 +333,14 @@ class KitServiceTests(TestCase):
         self.assertTrue(kit.featured)
         self.assertEqual(kit.version, 1)
 
-        Listing.objects.filter(pk=kit.pk).update(
-            state=Listing.State.PUBLISHED
-        )
-        with self.assertRaises(ListingConflict) as caught:
-            self.patch(kit, {"price": "300.00"})
-        self.assertEqual(caught.exception.code, "listing_not_editable")
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                Listing.objects.filter(pk=kit.pk).update(
+                    state=Listing.State.PUBLISHED
+                )
+        kit.refresh_from_db()
+        self.assertEqual(kit.state, Listing.State.DRAFT)
+        self.assertEqual(kit.version, 1)
 
     def test_update_rejects_identity_changes_unknown_fields_and_bad_items(self):
         kit = self.draft()
@@ -472,6 +474,82 @@ class KitServiceTests(TestCase):
         self.assertTrue(first.featured)
         self.assertEqual(first.kit_price, Decimal("249.90"))
         self.assertEqual(first.version, 1)
+
+    def test_update_replay_after_later_edit_does_not_reapply_or_mask_newer_version(self):
+        kit = self.draft()
+        operation_a = str(uuid.uuid4())
+        first = self.patch(
+            kit,
+            {"price": "249.90", "featured": True},
+            operation_id=operation_a,
+        )
+        self.assertEqual(first.version, 1)
+        operation_b = str(uuid.uuid4())
+        second = self.patch(
+            first,
+            {"price": "299.90", "featured": False},
+            operation_id=operation_b,
+        )
+        self.assertEqual(second.version, 2)
+
+        replay = self.patch(
+            kit,
+            {"featured": True, "price": "249.90"},
+            expected_version=0,
+            operation_id=operation_a,
+        )
+        self.assertEqual(replay.pk, kit.pk)
+        self.assertEqual(replay.version, 2)
+        self.assertEqual(replay.kit_price, Decimal("299.90"))
+        self.assertFalse(replay.featured)
+        receipt_a = ListingOperation.objects.get(
+            operation_id=operation_a
+        )
+        receipt_b = ListingOperation.objects.get(
+            operation_id=operation_b
+        )
+        self.assertEqual(receipt_a.resulting_version, 1)
+        self.assertEqual(receipt_b.resulting_version, 2)
+        self.assertNotEqual(
+            receipt_a.intent_signature, receipt_b.intent_signature
+        )
+        self.assertEqual(
+            ListingOperation.objects.filter(listing=kit).count(), 2
+        )
+
+        with self.assertRaises(ListingConflict) as caught:
+            self.patch(
+                kit,
+                {"featured": True, "price": "259.90"},
+                expected_version=0,
+                operation_id=operation_a,
+            )
+        self.assertEqual(caught.exception.code, "operation_conflict")
+        kit.refresh_from_db()
+        self.assertEqual(kit.version, 2)
+        self.assertEqual(kit.kit_price, Decimal("299.90"))
+        self.assertFalse(kit.featured)
+
+    def test_unsigned_legacy_kit_receipt_is_not_treated_as_equivalent(self):
+        kit = self.draft()
+        operation = str(uuid.uuid4())
+        ListingOperation.objects.create(
+            listing=kit,
+            action="update",
+            operation_id=operation,
+            intent_signature=None,
+            resulting_version=None,
+        )
+        with self.assertRaises(ListingConflict) as caught:
+            self.patch(
+                kit,
+                {"featured": True},
+                operation_id=operation,
+            )
+        self.assertEqual(caught.exception.code, "operation_conflict")
+        kit.refresh_from_db()
+        self.assertFalse(kit.featured)
+        self.assertEqual(kit.version, 0)
 
     def test_operation_id_is_isolated_from_single_listings(self):
         operation = str(uuid.uuid4())

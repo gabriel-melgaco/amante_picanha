@@ -381,13 +381,18 @@ class ManagementListingAPITests(ListingsAPITestCase):
         self.client.force_login(self.admin)
         response = self.client.get(url)
         self.assertEqual(response.status_code, 200)
+        stored = ListingOperation.objects.get(operation_id=operation)
         self.assertEqual(response.json()["operation"], {
             "operation_id": operation,
             "kind": "create",
             "action": "create",
             "listing_id": listing["id"],
+            "listing_kind": "single",
             "resulting_version": None,
+            "intent_signature": stored.intent_signature,
+            "current_version": 0,
         })
+        self.assertEqual(len(stored.intent_signature), 64)
 
         action_operation = "44444444-4444-4444-8444-444444444444"
         response = self.post_json(
@@ -403,7 +408,15 @@ class ManagementListingAPITests(ListingsAPITestCase):
         self.assertEqual(operation_data["kind"], "action")
         self.assertEqual(operation_data["action"], "publish")
         self.assertEqual(operation_data["listing_id"], listing["id"])
+        self.assertEqual(operation_data["listing_kind"], "single")
         self.assertEqual(operation_data["resulting_version"], 1)
+        self.assertEqual(operation_data["current_version"], 1)
+        self.assertEqual(
+            operation_data["intent_signature"],
+            ListingOperation.objects.get(
+                operation_id=action_operation
+            ).intent_signature,
+        )
 
         response = self.client.get(
             f"{self.list_url}operations/55555555-5555-4555-8555-555555555555/"

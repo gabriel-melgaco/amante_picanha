@@ -20,6 +20,7 @@ from .http import (
     serialize_management,
     serialize_management_kit,
     serialize_management_summary,
+    serialize_operation,
     serialize_public_detail,
     serialize_public_historical,
     serialize_public_summary,
@@ -91,6 +92,23 @@ def _service_error(exc):
 
 def _method_not_allowed():
     return error_response(405, "method_not_allowed", "Método não permitido.")
+
+
+def _operation_receipt(operation_id):
+    if operation_id is None:
+        return None
+    if isinstance(operation_id, uuid.UUID):
+        operation = operation_id
+    else:
+        try:
+            operation = uuid.UUID(str(operation_id))
+        except (TypeError, ValueError, AttributeError):
+            return None
+    return (
+        ListingOperation.objects.select_related("listing")
+        .filter(operation_id=operation)
+        .first()
+    )
 
 
 def _admin_dispatch(view, request, *args, **kwargs):
@@ -309,9 +327,11 @@ class ManagementKitListView(View):
             return error_response(
                 404, "listing_not_found", "Anúncio não encontrado."
             )
-        return private_json(
-            {"listing": serialize_management_kit(kit)}, status=201
-        )
+        payload = {"listing": serialize_management_kit(kit)}
+        receipt = _operation_receipt(data.get("operation_id"))
+        if receipt is not None:
+            payload["operation"] = serialize_operation(receipt)
+        return private_json(payload, status=201)
 
 
 class ManagementKitDetailView(View):
@@ -359,9 +379,11 @@ class ManagementKitDetailView(View):
             return error_response(
                 404, "listing_not_found", "Anúncio não encontrado."
             )
-        return private_json(
-            {"listing": serialize_management_kit(kit)}
-        )
+        payload = {"listing": serialize_management_kit(kit)}
+        receipt = _operation_receipt(operation_id)
+        if receipt is not None:
+            payload["operation"] = serialize_operation(receipt)
+        return private_json(payload)
 
 
 class ManagementListingActionView(View):
@@ -422,15 +444,66 @@ class ManagementListingOperationView(View):
                 "Operação não encontrada.",
             )
         return private_json(
-            {
-                "operation": {
-                    "operation_id": str(operation_id),
-                    "kind": "create" if receipt.action == "create" else "action",
-                    "action": receipt.action,
-                    "listing_id": receipt.listing_id,
-                    "resulting_version": receipt.resulting_version,
-                }
-            }
+            {"operation": serialize_operation(receipt)}
+        )
+
+
+class ManagementKitOperationView(View):
+    http_method_names = ["get"]
+
+    def dispatch(self, request, *args, **kwargs):
+        return _admin_dispatch(self, request, *args, **kwargs)
+
+    def get(self, request, operation_id):
+        listing_id = None
+        if "listing_id" in request.GET:
+            raw_listing = request.GET.get("listing_id", "").strip()
+            if (
+                not raw_listing.isdigit()
+                or not 1 <= int(raw_listing) <= 2**63 - 1
+            ):
+                return field_error_response(
+                    {"listing_id": ["ID inválido."]}
+                )
+            listing_id = int(raw_listing)
+        intent_signature = None
+        if "intent_signature" in request.GET:
+            raw_signature = (
+                request.GET.get("intent_signature", "").strip().lower()
+            )
+            if (
+                len(raw_signature) != 64
+                or any(
+                    char not in "0123456789abcdef"
+                    for char in raw_signature
+                )
+            ):
+                return field_error_response(
+                    {"intent_signature": ["Assinatura inválida."]}
+                )
+            intent_signature = raw_signature
+        receipts = ListingOperation.objects.select_related("listing").filter(
+            operation_id=operation_id,
+            listing__kind=Listing.Kind.KIT,
+            intent_signature__isnull=False,
+        )
+        if listing_id is not None:
+            receipts = receipts.filter(listing_id=listing_id)
+        if intent_signature is not None:
+            receipts = receipts.filter(intent_signature=intent_signature)
+        receipt = receipts.first()
+        if receipt is None:
+            return error_response(
+                404,
+                "operation_not_found",
+                "Operação não encontrada.",
+            )
+        if receipt.action != "create" and listing_id is None:
+            return field_error_response(
+                {"listing_id": ["Informe o anúncio do kit."]}
+            )
+        return private_json(
+            {"operation": serialize_operation(receipt)}
         )
 
 

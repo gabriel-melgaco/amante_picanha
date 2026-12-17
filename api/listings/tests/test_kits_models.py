@@ -130,6 +130,132 @@ class ListingKitModelTests(TestCase):
                     slug="kind-invalido",
                 )
 
+    def test_kit_is_draft_only_in_phase_one(self):
+        for state in (
+            Listing.State.SCHEDULED,
+            Listing.State.PUBLISHED,
+            Listing.State.PAUSED,
+            Listing.State.ENDED,
+        ):
+            with self.subTest(state=state):
+                with self.assertRaises(IntegrityError):
+                    with transaction.atomic():
+                        self.make_kit(
+                            slug=f"kit-estado-{state}", state=state
+                        )
+        kit = self.make_kit(slug="kit-somente-rascunho")
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                Listing.objects.filter(pk=kit.pk).update(
+                    state=Listing.State.PUBLISHED
+                )
+        kit.refresh_from_db()
+        self.assertEqual(kit.state, Listing.State.DRAFT)
+        single = Listing.objects.create(
+            product=self.product,
+            slug="single-publicado",
+            state=Listing.State.PUBLISHED,
+        )
+        self.assertEqual(single.state, Listing.State.PUBLISHED)
+
+    def test_orm_bypasses_cannot_mix_listing_kinds(self):
+        kit = self.make_kit(slug="kit-bypass-orm")
+        single = Listing.objects.create(
+            product=self.product, slug="single-bypass-orm"
+        )
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                ListingVariant.objects.bulk_create(
+                    [ListingVariant(listing=kit, variant=self.variant)]
+                )
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                ListingKitItem.objects.bulk_create(
+                    [
+                        ListingKitItem(
+                            listing=single,
+                            variant=self.variant,
+                            quantity=1,
+                        )
+                    ]
+                )
+        self.assertFalse(
+            ListingVariant.objects.filter(listing=kit).exists()
+        )
+        self.assertFalse(
+            ListingKitItem.objects.filter(listing=single).exists()
+        )
+
+        variant_entry = ListingVariant.objects.create(
+            listing=single, variant=self.variant
+        )
+        kit_item = ListingKitItem.objects.create(
+            listing=kit, variant=self.other_variant, quantity=1
+        )
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                ListingVariant.objects.filter(pk=variant_entry.pk).update(
+                    listing=kit
+                )
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                ListingKitItem.objects.filter(pk=kit_item.pk).update(
+                    listing=single
+                )
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                ListingVariant.objects.bulk_update(
+                    [ListingVariant(pk=variant_entry.pk, listing=kit)],
+                    ["listing"],
+                )
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                ListingKitItem.objects.bulk_update(
+                    [ListingKitItem(pk=kit_item.pk, listing=single)],
+                    ["listing"],
+                )
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                Listing.objects.filter(pk=single.pk).update(
+                    kind=Listing.Kind.KIT,
+                    product=None,
+                    kit_title="Kit Convertido",
+                    kit_description="",
+                    kit_category=self.category,
+                    kit_price=Decimal("10.00"),
+                )
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                Listing.objects.filter(pk=kit.pk).update(
+                    kind=Listing.Kind.SINGLE,
+                    product=self.product,
+                    kit_title=None,
+                    kit_description=None,
+                    kit_category=None,
+                    kit_price=None,
+                )
+        variant_entry.refresh_from_db()
+        kit_item.refresh_from_db()
+        single.refresh_from_db()
+        kit.refresh_from_db()
+        self.assertEqual(variant_entry.listing_id, single.pk)
+        self.assertEqual(kit_item.listing_id, kit.pk)
+        self.assertEqual(single.kind, Listing.Kind.SINGLE)
+        self.assertEqual(kit.kind, Listing.Kind.KIT)
+
+        ListingVariant.objects.bulk_create(
+            [ListingVariant(listing=single, variant=self.other_variant)]
+        )
+        ListingKitItem.objects.bulk_create(
+            [
+                ListingKitItem(
+                    listing=kit, variant=self.variant, quantity=2
+                )
+            ]
+        )
+        self.assertEqual(ListingVariant.objects.filter(listing=single).count(), 2)
+        self.assertEqual(ListingKitItem.objects.filter(listing=kit).count(), 2)
+
     def test_kit_item_links_distinct_products_with_positive_integer_quantity(self):
         kit = self.make_kit()
         first = ListingKitItem.objects.create(

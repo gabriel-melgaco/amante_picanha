@@ -11,6 +11,7 @@ MIGRATION_0004 = (
     "0004_listingoperation_intent_signature_and_more",
 )
 MIGRATION_0005 = ("listings", "0005_listing_kit_fields")
+MIGRATION_0006 = ("listings", "0006_listing_kit_integrity")
 
 
 class KitFieldsMigrationTests(TransactionTestCase):
@@ -73,6 +74,13 @@ class KitFieldsMigrationTests(TransactionTestCase):
             self.assertEqual(copied.listing_id, listing.pk)
             self.assertEqual(copied.action, "publish")
             self.assertEqual(copied.resulting_version, 3)
+
+            latest = MigrationExecutor(connection)
+            latest.migrate([MIGRATION_0006])
+            self.assertEqual(
+                Listing.objects.get(pk=listing.pk).state,
+                Listing.State.PUBLISHED,
+            )
         finally:
             restore = MigrationExecutor(connection)
-            restore.migrate([MIGRATION_0005])
+            restore.migrate([MIGRATION_0006])

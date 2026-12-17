@@ -1,9 +1,12 @@
 import threading
+import time
+import unittest
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 
-from django.db import close_old_connections
+import psycopg
+from django.db import close_old_connections, connection, transaction
 from django.test import TransactionTestCase
 
 from categories.services import create_category
@@ -75,6 +78,254 @@ class KitConcurrencyTests(TransactionTestCase):
                 executor.submit(wrap, second),
             ]
             return [future.result(timeout=30) for future in futures]
+
+    @staticmethod
+    def _update_contender(
+        kit_id, changes, expected_version, operation_id, outcome
+    ):
+        close_old_connections()
+        try:
+            try:
+                updated = update_kit_draft(
+                    kit_id,
+                    changes,
+                    expected_version=expected_version,
+                    operation_id=operation_id,
+                )
+                outcome["value"] = ("ok", updated.version)
+            except ListingConflict as exc:
+                outcome["value"] = ("conflict", exc.code)
+        except BaseException as exc:  # pragma: no cover - surfaced by assertion
+            outcome["error"] = exc
+        finally:
+            close_old_connections()
+
+    @staticmethod
+    def _observer_connection():
+        settings = connection.settings_dict
+        return psycopg.connect(
+            dbname=settings["NAME"],
+            user=settings["USER"],
+            password=settings["PASSWORD"],
+            host=settings["HOST"],
+            port=settings["PORT"],
+            autocommit=True,
+        )
+
+    @staticmethod
+    def _lock_wait_snapshot(observer):
+        with observer.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT wait_event, count(*)
+                FROM pg_stat_activity
+                WHERE datname = current_database()
+                  AND pid <> pg_backend_pid()
+                  AND wait_event_type = 'Lock'
+                GROUP BY wait_event
+                """
+            )
+            return dict(cursor.fetchall())
+
+    def _wait_for_lock_contention(self, observer, outcome, timeout=5):
+        deadline = time.monotonic() + timeout
+        observed = {}
+        while time.monotonic() < deadline and not outcome:
+            observed = self._lock_wait_snapshot(observer)
+            if observed:
+                return observed
+            time.sleep(0.01)
+        return observed
+
+    @staticmethod
+    def _receipt_count_in_new_connection(operation):
+        result = {}
+
+        def query():
+            close_old_connections()
+            try:
+                result["count"] = ListingOperation.objects.filter(
+                    operation_id=operation
+                ).count()
+            except BaseException as exc:  # pragma: no cover - surfaced below
+                result["error"] = exc
+            finally:
+                close_old_connections()
+
+        worker = threading.Thread(target=query)
+        worker.start()
+        worker.join(timeout=5)
+        if worker.is_alive():
+            raise AssertionError("receipt visibility query timed out")
+        if "error" in result:
+            raise result["error"]
+        return result["count"]
+
+    @unittest.skipUnless(
+        connection.vendor == "postgresql", "requires PostgreSQL locks"
+    )
+    def test_update_operation_lock_blocks_contender_until_winner_commits(self):
+        kit = self.make_kit()
+        operation = str(uuid.uuid4())
+        winner_changes = {"featured": True, "price": "249.90"}
+        contender_changes = {"featured": False, "price": "299.90"}
+        outcome = {}
+        observed = {}
+        thread = None
+        observer = self._observer_connection()
+        try:
+            with transaction.atomic():
+                winner = update_kit_draft(
+                    kit.pk,
+                    winner_changes,
+                    expected_version=0,
+                    operation_id=operation,
+                )
+                self.assertEqual(winner.version, 1)
+                thread = threading.Thread(
+                    target=self._update_contender,
+                    args=(
+                        kit.pk,
+                        contender_changes,
+                        0,
+                        operation,
+                        outcome,
+                    ),
+                )
+                thread.start()
+                observed = self._wait_for_lock_contention(
+                    observer, outcome
+                )
+                self.assertTrue(
+                    observed,
+                    "the second database connection never waited on a lock; "
+                    f"outcome={outcome!r}",
+                )
+                self.assertIn("advisory", observed)
+                self.assertFalse(outcome)
+                self.assertTrue(thread.is_alive())
+                self.assertEqual(
+                    self._receipt_count_in_new_connection(operation), 0
+                )
+        finally:
+            if thread is not None:
+                thread.join(timeout=10)
+            observer.close()
+        self.assertFalse(thread.is_alive())
+        self.assertNotIn("error", outcome)
+        self.assertEqual(
+            outcome.get("value"), ("conflict", "operation_conflict")
+        )
+        kit.refresh_from_db()
+        self.assertEqual(kit.version, 1)
+        self.assertTrue(kit.featured)
+        self.assertEqual(kit.kit_price, Decimal("249.90"))
+        self.assertEqual(
+            ListingOperation.objects.filter(
+                operation_id=operation
+            ).count(),
+            1,
+        )
+        self.assertEqual(
+            sorted(kit.kit_items.values_list("variant_id", "quantity")),
+            sorted(
+                [
+                    (self.variant.pk, 2),
+                    (self.other_variant.pk, 1),
+                ]
+            ),
+        )
+
+    @unittest.skipUnless(
+        connection.vendor == "postgresql", "requires PostgreSQL locks"
+    )
+    def test_update_version_row_lock_blocks_stale_contender_until_commit(self):
+        kit = self.make_kit()
+        winner_operation = str(uuid.uuid4())
+        contender_operation = str(uuid.uuid4())
+        winner_changes = {"featured": True, "price": "249.90"}
+        contender_changes = {"featured": False, "price": "299.90"}
+        outcome = {}
+        observed = {}
+        thread = None
+        observer = self._observer_connection()
+        try:
+            with transaction.atomic():
+                winner = update_kit_draft(
+                    kit.pk,
+                    winner_changes,
+                    expected_version=0,
+                    operation_id=winner_operation,
+                )
+                self.assertEqual(winner.version, 1)
+                thread = threading.Thread(
+                    target=self._update_contender,
+                    args=(
+                        kit.pk,
+                        contender_changes,
+                        0,
+                        contender_operation,
+                        outcome,
+                    ),
+                )
+                thread.start()
+                observed = self._wait_for_lock_contention(
+                    observer, outcome
+                )
+                self.assertTrue(
+                    observed,
+                    "the stale editor never waited on the kit row lock; "
+                    f"outcome={outcome!r}",
+                )
+                self.assertTrue(
+                    any(
+                        name in observed
+                        for name in ("transactionid", "tuple", "advisory")
+                    ),
+                    observed,
+                )
+                self.assertFalse(outcome)
+                self.assertTrue(thread.is_alive())
+                self.assertEqual(
+                    self._receipt_count_in_new_connection(
+                        winner_operation
+                    ),
+                    0,
+                )
+        finally:
+            if thread is not None:
+                thread.join(timeout=10)
+            observer.close()
+        self.assertFalse(thread.is_alive())
+        self.assertNotIn("error", outcome)
+        self.assertEqual(
+            outcome.get("value"),
+            ("conflict", "listing_version_conflict"),
+        )
+        kit.refresh_from_db()
+        self.assertEqual(kit.version, 1)
+        self.assertTrue(kit.featured)
+        self.assertEqual(kit.kit_price, Decimal("249.90"))
+        self.assertEqual(
+            ListingOperation.objects.filter(
+                operation_id=winner_operation
+            ).count(),
+            1,
+        )
+        self.assertFalse(
+            ListingOperation.objects.filter(
+                operation_id=contender_operation
+            ).exists()
+        )
+        self.assertEqual(
+            sorted(kit.kit_items.values_list("variant_id", "quantity")),
+            sorted(
+                [
+                    (self.variant.pk, 2),
+                    (self.other_variant.pk, 1),
+                ]
+            ),
+        )
 
     def test_same_create_operation_yields_one_kit_and_receipt(self):
         operation = str(uuid.uuid4())
