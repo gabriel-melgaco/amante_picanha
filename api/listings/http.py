@@ -8,6 +8,7 @@ from django.urls import reverse
 
 from accounts.views import private_json
 from categories.selectors import category_node, path_label
+from products.gallery import active_gallery_assets
 from products.http import image_payload, paginate
 
 from .kit_services import KIT_CREATE_FIELDS
@@ -292,8 +293,35 @@ def kit_management_image_url(listing):
     )
 
 
+def kit_management_image_asset_url(listing, asset):
+    return (
+        f"{reverse('listings_management:kit_image', args=[listing.pk])}"
+        f"?v={asset.pk}"
+    )
+
+
+def kit_management_gallery_payload(listing):
+    assets = getattr(listing, "active_gallery", None)
+    if assets is None:
+        assets = active_gallery_assets(listing)
+    return [
+        image_payload(asset, kit_management_image_asset_url(listing, asset))
+        for asset in assets
+    ]
+
+
 def kit_public_image_url(listing):
     return reverse("listings:product_image", args=[listing.slug])
+
+
+def _public_gallery(owner, listing):
+    assets = getattr(owner, "active_gallery", None)
+    if assets is None:
+        assets = active_gallery_assets(owner)
+    return [
+        _public_image(asset, product_image_url(listing))
+        for asset in assets
+    ]
 
 
 def _public_variant(listing, entry):
@@ -412,6 +440,11 @@ def serialize_public_summary(
             "product": _public_product(
                 listing, image=image, nodes=category_nodes
             ),
+            "images": (
+                _public_gallery(listing.product, listing)
+                if listing.product_id is not None
+                else []
+            ),
             "variant_count": len(variants),
             "sold_out": _listing_sold_out(variants),
             "price_from": price_from,
@@ -466,6 +499,7 @@ def serialize_public_kit_summary(listing, *, category_nodes=None):
                 if listing.image_id is not None
                 else None
             ),
+            "images": _public_gallery(listing, listing),
             "product": None,
             "price_from": _money(listing.kit_price),
             "base_price_from": None,
@@ -503,6 +537,7 @@ def serialize_public_historical(
                     nodes=category_nodes,
                 ),
                 "image": None,
+                "images": [],
                 "product": None,
                 "price_from": None,
                 "base_price_from": None,
@@ -519,6 +554,7 @@ def serialize_public_historical(
             "product": _public_product(
                 listing, minimal=True, nodes=category_nodes
             ),
+            "images": [],
             "variant_count": 0,
             "sold_out": True,
             "price_from": None,
@@ -704,6 +740,7 @@ def serialize_management_kit(listing):
             if listing.image_id is not None
             else None
         ),
+        "images": kit_management_gallery_payload(listing),
         "items": items,
         "created_at": listing.created_at.isoformat(),
         "updated_at": listing.updated_at.isoformat(),

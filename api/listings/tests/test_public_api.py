@@ -373,7 +373,7 @@ class PublicListingAPITests(TestCase):
             "listing", "slug", "notice", "featured", "sold_out",
             "variant_count", "price_from", "base_price_from",
             "discount_percent", "starts_at", "ends_at", "sort_order",
-            "product", "id", "image", "url", "width", "height", "max_length",
+            "product", "id", "image", "images", "url", "width", "height", "max_length",
             "name", "description", "category", "path", "variants", "label",
             "attributes", "base_price", "offer_price", "effective_price",
             "available", "purchase_limit", "options", "kind", "required",

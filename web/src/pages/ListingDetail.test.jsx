@@ -862,3 +862,57 @@ describe('ListingDetail', () => {
     )
   })
 })
+
+describe('ListingDetail gallery', () => {
+  const photoOne = { url: '/media/kit-1.png', width: 800, height: 800 }
+  const photoTwo = { url: '/media/kit-2.png', width: 800, height: 800 }
+
+  it('shows kit gallery thumbnails and switches the main image', async () => {
+    fetchPublicListing.mockResolvedValue({
+      kind: 'ok',
+      listing: kitListing({
+        image: photoOne,
+        images: [photoOne, photoTwo],
+      }),
+    })
+    const user = userEvent.setup()
+    const { container } = renderPage()
+    await screen.findByRole('heading', { name: 'Kit Churrasco' })
+
+    expect(container.querySelector('.listing-media img')).toHaveAttribute(
+      'src', photoOne.url,
+    )
+    const buttons = screen.getAllByRole('button', { name: /Ver foto/ })
+    expect(buttons).toHaveLength(2)
+    expect(buttons[0]).toHaveAttribute('aria-pressed', 'true')
+    await user.click(buttons[1])
+    expect(container.querySelector('.listing-media img')).toHaveAttribute(
+      'src', photoTwo.url,
+    )
+    expect(buttons[1]).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('shows product gallery photos beyond the cover', async () => {
+    fetchPublicListing.mockResolvedValue({
+      kind: 'ok',
+      listing: listing({
+        product: { ...listing().product, image: photoOne },
+        images: [photoOne, photoTwo],
+        variants: listing().variants.map(item => ({ ...item, image: null })),
+      }),
+    })
+    const user = userEvent.setup()
+    const { container } = renderPage()
+    await screen.findByRole('heading', { name: 'Faca Heineken' })
+
+    expect(container.querySelector('.listing-media img')).toHaveAttribute(
+      'src', photoOne.url,
+    )
+    const buttons = screen.getAllByRole('button', { name: /Ver foto/ })
+    expect(buttons).toHaveLength(2)
+    await user.click(buttons[1])
+    expect(container.querySelector('.listing-media img')).toHaveAttribute(
+      'src', photoTwo.url,
+    )
+  })
+})

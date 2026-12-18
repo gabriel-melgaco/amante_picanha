@@ -11,6 +11,16 @@ from accounts.admin_access import admin_user_or_error
 from accounts.views import private_json
 from categories.views import _query_bool
 
+from .gallery import (
+    active_gallery_assets,
+    active_gallery_count,
+    append_gallery_image,
+    gallery_limit_fields,
+    max_gallery_images,
+    prepend_gallery_image,
+    remove_gallery_image,
+    set_gallery_cover,
+)
 from .http import (
     build_product_values,
     build_variant_values,
@@ -20,6 +30,7 @@ from .http import (
     paginate,
     parse_json_object,
     parse_pagination,
+    product_image_asset_url,
     product_image_url,
     serialize_movement,
     serialize_product,
@@ -512,6 +523,9 @@ def _upload_image(request, product, variant=None):
     if existing is not None:
         return _existing_image_reply(existing, info, product, variant)
 
+    if variant is None and active_gallery_count(product) >= max_gallery_images():
+        return None, field_error_response(gallery_limit_fields())
+
     try:
         key = save_image(info)
     except StorageUnavailable:
@@ -523,20 +537,46 @@ def _upload_image(request, product, variant=None):
 
     try:
         with transaction.atomic():
-            asset = ImageAsset.objects.create(
-                operation_id=operation,
-                product=product if variant is None else None,
-                variant=variant,
-                storage_key=key,
-                content_type=info.content_type,
-                byte_size=len(info.data),
-                width=info.width,
-                height=info.height,
-                sha256=info.sha256,
-            )
-            target = variant if variant is not None else product
-            target.image = asset
-            target.save(update_fields=["image", "updated_at"])
+            if variant is None:
+                target = (
+                    Product.objects.select_for_update()
+                    .filter(pk=product.pk)
+                    .first()
+                )
+                if target is None:
+                    delete_image_best_effort(key)
+                    return None, _not_found_product()
+                if active_gallery_count(target) >= max_gallery_images():
+                    delete_image_best_effort(key)
+                    return None, field_error_response(gallery_limit_fields())
+                asset = ImageAsset.objects.create(
+                    operation_id=operation,
+                    product=target,
+                    variant=None,
+                    position=None,
+                    storage_key=key,
+                    content_type=info.content_type,
+                    byte_size=len(info.data),
+                    width=info.width,
+                    height=info.height,
+                    sha256=info.sha256,
+                )
+                prepend_gallery_image(target, asset)
+                product.image = asset
+            else:
+                asset = ImageAsset.objects.create(
+                    operation_id=operation,
+                    product=None,
+                    variant=variant,
+                    storage_key=key,
+                    content_type=info.content_type,
+                    byte_size=len(info.data),
+                    width=info.width,
+                    height=info.height,
+                    sha256=info.sha256,
+                )
+                variant.image = asset
+                variant.save(update_fields=["image", "updated_at"])
     except IntegrityError:
         delete_image_best_effort(key)
         existing = ImageAsset.objects.filter(
@@ -611,6 +651,211 @@ def _image_filename(asset, prefix, object_id):
         else "img"
     )
     return f"{prefix}-{object_id}.{extension}"
+
+
+def _product_gallery_response(product, added=None):
+    product.refresh_from_db(fields=["image"])
+    assets = active_gallery_assets(product)
+    by_id = {asset.pk: asset for asset in assets}
+
+    def payload(asset):
+        if asset is None:
+            return None
+        return image_payload(asset, product_image_asset_url(product, asset))
+
+    cover = by_id.get(product.image_id)
+    chosen = added if added is not None else cover
+    return {
+        "images": [payload(asset) for asset in assets],
+        "cover": payload(cover),
+        "image": payload(chosen),
+    }
+
+
+def _existing_gallery_reply(existing, info, product):
+    if existing.product_id != product.pk or existing.kit_id is not None:
+        return None, error_response(
+            409,
+            "operation_conflict",
+            "Esta operação já foi usada com outros dados.",
+        )
+    if existing.sha256 != info.sha256:
+        return None, error_response(
+            409,
+            "operation_conflict",
+            "Esta operação já foi usada com outros dados.",
+        )
+    if existing.position is None:
+        product.refresh_from_db(fields=["image"])
+        current = (
+            image_payload(product.image, product_image_url(product))
+            if product.image_id is not None
+            else None
+        )
+        return None, error_response(
+            409,
+            "image_operation_replaced",
+            "Esta operação foi substituída por outra imagem. "
+            "Consulte a imagem atual.",
+            current_image=current,
+        )
+    return existing, None
+
+
+def _parse_gallery_cover(request):
+    data, error = parse_json_object(request)
+    if error is not None:
+        return error
+    if data != {"cover": True}:
+        return field_error_response(
+            {"cover": ["Envie {\"cover\": true}."]}
+        )
+    return None
+
+
+class ManagementProductGalleryView(View):
+    http_method_names = ["post"]
+
+    def dispatch(self, request, *args, **kwargs):
+        return _admin_dispatch(self, request, *args, **kwargs)
+
+    def post(self, request, product_id):
+        product = Product.objects.filter(pk=product_id).first()
+        if product is None:
+            return _not_found_product()
+        uploaded, operation, error = _parse_upload(request)
+        if error is not None:
+            return error
+        try:
+            info = validate_image(uploaded)
+        except ImageValidationError as exc:
+            return field_error_response({"image": [str(exc)]})
+
+        existing = ImageAsset.objects.filter(operation_id=operation).first()
+        if existing is not None:
+            asset, error = _existing_gallery_reply(existing, info, product)
+            if error is not None:
+                return error
+            return private_json(
+                _product_gallery_response(product, added=asset)
+            )
+        if active_gallery_count(product) >= max_gallery_images():
+            return field_error_response(gallery_limit_fields())
+
+        try:
+            key = save_image(info)
+        except StorageUnavailable:
+            return error_response(
+                503,
+                "storage_unavailable",
+                "O armazenamento de imagens está indisponível.",
+            )
+        try:
+            with transaction.atomic():
+                locked = (
+                    Product.objects.select_for_update()
+                    .filter(pk=product.pk)
+                    .first()
+                )
+                if locked is None:
+                    delete_image_best_effort(key)
+                    return _not_found_product()
+                if active_gallery_count(locked) >= max_gallery_images():
+                    delete_image_best_effort(key)
+                    return field_error_response(gallery_limit_fields())
+                asset = ImageAsset.objects.create(
+                    operation_id=operation,
+                    product=locked,
+                    variant=None,
+                    kit=None,
+                    position=None,
+                    storage_key=key,
+                    content_type=info.content_type,
+                    byte_size=len(info.data),
+                    width=info.width,
+                    height=info.height,
+                    sha256=info.sha256,
+                )
+                append_gallery_image(locked, asset)
+        except IntegrityError:
+            delete_image_best_effort(key)
+            existing = ImageAsset.objects.filter(
+                operation_id=operation
+            ).first()
+            if existing is None:
+                return error_response(
+                    409,
+                    "operation_conflict",
+                    "Esta operação já foi usada com outros dados.",
+                )
+            asset, error = _existing_gallery_reply(
+                existing, info, product
+            )
+            if error is not None:
+                return error
+            return private_json(
+                _product_gallery_response(product, added=asset)
+            )
+        except Exception:
+            delete_image_best_effort(key)
+            return error_response(
+                409,
+                "request_conflict",
+                "Não foi possível concluir o upload.",
+            )
+        return private_json(_product_gallery_response(product, added=asset))
+
+
+class ManagementProductGalleryImageView(View):
+    http_method_names = ["patch", "delete"]
+
+    def dispatch(self, request, *args, **kwargs):
+        return _admin_dispatch(self, request, *args, **kwargs)
+
+    def patch(self, request, product_id, asset_id):
+        error = _parse_gallery_cover(request)
+        if error is not None:
+            return error
+        with transaction.atomic():
+            product = (
+                Product.objects.select_for_update()
+                .filter(pk=product_id)
+                .first()
+            )
+            if product is None:
+                return _not_found_product()
+            asset = ImageAsset.objects.filter(
+                pk=asset_id,
+                product=product,
+                position__isnull=False,
+            ).first()
+            if asset is None:
+                return error_response(
+                    404, "image_not_found", "Imagem não encontrada."
+                )
+            set_gallery_cover(product, asset)
+            return private_json(_product_gallery_response(product))
+
+    def delete(self, request, product_id, asset_id):
+        with transaction.atomic():
+            product = (
+                Product.objects.select_for_update()
+                .filter(pk=product_id)
+                .first()
+            )
+            if product is None:
+                return _not_found_product()
+            asset = ImageAsset.objects.filter(
+                pk=asset_id,
+                product=product,
+                position__isnull=False,
+            ).first()
+            if asset is None:
+                return error_response(
+                    404, "image_not_found", "Imagem não encontrada."
+                )
+            remove_gallery_image(product, asset)
+            return private_json(_product_gallery_response(product))
 
 
 class ManagementProductImageView(View):

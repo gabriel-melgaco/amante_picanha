@@ -8,6 +8,10 @@ export const ENDPOINTS = {
   kits: '/api/management/listings/kits/',
   kit: id => `/api/management/listings/kits/${id}/`,
   kitImage: id => `/api/management/listings/kits/${id}/image/`,
+  kitGallery: id => `/api/management/listings/kits/${id}/images/`,
+  kitGalleryImage: (id, assetId) => (
+    `/api/management/listings/kits/${id}/images/${assetId}/`
+  ),
   action: (id, action) => `/api/management/listings/kits/${id}/${action}/`,
   confirmCreate: operationId => (
     `/api/management/listings/kits/operations/${operationId}/confirm/`
@@ -108,6 +112,10 @@ export function validKitListing(listing) {
     && (listing.published_at === null || typeof listing.published_at === 'string')
     && typeof listing.editable === 'boolean'
     && validImage(listing.image)
+    && (
+      listing.images === undefined
+      || (Array.isArray(listing.images) && listing.images.every(validImage))
+    )
     && (listing.product === null || listing.product === undefined)
     && Array.isArray(listing.items)
     && listing.items.every(validItem)
@@ -351,6 +359,98 @@ export async function runKitAction(
     { signal },
   )
   return mutationReply(result)
+}
+
+function validGalleryResponse(data) {
+  return Boolean(
+    data
+    && Array.isArray(data.images)
+    && data.images.every(validImage)
+    && validImage(data.cover ?? null)
+    && validImage(data.image ?? null)
+  )
+}
+
+async function uploadGalleryImage(path, file, operationId, { signal } = {}) {
+  const csrf = await ensureCsrfToken()
+  if (!csrf.ok) {
+    if (csrf.kind === 'network' || csrf.kind === 'timeout') {
+      return { kind: 'network', status: 0 }
+    }
+    return csrf
+  }
+  const form = new FormData()
+  form.append('image', file)
+  form.append('operation_id', operationId)
+  const result = await requestJson(path, {
+    method: 'POST',
+    body: form,
+    signal,
+    headers: { 'X-CSRFToken': csrf.token },
+  })
+  const mapped = writeFailure(result)
+  if (mapped.kind) return mapped
+  if (result.ok) {
+    if (
+      validGalleryResponse(result.data)
+      && typeof result.data.image?.operation_id === 'string'
+      && result.data.image.operation_id === operationId
+    ) {
+      return {
+        kind: 'ok',
+        status: result.status,
+        image: result.data.image,
+        cover: result.data.cover,
+        images: result.data.images,
+      }
+    }
+    return { kind: 'invalid_response', status: result.status }
+  }
+  return failure(result)
+}
+
+async function galleryMutation(path, method, payload, { signal } = {}) {
+  const result = await mutate(path, method, payload, { signal })
+  if (result.kind) return result
+  if (result.ok) {
+    if (validGalleryResponse(result.data)) {
+      return {
+        kind: 'ok',
+        status: result.status,
+        image: result.data.image,
+        cover: result.data.cover,
+        images: result.data.images,
+      }
+    }
+    return { kind: 'invalid_response', status: result.status }
+  }
+  return failure(result)
+}
+
+export async function addKitImage(
+  id, file, operationId, { signal } = {},
+) {
+  return uploadGalleryImage(
+    ENDPOINTS.kitGallery(id), file, operationId, { signal },
+  )
+}
+
+export async function setKitImageCover(id, assetId, { signal } = {}) {
+  return galleryMutation(
+    ENDPOINTS.kitGalleryImage(id, assetId),
+    'PATCH',
+    { cover: true },
+    { signal },
+  )
+}
+
+export async function removeKitImage(id, assetId, { signal } = {}) {
+  return galleryMutation(
+    ENDPOINTS.kitGalleryImage(id, assetId),
+    'DELETE',
+    undefined,
+    { signal },
+  )
 }
 
 export async function uploadKitImage(

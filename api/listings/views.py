@@ -11,6 +11,16 @@ from django.views import View
 from accounts.admin_access import admin_user_or_error
 from accounts.views import private_json
 from categories.selectors import load_category_nodes
+from products.gallery import (
+    active_gallery_assets,
+    active_gallery_count,
+    append_gallery_image,
+    gallery_limit_fields,
+    max_gallery_images,
+    prepend_gallery_image,
+    remove_gallery_image,
+    set_gallery_cover,
+)
 from products.http import image_payload, paginate
 from products.images import (
     ImageNotFound,
@@ -29,6 +39,7 @@ from .http import (
     paginated_payload,
     parse_json_object,
     parse_pagination,
+    kit_management_image_asset_url,
     kit_management_image_url,
     public_error,
     serialize_management,
@@ -272,6 +283,9 @@ def _upload_kit_image(request, listing):
     if existing is not None:
         return _existing_kit_image_reply(existing, info, listing)
 
+    if active_gallery_count(listing) >= max_gallery_images():
+        return None, field_error_response(gallery_limit_fields())
+
     try:
         key = save_image(info)
     except StorageUnavailable:
@@ -292,11 +306,15 @@ def _upload_kit_image(request, listing):
                 return None, error_response(
                     404, "listing_not_found", "Anúncio não encontrado."
                 )
+            if active_gallery_count(kit) >= max_gallery_images():
+                delete_image_best_effort(key)
+                return None, field_error_response(gallery_limit_fields())
             asset = ImageAsset.objects.create(
                 operation_id=operation,
                 kit=kit,
                 product=None,
                 variant=None,
+                position=None,
                 storage_key=key,
                 content_type=info.content_type,
                 byte_size=len(info.data),
@@ -304,8 +322,7 @@ def _upload_kit_image(request, listing):
                 height=info.height,
                 sha256=info.sha256,
             )
-            kit.image = asset
-            kit.save(update_fields=["image", "updated_at"])
+            prepend_gallery_image(kit, asset)
     except IntegrityError:
         delete_image_best_effort(key)
         existing = ImageAsset.objects.filter(
@@ -362,6 +379,223 @@ def _serve_private_asset(asset, *, prefix, object_id):
     response["X-Content-Type-Options"] = "nosniff"
     patch_vary_headers(response, ("Cookie",))
     return response
+
+
+def _kit_gallery_response(listing, added=None):
+    listing.refresh_from_db(fields=["image"])
+    assets = active_gallery_assets(listing)
+    by_id = {asset.pk: asset for asset in assets}
+
+    def payload(asset):
+        if asset is None:
+            return None
+        return image_payload(asset, kit_management_image_asset_url(listing, asset))
+
+    cover = by_id.get(listing.image_id)
+    chosen = added if added is not None else cover
+    return {
+        "images": [payload(asset) for asset in assets],
+        "cover": payload(cover),
+        "image": payload(chosen),
+    }
+
+
+def _existing_kit_gallery_reply(existing, info, listing):
+    if existing.kit_id != listing.pk or existing.product_id is not None:
+        return None, error_response(
+            409,
+            "operation_conflict",
+            "Esta operação já foi usada com outros dados.",
+        )
+    if existing.sha256 != info.sha256:
+        return None, error_response(
+            409,
+            "operation_conflict",
+            "Esta operação já foi usada com outros dados.",
+        )
+    if existing.position is None:
+        listing.refresh_from_db(fields=["image"])
+        current = (
+            image_payload(listing.image, kit_management_image_url(listing))
+            if listing.image_id is not None
+            else None
+        )
+        return None, error_response(
+            409,
+            "image_operation_replaced",
+            "Esta operação foi substituída por outra imagem. "
+            "Consulte a imagem atual.",
+            current_image=current,
+        )
+    return existing, None
+
+
+def _parse_gallery_cover(request):
+    data, error = parse_json_object(request)
+    if error is not None:
+        return error
+    if data != {"cover": True}:
+        return field_error_response(
+            {"cover": ["Envie {\"cover\": true}."]}
+        )
+    return None
+
+
+class ManagementKitGalleryView(View):
+    http_method_names = ["post"]
+
+    def dispatch(self, request, *args, **kwargs):
+        return _admin_dispatch(self, request, *args, **kwargs)
+
+    def post(self, request, listing_id):
+        listing = Listing.objects.filter(
+            pk=listing_id, kind=Listing.Kind.KIT
+        ).first()
+        if listing is None:
+            return error_response(
+                404, "listing_not_found", "Anúncio não encontrado."
+            )
+        uploaded, operation, error = _parse_kit_upload(request)
+        if error is not None:
+            return error
+        try:
+            info = validate_image(uploaded)
+        except ImageValidationError as exc:
+            return field_error_response({"image": [str(exc)]})
+
+        existing = ImageAsset.objects.filter(operation_id=operation).first()
+        if existing is not None:
+            asset, error = _existing_kit_gallery_reply(
+                existing, info, listing
+            )
+            if error is not None:
+                return error
+            return private_json(
+                _kit_gallery_response(listing, added=asset)
+            )
+        if active_gallery_count(listing) >= max_gallery_images():
+            return field_error_response(gallery_limit_fields())
+
+        try:
+            key = save_image(info)
+        except StorageUnavailable:
+            return error_response(
+                503,
+                "storage_unavailable",
+                "O armazenamento de imagens está indisponível.",
+            )
+        try:
+            with transaction.atomic():
+                kit = (
+                    Listing.objects.select_for_update()
+                    .filter(pk=listing.pk, kind=Listing.Kind.KIT)
+                    .first()
+                )
+                if kit is None:
+                    delete_image_best_effort(key)
+                    return error_response(
+                        404, "listing_not_found", "Anúncio não encontrado."
+                    )
+                if active_gallery_count(kit) >= max_gallery_images():
+                    delete_image_best_effort(key)
+                    return field_error_response(gallery_limit_fields())
+                asset = ImageAsset.objects.create(
+                    operation_id=operation,
+                    kit=kit,
+                    product=None,
+                    variant=None,
+                    position=None,
+                    storage_key=key,
+                    content_type=info.content_type,
+                    byte_size=len(info.data),
+                    width=info.width,
+                    height=info.height,
+                    sha256=info.sha256,
+                )
+                append_gallery_image(kit, asset)
+        except IntegrityError:
+            delete_image_best_effort(key)
+            existing = ImageAsset.objects.filter(
+                operation_id=operation
+            ).first()
+            if existing is None:
+                return error_response(
+                    409,
+                    "operation_conflict",
+                    "Esta operação já foi usada com outros dados.",
+                )
+            asset, error = _existing_kit_gallery_reply(
+                existing, info, listing
+            )
+            if error is not None:
+                return error
+            return private_json(
+                _kit_gallery_response(listing, added=asset)
+            )
+        except Exception:
+            delete_image_best_effort(key)
+            return error_response(
+                409,
+                "request_conflict",
+                "Não foi possível concluir o upload.",
+            )
+        return private_json(_kit_gallery_response(listing, added=asset))
+
+
+class ManagementKitGalleryImageView(View):
+    http_method_names = ["patch", "delete"]
+
+    def dispatch(self, request, *args, **kwargs):
+        return _admin_dispatch(self, request, *args, **kwargs)
+
+    def patch(self, request, listing_id, asset_id):
+        error = _parse_gallery_cover(request)
+        if error is not None:
+            return error
+        with transaction.atomic():
+            listing = (
+                Listing.objects.select_for_update()
+                .filter(pk=listing_id, kind=Listing.Kind.KIT)
+                .first()
+            )
+            if listing is None:
+                return error_response(
+                    404, "listing_not_found", "Anúncio não encontrado."
+                )
+            asset = ImageAsset.objects.filter(
+                pk=asset_id,
+                kit=listing,
+                position__isnull=False,
+            ).first()
+            if asset is None:
+                return error_response(
+                    404, "image_not_found", "Imagem não encontrada."
+                )
+            set_gallery_cover(listing, asset)
+            return private_json(_kit_gallery_response(listing))
+
+    def delete(self, request, listing_id, asset_id):
+        with transaction.atomic():
+            listing = (
+                Listing.objects.select_for_update()
+                .filter(pk=listing_id, kind=Listing.Kind.KIT)
+                .first()
+            )
+            if listing is None:
+                return error_response(
+                    404, "listing_not_found", "Anúncio não encontrado."
+                )
+            asset = ImageAsset.objects.filter(
+                pk=asset_id,
+                kit=listing,
+                position__isnull=False,
+            ).first()
+            if asset is None:
+                return error_response(
+                    404, "image_not_found", "Imagem não encontrada."
+                )
+            remove_gallery_image(listing, asset)
+            return private_json(_kit_gallery_response(listing))
 
 
 class ManagementKitImageView(View):
@@ -1284,6 +1518,30 @@ class PublicListingProductImageView(View):
         if listing is None:
             return public_error(
                 404, "listing_not_found", "Anúncio não encontrado."
+            )
+        raw = request.GET.get("v")
+        if raw not in (None, ""):
+            asset_id = _parse_positive_id(raw)
+            if asset_id is None:
+                return public_error(
+                    404, "image_not_found", "Imagem não encontrada."
+                )
+            if listing.kind == Listing.Kind.KIT:
+                asset = ImageAsset.objects.filter(
+                    pk=asset_id,
+                    kit_id=listing.pk,
+                    position__isnull=False,
+                ).first()
+            else:
+                asset = ImageAsset.objects.filter(
+                    pk=asset_id,
+                    product_id=listing.product_id,
+                    position__isnull=False,
+                ).first()
+            return _serve_asset(
+                asset,
+                prefix="kit" if listing.kind == Listing.Kind.KIT else "product",
+                object_id=listing.pk,
             )
         if listing.kind == Listing.Kind.KIT:
             return _serve_asset(

@@ -32,6 +32,16 @@ urlpatterns = [
         name="image",
     ),
     path(
+        "<int:product_id>/images/",
+        views.ManagementProductGalleryView.as_view(),
+        name="gallery",
+    ),
+    path(
+        "<int:product_id>/images/<int:asset_id>/",
+        views.ManagementProductGalleryImageView.as_view(),
+        name="gallery_image",
+    ),
+    path(
         "<int:product_id>/variants/<int:variant_id>/image/",
         views.ManagementVariantImageView.as_view(),
         name="variant_image",

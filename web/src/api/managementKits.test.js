@@ -2,12 +2,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetAuthApiForTests } from './accounts.js'
 import {
   ENDPOINTS,
+  addKitImage,
   confirmKitAction,
   confirmKitCreate,
   confirmKitUpdate,
   createKit,
   fetchKits,
+  removeKitImage,
   runKitAction,
+  setKitImageCover,
   updateKit,
   uploadKitImage,
 } from './managementKits.js'
@@ -312,5 +315,48 @@ describe('kit management API', () => {
       operation.operation_id, payload,
     )
     expect(unverified.kind).toBe('invalid_response')
+  })
+})
+
+describe('kit gallery API', () => {
+  const galleryImage = { ...image, id: 22, url: '/api/management/listings/kits/5/image/?v=22' }
+  const gallery = {
+    images: [image, galleryImage],
+    cover: image,
+    image: { ...galleryImage, operation_id: '77777777-7777-4777-8777-777777777777' },
+  }
+
+  it('adds a kit gallery image as multipart', async () => {
+    queueCsrf()
+    fetchMock.mockResolvedValueOnce(jsonResponse(gallery))
+    const file = new File(['png'], 'kit.png', { type: 'image/png' })
+    const result = await addKitImage(
+      5, file, '77777777-7777-4777-8777-777777777777',
+    )
+    expect(result.kind).toBe('ok')
+    expect(result.images).toHaveLength(2)
+    expect(result.cover.id).toBe(21)
+    const [url, options] = fetchMock.mock.calls[1]
+    expect(url).toBe(ENDPOINTS.kitGallery(5))
+    expect(options.method).toBe('POST')
+    expect(options.body).toBeInstanceOf(FormData)
+  })
+
+  it('sets cover and removes a kit gallery image', async () => {
+    queueCsrf()
+    fetchMock.mockResolvedValueOnce(jsonResponse({ ...gallery, cover: galleryImage, image: galleryImage }))
+    const cover = await setKitImageCover(5, 22)
+    expect(cover.kind).toBe('ok')
+    expect(cover.cover.id).toBe(22)
+    expect(fetchMock.mock.calls[1][0]).toBe(ENDPOINTS.kitGalleryImage(5, 22))
+    expect(fetchMock.mock.calls[1][1].method).toBe('PATCH')
+
+    resetAuthApiForTests()
+    queueCsrf()
+    fetchMock.mockResolvedValueOnce(jsonResponse({ images: [image], cover: image, image }))
+    const removed = await removeKitImage(5, 22)
+    expect(removed.kind).toBe('ok')
+    expect(removed.images).toHaveLength(1)
+    expect(fetchMock.mock.calls[3][1].method).toBe('DELETE')
   })
 })

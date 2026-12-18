@@ -26,11 +26,15 @@ vi.mock('../api/managementProducts.js', () => ({
   recordMovement: vi.fn(),
   uploadProductImage: vi.fn(),
   uploadVariantImage: vi.fn(),
+  addProductImage: vi.fn(),
+  removeProductImage: vi.fn(),
+  setProductImageCover: vi.fn(),
   newOperationId: vi.fn(),
 }))
 
 import { fetchManagedCategories } from '../api/categories.js'
 import {
+  addProductImage,
   createProduct,
   createVariant,
   fetchMovements,
@@ -38,6 +42,8 @@ import {
   fetchProducts,
   newOperationId,
   recordMovement,
+  removeProductImage,
+  setProductImageCover,
   updateProduct,
   updateVariant,
   uploadProductImage,
@@ -2183,5 +2189,139 @@ describe('ManagementProducts', () => {
     expect(queryStockDialog()).not.toBeInTheDocument()
     expect(screen.getByRole('dialog', { name: 'Faca Heineken' })).toBeInTheDocument()
     expect(document.body).toHaveClass('dialog-open')
+  })
+})
+
+describe('ManagementProducts gallery', () => {
+  const cover = {
+    id: 50,
+    operation_id: '11111111-1111-4111-8111-111111111111',
+    url: '/api/management/products/1/image/?v=50',
+    width: 10,
+    height: 10,
+    content_type: 'image/png',
+    byte_size: 100,
+    created_at: '2026-12-13T12:00:00+00:00',
+  }
+  const firstExtra = {
+    ...cover,
+    id: 60,
+    operation_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+    url: '/api/management/products/1/image/?v=60',
+  }
+  const secondExtra = {
+    ...cover,
+    id: 61,
+    operation_id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+    url: '/api/management/products/1/image/?v=61',
+  }
+
+  it('adds multiple product photos, sets cover and removes one', async () => {
+    const withCover = { ...detail, image: cover, images: [cover] }
+    fetchProduct.mockResolvedValue({ kind: 'ok', product: withCover })
+    addProductImage
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        status: 200,
+        image: firstExtra,
+        cover,
+        images: [cover, firstExtra],
+      })
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        status: 200,
+        image: secondExtra,
+        cover,
+        images: [cover, firstExtra, secondExtra],
+      })
+    setProductImageCover.mockResolvedValueOnce({
+      kind: 'ok',
+      status: 200,
+      image: firstExtra,
+      cover: firstExtra,
+      images: [firstExtra, cover, secondExtra],
+    })
+    removeProductImage.mockResolvedValueOnce({
+      kind: 'ok',
+      status: 200,
+      image: firstExtra,
+      cover: firstExtra,
+      images: [firstExtra, cover],
+    })
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText('Faca Heineken')
+    await user.click(screen.getAllByRole('button', { name: 'Editar' })[0])
+    const dialog = await screen.findByRole('dialog', { name: 'Faca Heineken' })
+    await within(dialog).findByLabelText('Adicionar fotos')
+
+    const files = [
+      new File(['a'], 'a.png', { type: 'image/png' }),
+      new File(['b'], 'b.png', { type: 'image/png' }),
+    ]
+    await user.upload(within(dialog).getByLabelText('Adicionar fotos'), files)
+    expect(within(dialog).getByText('a.png')).toBeInTheDocument()
+    expect(within(dialog).getByText('b.png')).toBeInTheDocument()
+    await user.click(within(dialog).getByRole('button', { name: 'Enviar fotos' }))
+
+    await waitFor(() => expect(addProductImage).toHaveBeenCalledTimes(2))
+    expect(addProductImage.mock.calls[0][0]).toBe(1)
+    expect(addProductImage.mock.calls[0][1].name).toBe('a.png')
+    expect(addProductImage.mock.calls[1][1].name).toBe('b.png')
+    await waitFor(() => {
+      expect(dialog.querySelectorAll('.image-gallery-item')).toHaveLength(3)
+    })
+
+    await user.click(within(dialog).getAllByRole('button', { name: 'Definir capa' })[0])
+    await waitFor(() => expect(setProductImageCover).toHaveBeenCalledWith(1, 60))
+    expect(
+      await within(dialog).findByAltText('Imagem de Faca Heineken'),
+    ).toHaveAttribute('src', firstExtra.url)
+
+    const removeButtons = within(dialog).getAllByRole('button', { name: 'Remover foto' })
+    await user.click(removeButtons[removeButtons.length - 1])
+    await waitFor(() => expect(removeProductImage).toHaveBeenCalledWith(1, 61))
+    await waitFor(() => {
+      expect(dialog.querySelectorAll('.image-gallery-item')).toHaveLength(2)
+    })
+  })
+
+  it('selects photos before creating a product and uploads them after save', async () => {
+    createProduct.mockResolvedValueOnce({
+      kind: 'ok',
+      product: {
+        ...detail,
+        id: 2,
+        name: 'Faca Nova',
+        image: null,
+        images: [],
+        variants: [],
+      },
+    })
+    addProductImage.mockResolvedValueOnce({
+      kind: 'ok',
+      status: 200,
+      image: { ...firstExtra, url: '/api/management/products/2/image/?v=60' },
+      cover: { ...firstExtra, url: '/api/management/products/2/image/?v=60' },
+      images: [{ ...firstExtra, url: '/api/management/products/2/image/?v=60' }],
+    })
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByText('Faca Heineken')
+    await user.click(screen.getByRole('button', { name: 'Novo produto' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Novo produto' })
+    await user.type(within(dialog).getByLabelText('Nome'), 'Faca Nova')
+    await user.selectOptions(within(dialog).getByLabelText('Categoria'), '1')
+    const file = new File(['a'], 'a.png', { type: 'image/png' })
+    await user.upload(within(dialog).getByLabelText('Adicionar fotos'), file)
+    expect(within(dialog).getByText('a.png')).toBeInTheDocument()
+    await user.click(within(dialog).getByRole('button', { name: 'Criar produto' }))
+
+    await waitFor(() => expect(createProduct).toHaveBeenCalled())
+    await waitFor(() => expect(addProductImage).toHaveBeenCalledWith(
+      2, file, '11111111-1111-4111-8111-111111111111',
+    ))
+    expect(await screen.findByText('Produto criado.')).toBeInTheDocument()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 })

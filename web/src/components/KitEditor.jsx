@@ -7,7 +7,9 @@ import {
   confirmKitUpdate,
   createKit,
   fetchKit,
+  removeKitImage,
   runKitAction,
+  setKitImageCover,
   updateKit,
   uploadKitImage,
   validKitPrice,
@@ -73,6 +75,12 @@ function itemKey(item) {
   return item.variant_id ?? `new-${item.sku}-${item.label}`
 }
 
+function kitGalleryImages(kit) {
+  if (!kit) return []
+  if (Array.isArray(kit.images)) return kit.images
+  return kit.image ? [kit.image] : []
+}
+
 export default function KitEditor({
   kitId = null,
   userId = null,
@@ -122,7 +130,8 @@ export default function KitEditor({
   const [pending, setPending] = useState(false)
   const [uploadAlert, setUploadAlert] = useState(null)
   const [uploadBusy, setUploadBusy] = useState(false)
-  const [imageFile, setImageFile] = useState(null)
+  const [galleryBusy, setGalleryBusy] = useState(false)
+  const [photoFiles, setPhotoFiles] = useState([])
   const [uploadOperation, setUploadOperation] = useState(null)
   const imageInput = useRef(null)
   const productRequest = useRef(null)
@@ -520,6 +529,10 @@ export default function KitEditor({
           ? 'Rascunho de kit criado.'
           : 'Kit atualizado.',
       })
+      const pendingPhotos = photoFiles
+      if (pendingPhotos.length > 0) {
+        await uploadPhotoEntries(result.listing.id, pendingPhotos)
+      }
       onChanged?.()
       return result.listing
     }
@@ -607,7 +620,10 @@ export default function KitEditor({
         action === 'publish'
         && !operationOverride
         && !savedRecord
-        && (!kit || (kit.state === 'draft' && dirty))
+        && (
+          !kit
+          || (kit.state === 'draft' && (dirty || photoFiles.length > 0))
+        )
       ) {
         const saved = await sendDraft()
         if (!saved) return
@@ -621,82 +637,185 @@ export default function KitEditor({
     }
   }
 
-  async function handlePhotoUpload(retry = false) {
-    if (uploadBusy || pending) return
-    if (!kit) {
+  async function uploadPhotoEntries(targetKitId, entries) {
+    if (uploadBusy || entries.length === 0) return false
+    setUploadBusy(true)
+    setUploadAlert(null)
+    setUploadOperation(null)
+    let remaining = [...entries]
+    const queue = [...entries].reverse()
+    let okCount = 0
+    for (const entry of queue) {
+      let result
+      try {
+        result = await uploadKitImage(
+          targetKitId, entry.file, entry.operationId,
+        )
+      } catch {
+        result = { kind: 'uncertain', status: 0 }
+      }
+      if (!mounted.current) return false
+      if (result.kind === 'ok') {
+        okCount += 1
+        remaining = remaining.filter(
+          item => item.operationId !== entry.operationId,
+        )
+        setPhotoFiles(current => current.filter(
+          item => item.operationId !== entry.operationId,
+        ))
+        setKit(current => {
+          if (!current) return current
+          const base = kitGalleryImages(current)
+          return {
+            ...current,
+            image: result.image,
+            images: [
+              result.image,
+              ...base.filter(photo => photo.id !== result.image.id),
+            ],
+          }
+        })
+        continue
+      }
+      if (result.kind === 'aborted') {
+        setUploadBusy(false)
+        return false
+      }
+      if (result.kind === 'image_replaced') {
+        setUploadOperation(null)
+        setUploadAlert({
+          tone: 'error',
+          text:
+            'Esta operação já foi substituída pela foto atual. '
+            + 'Revise a foto antes de enviar outra.',
+        })
+        try {
+          const refreshed = await fetchKit(targetKitId)
+          if (refreshed.kind === 'ok' && mounted.current) {
+            setKit(refreshed.listing)
+            onChanged?.()
+          }
+        } catch { /* keep current preview */ }
+        setUploadBusy(false)
+        return false
+      }
+      if (
+        ['uncertain', 'timeout', 'network', 'invalid_response'].includes(
+          result.kind,
+        )
+      ) {
+        setUploadOperation({ kitId: targetKitId, entries: remaining })
+        setUploadAlert({
+          tone: 'error',
+          text:
+            'Não foi possível confirmar o envio. A foto original e a operação '
+            + 'foram preservadas; use “Tentar enviar mesma foto” para repetir '
+            + 'exatamente a mesma operação.',
+        })
+        setUploadBusy(false)
+        return false
+      }
+      const text = result.fields
+        ? Object.values(result.fields).flat().join(' ')
+        : adminErrorMessage(result.kind)
       setUploadAlert({
         tone: 'error',
-        text: 'Salve o rascunho antes de enviar a foto.',
+        text: text || 'Não foi possível enviar a foto.',
       })
-      return
+      setUploadOperation(null)
+      if (result.kind !== 'validation') {
+        remaining = remaining.filter(
+          item => item.operationId !== entry.operationId,
+        )
+        setPhotoFiles(current => current.filter(
+          item => item.operationId !== entry.operationId,
+        ))
+      }
+      setUploadBusy(false)
+      return false
     }
-    const file = retry && uploadOperation
-      ? imageFile ?? uploadOperation.file
-      : imageFile
-    if (!file) {
+    if (imageInput.current) imageInput.current.value = ''
+    setUploadOperation(null)
+    setUploadAlert({
+      tone: 'success',
+      text: okCount > 1 ? 'Fotos do kit enviadas.' : 'Foto do kit enviada.',
+    })
+    onChanged?.()
+    setUploadBusy(false)
+    return true
+  }
+
+  async function handlePhotoUpload(retry = false) {
+    if (uploadBusy || galleryBusy || pending) return
+    if (retry && uploadOperation) {
+      const targetId = uploadOperation.kitId ?? kit?.id
+      if (targetId) {
+        return uploadPhotoEntries(targetId, uploadOperation.entries)
+      }
+    }
+    if (photoFiles.length === 0) {
       setUploadAlert({
         tone: 'error',
         text: 'Selecione uma foto para o kit.',
       })
       return
     }
-    const operationId = retry && uploadOperation
-      ? uploadOperation.operationId
-      : newOperationId()
-    setUploadOperation({ operationId, file })
-    setUploadBusy(true)
+    if (!kit) {
+      setUploadAlert({
+        tone: 'success',
+        text: photoFiles.length > 1
+          ? 'As fotos serão enviadas ao salvar o rascunho.'
+          : 'A foto será enviada ao salvar o rascunho.',
+      })
+      return
+    }
+    return uploadPhotoEntries(kit.id, photoFiles)
+  }
+
+  async function handlePhotoMutation(kind, assetId) {
+    if (uploadBusy || galleryBusy || blocked || !kit) return
+    setGalleryBusy(true)
     setUploadAlert(null)
     let result
     try {
-      result = await uploadKitImage(kit.id, file, operationId)
+      result = kind === 'cover'
+        ? await setKitImageCover(kit.id, assetId)
+        : await removeKitImage(kit.id, assetId)
     } catch {
-      result = { kind: 'uncertain', status: 0 }
+      result = { kind: 'network', status: 0 }
     }
     if (!mounted.current) return
-    setUploadBusy(false)
+    setGalleryBusy(false)
     if (result.kind === 'ok') {
-      setUploadOperation(null)
-      setImageFile(null)
-      if (imageInput.current) imageInput.current.value = ''
-      setKit(current => ({ ...current, image: result.image }))
-      setUploadAlert({ tone: 'success', text: 'Foto do kit enviada.' })
+      setKit(current => (
+        current
+          ? { ...current, image: result.cover ?? null, images: result.images }
+          : current
+      ))
+      setUploadAlert({
+        tone: 'success',
+        text: kind === 'cover'
+          ? 'Capa do kit atualizada.'
+          : 'Foto do kit removida.',
+      })
       onChanged?.()
-      return
-    }
-    if (result.kind === 'image_replaced') {
-      setUploadOperation(null)
-      setUploadAlert({
-        tone: 'error',
-        text:
-          'Esta operação já foi substituída pela foto atual. '
-          + 'Revise a foto antes de enviar outra.',
-      })
-      try {
-        const refreshed = await fetchKit(kit.id)
-        if (refreshed.kind === 'ok') {
-          setKit(refreshed.listing)
-          onChanged?.()
-        }
-      } catch { /* keep current preview */ }
-      return
-    }
-    if (
-      ['uncertain', 'timeout', 'network', 'invalid_response'].includes(result.kind)
-    ) {
-      setUploadAlert({
-        tone: 'error',
-        text:
-          'Não foi possível confirmar o envio. A foto original e a operação '
-          + 'foram preservadas; use “Tentar enviar mesma foto” para repetir '
-          + 'exatamente a mesma operação.',
-      })
       return
     }
     const text = result.fields
       ? Object.values(result.fields).flat().join(' ')
       : adminErrorMessage(result.kind)
-    setUploadAlert({ tone: 'error', text: text || 'Não foi possível enviar a foto.' })
-    if (result.kind !== 'validation') setUploadOperation(null)
+    setUploadAlert({
+      tone: 'error',
+      text: text || 'Não foi possível atualizar as fotos do kit.',
+    })
+  }
+
+  function handleSetCover(assetId) {
+    return handlePhotoMutation('cover', assetId)
+  }
+
+  function handleRemovePhoto(assetId) {
+    return handlePhotoMutation('remove', assetId)
   }
 
   async function reconcile() {
@@ -805,6 +924,7 @@ export default function KitEditor({
   const editable = !kit || kit.state === 'draft'
   const blocked = pending || Boolean(uncertain)
   const image = kit?.image ?? null
+  const images = kitGalleryImages(kit)
   const currentCategory = categories.find(
     item => String(item.id) === String(form.category),
   )
@@ -944,24 +1064,107 @@ export default function KitEditor({
             <span>Sem foto</span>
           )}
         </div>
+        {images.length > 1 && (
+          <ul className="kit-photo-gallery" aria-label="Fotos do kit">
+            {images.map(photo => {
+              const isCover = photo.id === image?.id
+              return (
+                <li key={photo.id}>
+                  <div className="kit-photo-gallery__thumb">
+                    <img
+                      src={photo.url}
+                      alt=""
+                      width={photo.width}
+                      height={photo.height}
+                    />
+                  </div>
+                  <div className="account-actions">
+                    {!isCover && (
+                      <button
+                        className="account-secondary"
+                        type="button"
+                        onClick={() => handleSetCover(photo.id)}
+                        disabled={uploadBusy || galleryBusy || blocked}
+                      >
+                        Definir capa
+                      </button>
+                    )}
+                    <button
+                      className="account-secondary"
+                      type="button"
+                      onClick={() => handleRemovePhoto(photo.id)}
+                      disabled={uploadBusy || galleryBusy || blocked}
+                    >
+                      Remover foto
+                    </button>
+                  </div>
+                </li>
+              )
+            })}
+          </ul>
+        )}
+        {images.length === 1 && (
+          <div className="account-actions">
+            <button
+              className="account-secondary"
+              type="button"
+              onClick={() => handleRemovePhoto(images[0].id)}
+              disabled={uploadBusy || galleryBusy || blocked}
+            >
+              Remover foto
+            </button>
+          </div>
+        )}
         <label htmlFor="kit-photo-input">Foto do kit</label>
         <input
           ref={imageInput}
           id="kit-photo-input"
           type="file"
+          multiple
           accept="image/png,image/jpeg,image/webp"
           onChange={event => {
-            setImageFile(event.target.files?.[0] ?? null)
+            const selected = Array.from(event.target.files ?? []).map(file => ({
+              file,
+              operationId: newOperationId(),
+            }))
+            if (selected.length > 0) {
+              setPhotoFiles(current => [...current, ...selected])
+            }
+            event.target.value = ''
             setUploadAlert(null)
           }}
-          disabled={uploadBusy || !editable}
+          disabled={uploadBusy || galleryBusy || blocked}
         />
+        {photoFiles.length > 0 && (
+          <ul className="kit-photo-pending" aria-label="Fotos selecionadas">
+            {photoFiles.map(item => (
+              <li key={item.operationId}>
+                <span>{item.file.name}</span>
+                <button
+                  className="account-secondary"
+                  type="button"
+                  onClick={() => setPhotoFiles(current => current.filter(
+                    entry => entry.operationId !== item.operationId,
+                  ))}
+                  disabled={uploadBusy || galleryBusy || blocked}
+                >
+                  Remover selecionada
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
         <div className="account-actions">
           <button
             className="account-secondary"
             type="button"
             onClick={() => handlePhotoUpload(false)}
-            disabled={uploadBusy || !imageFile || !kit || !editable}
+            disabled={
+              uploadBusy
+              || galleryBusy
+              || photoFiles.length === 0
+              || blocked
+            }
           >
             {uploadBusy ? 'Enviando…' : 'Enviar foto'}
           </button>
@@ -970,12 +1173,16 @@ export default function KitEditor({
               className="account-secondary"
               type="button"
               onClick={() => handlePhotoUpload(true)}
-              disabled={uploadBusy}
+              disabled={uploadBusy || galleryBusy}
             >
               Tentar enviar mesma foto
             </button>
           )}
         </div>
+        <p className="field-hint">
+          JPEG, PNG ou WebP · até 10 MB · até 8 fotos.
+          {!kit ? ' A foto selecionada será enviada ao salvar o rascunho.' : ''}
+        </p>
       </section>
 
       <section className="kit-editor__section" aria-labelledby="kit-items-title">

@@ -32,6 +32,7 @@ export default function ListingDetail() {
   const [failedMedia, setFailedMedia] = useState(null)
   const [loadedThumbs, setLoadedThumbs] = useState({})
   const [failedThumbs, setFailedThumbs] = useState({})
+  const [selectedMedia, setSelectedMedia] = useState(null)
 
   useEffect(() => {
     const updateHeader = () => {
@@ -59,6 +60,7 @@ export default function ListingDetail() {
         if (controller.signal.aborted) return
         if (result.kind === 'ok') {
           setState({ status: 'ready', listing: result.listing, error: null })
+          setSelectedMedia(null)
           setSelected(current => {
             if (
               result.listing.kind === 'kit'
@@ -139,9 +141,28 @@ export default function ListingDetail() {
     && !variant.sold_out
     && !listing.sold_out
   )
-  const media = isKit
-    ? listing.image
-    : (variant?.image ?? listing.product?.image)
+  const listingImages = Array.isArray(listing.images)
+    ? listing.images
+    : (listing.image ? [listing.image] : [])
+  const productImages = Array.isArray(listing.images)
+    ? listing.images
+    : (listing.product?.image ? [listing.product.image] : [])
+  const galleryItems = []
+  if (!isKit && variant?.image) galleryItems.push(variant.image)
+  for (const item of (isKit ? listingImages : productImages)) {
+    if (
+      item
+      && item.url
+      && !galleryItems.some(existing => existing.url === item.url)
+    ) {
+      galleryItems.push(item)
+    }
+  }
+  const selectedGalleryItem = selectedMedia
+    ? galleryItems.find(item => item.url === selectedMedia)
+    : null
+  const media = selectedGalleryItem
+    ?? (isKit ? (galleryItems[0] ?? listing.image) : (variant?.image ?? galleryItems[0] ?? listing.product?.image))
   const mediaLoaded = Boolean(media) && loadedMedia === media.url
   const mediaFailed = Boolean(media) && failedMedia === media.url
 
@@ -188,6 +209,36 @@ export default function ListingDetail() {
             </>
           ) : 'Sem foto'}
         </div>
+        {galleryItems.length > 1 && (
+          <div
+            className="listing-gallery-thumbs"
+            role="group"
+            aria-label="Fotos do anúncio"
+          >
+            {galleryItems.map((item, index) => {
+              const isSelected = item.url === media?.url
+              return (
+                <button
+                  key={item.url}
+                  type="button"
+                  className={
+                    `listing-gallery-thumb${isSelected ? ' is-selected' : ''}`
+                  }
+                  aria-label={`Ver foto ${index + 1}`}
+                  aria-pressed={isSelected}
+                  onClick={() => setSelectedMedia(item.url)}
+                >
+                  <img
+                    src={item.url}
+                    alt=""
+                    width={item.width}
+                    height={item.height}
+                  />
+                </button>
+              )
+            })}
+          </div>
+        )}
         <div className="listing-info">
           {!isKit && variants.length > 0 && (
             <fieldset className="listing-variants">
@@ -208,7 +259,10 @@ export default function ListingDetail() {
                         ].filter(Boolean).join(' ') || undefined
                       }
                       aria-pressed={item.id === variant?.id}
-                      onClick={() => setSelected(item.id)}
+                      onClick={() => {
+                        setSelected(item.id)
+                        setSelectedMedia(null)
+                      }}
                     >
                       <span className="listing-variant-main">
                         {image && !thumbFailed ? (

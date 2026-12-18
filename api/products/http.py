@@ -7,6 +7,7 @@ from django.urls import reverse
 
 from accounts.views import private_json
 
+from .gallery import active_gallery_assets
 from .selectors import product_category_node
 from .services import ProductValidationError, normalize_base_price
 
@@ -341,6 +342,23 @@ def product_image_url(product):
     return f"{reverse('products_management:image', args=[product.pk])}?v={product.image_id}"
 
 
+def product_image_asset_url(product, asset):
+    return (
+        f"{reverse('products_management:image', args=[product.pk])}"
+        f"?v={asset.pk}"
+    )
+
+
+def product_gallery_payload(product):
+    assets = getattr(product, "active_gallery", None)
+    if assets is None:
+        assets = active_gallery_assets(product)
+    return [
+        image_payload(asset, product_image_asset_url(product, asset))
+        for asset in assets
+    ]
+
+
 def variant_image_url(product_id, variant):
     if variant.image_id is None:
         return None
@@ -382,6 +400,7 @@ def serialize_product(product, *, nodes=None, variants=None):
         "description": product.description,
         "category": _category_payload(node),
         "image": image_payload(product.image, product_image_url(product)),
+        "images": product_gallery_payload(product),
         "is_active": product.is_active,
         "variant_count": (
             variant_count

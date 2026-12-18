@@ -54,6 +54,16 @@ urlpatterns = [
         name="kit_image",
     ),
     path(
+        "kits/<int:listing_id>/images/",
+        views.ManagementKitGalleryView.as_view(),
+        name="kit_gallery",
+    ),
+    path(
+        "kits/<int:listing_id>/images/<int:asset_id>/",
+        views.ManagementKitGalleryImageView.as_view(),
+        name="kit_gallery_image",
+    ),
+    path(
         "kits/<int:listing_id>/",
         views.ManagementKitDetailView.as_view(),
         name="kit_detail",

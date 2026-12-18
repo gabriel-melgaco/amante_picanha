@@ -2,12 +2,23 @@ from django.db.models import Count, Prefetch
 
 from categories.selectors import category_node, load_category_nodes
 
-from .models import Product, StockMovement, Variant
+from .models import ImageAsset, Product, StockMovement, Variant
+
+
+def _gallery_prefetch():
+    return Prefetch(
+        "image_assets",
+        queryset=ImageAsset.objects.filter(position__isnull=False).order_by(
+            "position", "pk"
+        ),
+        to_attr="active_gallery",
+    )
 
 
 def product_list_queryset():
     return (
         Product.objects.select_related("category", "image")
+        .prefetch_related(_gallery_prefetch())
         .annotate(variant_count=Count("variants", distinct=True))
         .order_by("name", "pk")
     )
@@ -17,12 +28,13 @@ def product_detail(product_id):
     return (
         Product.objects.select_related("category", "image")
         .prefetch_related(
+            _gallery_prefetch(),
             Prefetch(
                 "variants",
                 queryset=Variant.objects.select_related("image").order_by(
                     "sku", "pk"
                 ),
-            )
+            ),
         )
         .filter(pk=product_id)
         .first()

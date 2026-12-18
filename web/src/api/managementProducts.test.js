@@ -2,12 +2,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetAuthApiForTests } from './accounts.js'
 import {
   ENDPOINTS,
+  addProductImage,
   createProduct,
   createVariant,
   fetchMovements,
   fetchProducts,
   newOperationId,
   recordMovement,
+  removeProductImage,
+  setProductImageCover,
   updateVariant,
   uploadProductImage,
   uploadVariantImage,
@@ -450,5 +453,64 @@ describe('managementProducts API', () => {
     expect(newOperationId()).toMatch(
       /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
     )
+  })
+})
+
+describe('product gallery API', () => {
+  const galleryImage = { ...image, id: 9, url: '/api/management/products/1/image/?v=9' }
+  const gallery = {
+    images: [image, galleryImage],
+    cover: image,
+    image: { ...galleryImage, operation_id: '11111111-1111-4111-8111-111111111111' },
+  }
+
+  it('adds a product gallery image as multipart', async () => {
+    queueCsrf()
+    fetchMock.mockResolvedValueOnce(jsonResponse(gallery))
+    const file = new File(['x'], 'x.png', { type: 'image/png' })
+    const result = await addProductImage(
+      1, file, '11111111-1111-4111-8111-111111111111',
+    )
+    expect(result.kind).toBe('ok')
+    expect(result.images).toHaveLength(2)
+    expect(result.cover.id).toBe(7)
+    const [url, options] = fetchMock.mock.calls[1]
+    expect(url).toBe(ENDPOINTS.productGallery(1))
+    expect(options.method).toBe('POST')
+    expect(options.body).toBeInstanceOf(FormData)
+    expect(options.body.get('operation_id')).toBe(
+      '11111111-1111-4111-8111-111111111111',
+    )
+  })
+
+  it('sets cover and removes a product gallery image', async () => {
+    queueCsrf()
+    fetchMock.mockResolvedValueOnce(jsonResponse({ ...gallery, cover: galleryImage, image: galleryImage }))
+    const cover = await setProductImageCover(1, 9)
+    expect(cover.kind).toBe('ok')
+    expect(cover.cover.id).toBe(9)
+    expect(fetchMock.mock.calls[1][0]).toBe(ENDPOINTS.productGalleryImage(1, 9))
+    expect(fetchMock.mock.calls[1][1].method).toBe('PATCH')
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({ cover: true })
+
+    resetAuthApiForTests()
+    queueCsrf()
+    fetchMock.mockResolvedValueOnce(jsonResponse({
+      images: [image], cover: image, image,
+    }))
+    const removed = await removeProductImage(1, 9)
+    expect(removed.kind).toBe('ok')
+    expect(removed.images).toHaveLength(1)
+    expect(fetchMock.mock.calls[3][0]).toBe(ENDPOINTS.productGalleryImage(1, 9))
+    expect(fetchMock.mock.calls[3][1].method).toBe('DELETE')
+  })
+
+  it('rejects a gallery response with an invalid image list', async () => {
+    queueCsrf()
+    fetchMock.mockResolvedValueOnce(jsonResponse({ images: null, cover: null, image: null }))
+    const file = new File(['x'], 'x.png', { type: 'image/png' })
+    await expect(
+      addProductImage(1, file, '11111111-1111-4111-8111-111111111111'),
+    ).resolves.toEqual({ kind: 'invalid_response', status: 200 })
   })
 })

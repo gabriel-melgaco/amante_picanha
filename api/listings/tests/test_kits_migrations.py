@@ -21,6 +21,7 @@ MIGRATION_0006 = ("listings", "0006_listing_kit_integrity")
 MIGRATION_0007 = ("listings", "0007_listing_kit_child_locking")
 MIGRATION_0008 = ("listings", "0008_kit_publication")
 PRODUCT_KIT_MIGRATION = ("products", "0003_imageasset_kit")
+IMAGE_POSITION_MIGRATION = ("products", "0004_imageasset_position")
 
 
 class KitFieldsMigrationTests(TransactionTestCase):
@@ -85,7 +86,7 @@ class KitFieldsMigrationTests(TransactionTestCase):
             self.assertEqual(copied.resulting_version, 3)
         finally:
             restore = MigrationExecutor(connection)
-            restore.migrate([MIGRATION_0008, PRODUCT_KIT_MIGRATION])
+            restore.migrate([MIGRATION_0008, PRODUCT_KIT_MIGRATION, IMAGE_POSITION_MIGRATION])
 
 
 class KitChildLockingMigrationTests(TransactionTestCase):
@@ -176,7 +177,7 @@ class KitChildLockingMigrationTests(TransactionTestCase):
                     "('single-mig-limpo', 'kit-mig-limpo')"
                 )
             restore = MigrationExecutor(connection)
-            restore.migrate([MIGRATION_0008, PRODUCT_KIT_MIGRATION])
+            restore.migrate([MIGRATION_0008, PRODUCT_KIT_MIGRATION, IMAGE_POSITION_MIGRATION])
 
     def test_incompatible_existing_children_abort_without_changing_data(self):
         executor = MigrationExecutor(connection)
@@ -273,4 +274,4 @@ class KitChildLockingMigrationTests(TransactionTestCase):
                     [list(slugs)],
                 )
             restore = MigrationExecutor(connection)
-            restore.migrate([MIGRATION_0008, PRODUCT_KIT_MIGRATION])
+            restore.migrate([MIGRATION_0008, PRODUCT_KIT_MIGRATION, IMAGE_POSITION_MIGRATION])

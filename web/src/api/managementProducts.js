@@ -15,6 +15,10 @@ export const ENDPOINTS = {
     `/api/management/products/${productId}/variants/${variantId}/movements/`
   ),
   productImage: id => `/api/management/products/${id}/image/`,
+  productGallery: id => `/api/management/products/${id}/images/`,
+  productGalleryImage: (productId, assetId) => (
+    `/api/management/products/${productId}/images/${assetId}/`
+  ),
   variantImage: (productId, variantId) => (
     `/api/management/products/${productId}/variants/${variantId}/image/`
   ),
@@ -238,6 +242,10 @@ function validProduct(product) {
     && typeof product.description === 'string'
     && validCategory(product.category)
     && validImage(product.image)
+    && (
+      product.images === undefined
+      || (Array.isArray(product.images) && product.images.every(validImage))
+    )
     && typeof product.is_active === 'boolean'
     && Number.isInteger(product.variant_count)
     && product.variant_count >= 0
@@ -479,6 +487,101 @@ async function uploadImage(path, file, operationId, { signal } = {}) {
     return { kind: 'invalid_response', status: result.status }
   }
   return failure(result)
+}
+
+function validGalleryResponse(data) {
+  return Boolean(
+    data
+    && Array.isArray(data.images)
+    && data.images.every(validImage)
+    && validImage(data.cover ?? null)
+    && validImage(data.image ?? null)
+  )
+}
+
+async function uploadGalleryImage(path, file, operationId, { signal } = {}) {
+  const csrf = await ensureCsrfToken()
+  if (!csrf.ok) {
+    if (csrf.kind === 'network' || csrf.kind === 'timeout') {
+      return { kind: 'network', status: 0 }
+    }
+    return csrf
+  }
+  const form = new FormData()
+  form.append('image', file)
+  form.append('operation_id', operationId)
+  const result = await requestJson(path, {
+    method: 'POST',
+    body: form,
+    signal,
+    headers: { 'X-CSRFToken': csrf.token },
+  })
+  const mapped = writeFailure(result)
+  if (mapped.kind) return mapped
+  if (result.ok) {
+    if (
+      validGalleryResponse(result.data)
+      && result.data.image?.operation_id === operationId
+    ) {
+      return {
+        kind: 'ok',
+        status: result.status,
+        image: result.data.image,
+        cover: result.data.cover,
+        images: result.data.images,
+      }
+    }
+    return { kind: 'invalid_response', status: result.status }
+  }
+  return failure(result)
+}
+
+async function galleryMutation(path, method, payload, { signal } = {}) {
+  const result = await mutate(path, method, payload, { signal })
+  if (result.kind) return result
+  if (result.ok) {
+    if (validGalleryResponse(result.data)) {
+      return {
+        kind: 'ok',
+        status: result.status,
+        image: result.data.image,
+        cover: result.data.cover,
+        images: result.data.images,
+      }
+    }
+    return { kind: 'invalid_response', status: result.status }
+  }
+  return failure(result)
+}
+
+export async function addProductImage(
+  productId, file, operationId, { signal } = {},
+) {
+  return uploadGalleryImage(
+    ENDPOINTS.productGallery(productId), file, operationId, { signal },
+  )
+}
+
+export async function setProductImageCover(
+  productId, assetId, { signal } = {},
+) {
+  return galleryMutation(
+    ENDPOINTS.productGalleryImage(productId, assetId),
+    'PATCH',
+    { cover: true },
+    { signal },
+  )
+}
+
+export async function removeProductImage(
+  productId, assetId, { signal } = {},
+) {
+  return galleryMutation(
+    ENDPOINTS.productGalleryImage(productId, assetId),
+    'DELETE',
+    undefined,
+    { signal },
+  )
 }
 
 export async function uploadProductImage(

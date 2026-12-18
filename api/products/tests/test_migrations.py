@@ -9,6 +9,7 @@ from products.models import ImageAsset, Product, Variant
 INITIAL = ("products", "0001_initial")
 BASE_PRICE = ("products", "0002_variant_base_price")
 PRODUCT_KIT = ("products", "0003_imageasset_kit")
+IMAGE_POSITION_MIGRATION = ("products", "0004_imageasset_position")
 
 
 class ProductMigrationTests(TestCase):
@@ -141,4 +142,77 @@ class VariantBasePriceMigrationTests(TransactionTestCase):
             )
         finally:
             restore = MigrationExecutor(connection)
-            restore.migrate([PRODUCT_KIT])
+            restore.migrate([PRODUCT_KIT, IMAGE_POSITION_MIGRATION])
+
+
+class GalleryPositionMigrationTests(TransactionTestCase):
+    def test_current_covers_get_position_zero_and_old_assets_stay_out(self):
+        executor = MigrationExecutor(connection)
+        try:
+            executor.migrate([PRODUCT_KIT])
+            old_apps = executor.loader.project_state([PRODUCT_KIT]).apps
+            Category = old_apps.get_model("categories", "Category")
+            OldProduct = old_apps.get_model("products", "Product")
+            OldListing = old_apps.get_model("listings", "Listing")
+            OldImageAsset = old_apps.get_model("products", "ImageAsset")
+
+            category = Category.objects.create(
+                name="Facas", slug="facas-migracao-galeria"
+            )
+            product = OldProduct.objects.create(
+                name="Faca Galeria", category=category
+            )
+            current = OldImageAsset.objects.create(
+                operation_id=uuid.uuid4(),
+                product=product,
+                storage_key="products/current.png",
+                content_type="image/png",
+                byte_size=10,
+                width=1,
+                height=1,
+                sha256="c" * 64,
+            )
+            replaced = OldImageAsset.objects.create(
+                operation_id=uuid.uuid4(),
+                product=product,
+                storage_key="products/replaced.png",
+                content_type="image/png",
+                byte_size=10,
+                width=1,
+                height=1,
+                sha256="r" * 64,
+            )
+            product.image_id = current.pk
+            product.save(update_fields=["image"])
+            kit = OldListing.objects.create(
+                product=None,
+                kind="kit",
+                kit_title="Kit Galeria",
+                kit_description="",
+                kit_category=category,
+                kit_price="199.90",
+                slug="kit-migracao-galeria",
+            )
+            kit_image = OldImageAsset.objects.create(
+                operation_id=uuid.uuid4(),
+                kit=kit,
+                storage_key="kits/current.png",
+                content_type="image/png",
+                byte_size=10,
+                width=1,
+                height=1,
+                sha256="k" * 64,
+            )
+            kit.image_id = kit_image.pk
+            kit.save(update_fields=["image"])
+
+            forward = MigrationExecutor(connection)
+            forward.migrate([IMAGE_POSITION_MIGRATION])
+            self.assertEqual(ImageAsset.objects.get(pk=current.pk).position, 0)
+            self.assertEqual(ImageAsset.objects.get(pk=kit_image.pk).position, 0)
+            self.assertIsNone(ImageAsset.objects.get(pk=replaced.pk).position)
+        finally:
+            restore = MigrationExecutor(connection)
+            restore.migrate(
+                restore.loader.graph.leaf_nodes()
+            )

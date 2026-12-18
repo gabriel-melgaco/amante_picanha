@@ -104,6 +104,8 @@ class ImageAsset(models.Model):
     """
 
     operation_id = models.UUIDField(unique=True)
+    # Non-null position marks an active photo in the owner's gallery.
+    position = models.PositiveIntegerField(null=True, blank=True)
     product = models.ForeignKey(
         Product,
         null=True,

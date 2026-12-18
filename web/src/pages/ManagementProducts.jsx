@@ -2,15 +2,20 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useAuth } from '../auth/useAuth.js'
 import { fetchManagedCategories } from '../api/categories.js'
 import {
+  addProductImage,
   createProduct,
   fetchProduct,
   fetchProducts,
+  newOperationId,
+  removeProductImage,
+  setProductImageCover,
   updateProduct,
   uploadProductImage,
 } from '../api/managementProducts.js'
 import AuthAlert from '../components/AuthAlert.jsx'
 import FormField from '../components/FormField.jsx'
 import ProductEditorModal from '../components/ProductEditorModal.jsx'
+import ImageGalleryField from '../components/ImageGalleryField.jsx'
 import ProductImageField from '../components/ProductImageField.jsx'
 import ProductVariants from '../components/ProductVariants.jsx'
 import { adminErrorMessage, fieldText } from '../components/managementMessages.js'
@@ -73,6 +78,8 @@ export default function ManagementProducts() {
   const [formErrors, setFormErrors] = useState({})
   const [modalTab, setModalTab] = useState('product')
   const [pending, setPending] = useState(false)
+  const [galleryPending, setGalleryPending] = useState([])
+  const [galleryBusy, setGalleryBusy] = useState(false)
   const [selectedId, setSelectedId] = useState(null)
   const [selected, setSelected] = useState(null)
   const [selectedStatus, setSelectedStatus] = useState('idle')
@@ -266,6 +273,7 @@ export default function ManagementProducts() {
     })
     setFormErrors({})
     setAlert(null)
+    setGalleryPending([])
     setModalTab(tab)
     if (selectedIdRef.current === product.id) {
       refreshSelectedNow()
@@ -293,6 +301,7 @@ export default function ManagementProducts() {
     })
     setFormErrors({})
     setAlert(null)
+    setGalleryPending([])
     setModalTab('product')
     imageEpoch.current += 1
     selectedIdRef.current = null
@@ -303,11 +312,12 @@ export default function ManagementProducts() {
   }
 
   function closeForm() {
-    if (pending) return
+    if (pending || galleryBusy) return
     formToken.current = 0
     focusErrors.current = false
     setForm(null)
     setFormErrors({})
+    setGalleryPending([])
     setModalTab('product')
   }
 
@@ -323,7 +333,7 @@ export default function ManagementProducts() {
 
   async function handleSubmit(event) {
     event.preventDefault()
-    if (!form || pending) return
+    if (!form || pending || galleryBusy) return
 
     const errors = {}
     if (!form.name.trim()) errors.name = 'Informe o nome do produto.'
@@ -356,19 +366,52 @@ export default function ManagementProducts() {
     setPending(false)
 
     if (result.kind === 'ok') {
+      const created = result.product
+      const pendingPhotos = galleryPending
+      const wasEdit = Boolean(form.id)
+      if (pendingPhotos.length > 0) {
+        setForm(current => (current ? { ...current, id: created.id } : current))
+        setFormErrors({})
+        setModalTab('product')
+        imageEpoch.current += 1
+        selectedIdRef.current = created.id
+        setSelected(created)
+        setSelectedId(created.id)
+        setSelectedStatus('ready')
+        setSelectedError(null)
+        const uploaded = await uploadGalleryPending(
+          created.id, pendingPhotos, { successText: null },
+        )
+        if (!mounted.current) return
+        if (uploaded) {
+          formToken.current = 0
+          setForm(null)
+          setFormErrors({})
+          setGalleryPending([])
+          setModalTab('product')
+          setAlert({
+            tone: 'success',
+            text: wasEdit ? 'Produto atualizado.' : 'Produto criado.',
+          })
+          reload()
+        } else {
+          reload()
+        }
+        return
+      }
       formToken.current = 0
       setForm(null)
       setFormErrors({})
       setModalTab('product')
       imageEpoch.current += 1
-      selectedIdRef.current = result.product.id
-      setSelected(result.product)
-      setSelectedId(result.product.id)
+      selectedIdRef.current = created.id
+      setSelected(created)
+      setSelectedId(created.id)
       setSelectedStatus('ready')
       setSelectedError(null)
       setAlert({
         tone: 'success',
-        text: form.id ? 'Produto atualizado.' : 'Produto criado.',
+        text: wasEdit ? 'Produto atualizado.' : 'Produto criado.',
       })
       reload()
       return
@@ -572,14 +615,166 @@ export default function ManagementProducts() {
       && imageEpoch.current === epoch
       && selectedIdRef.current === requestedId
     ) {
-      setSelected(current => (
-        current && current.id === requestedId
-          ? { ...current, image: result.image }
-          : current
-      ))
+      setSelected(current => {
+        if (!current || current.id !== requestedId) return current
+        const base = current.images ?? (current.image ? [current.image] : [])
+        return {
+          ...current,
+          image: result.image,
+          images: [
+            result.image,
+            ...base.filter(item => item.id !== result.image.id),
+          ],
+        }
+      })
       reload()
     }
     return result
+  }
+
+  function addGalleryFiles(files) {
+    const entries = files.map(file => ({
+      file,
+      operationId: newOperationId(),
+    }))
+    if (entries.length > 0) {
+      setGalleryPending(current => [...current, ...entries])
+      setAlert(null)
+    }
+  }
+
+  function removeGalleryPending(index) {
+    setGalleryPending(current => current.filter((_, position) => position !== index))
+  }
+
+  function galleryFailureText(result) {
+    if (result.fields) {
+      return Object.values(result.fields).flat().join(' ')
+    }
+    return adminErrorMessage(result.kind)
+  }
+
+  async function uploadGalleryPending(
+    targetProductId, entries, { successText = '' } = {},
+  ) {
+    if (galleryBusy || entries.length === 0 || !targetProductId) return false
+    setGalleryBusy(true)
+    setAlert(null)
+    let okCount = 0
+    for (const entry of entries) {
+      let result
+      try {
+        result = await addProductImage(
+          targetProductId, entry.file, entry.operationId,
+        )
+      } catch {
+        result = { kind: 'uncertain', status: 0 }
+      }
+      if (!mounted.current) return false
+      if (result.kind === 'ok') {
+        okCount += 1
+        setGalleryPending(current => current.filter(
+          item => item.operationId !== entry.operationId,
+        ))
+        setSelected(current => {
+          if (!current || current.id !== targetProductId) return current
+          return {
+            ...current,
+            image: result.cover ?? null,
+            images: result.images,
+          }
+        })
+        continue
+      }
+      if (result.kind === 'aborted') {
+        setGalleryBusy(false)
+        return false
+      }
+      if (
+        ['uncertain', 'timeout', 'network', 'invalid_response'].includes(
+          result.kind,
+        )
+      ) {
+        setAlert({
+          tone: 'error',
+          text:
+            'Não foi possível confirmar o envio das fotos. As fotos e as '
+            + 'operações originais foram preservadas; tente novamente.',
+        })
+        setGalleryBusy(false)
+        return false
+      }
+      const text = galleryFailureText(result)
+      setAlert({
+        tone: 'error',
+        text: text || 'Não foi possível enviar as fotos.',
+      })
+      if (result.kind !== 'validation') {
+        setGalleryPending(current => current.filter(
+          item => item.operationId !== entry.operationId,
+        ))
+      }
+      setGalleryBusy(false)
+      return false
+    }
+    setGalleryBusy(false)
+    reload()
+    if (successText !== null) {
+      setAlert({
+        tone: 'success',
+        text: successText || (
+          okCount > 1 ? 'Fotos enviadas.' : 'Foto enviada.'
+        ),
+      })
+    }
+    return true
+  }
+
+  async function handleGalleryMutation(kind, assetId) {
+    if (!selected || galleryBusy || pending) return
+    const productId = selected.id
+    setGalleryBusy(true)
+    setAlert(null)
+    let result
+    try {
+      result = kind === 'cover'
+        ? await setProductImageCover(productId, assetId)
+        : await removeProductImage(productId, assetId)
+    } catch {
+      result = { kind: 'network', status: 0 }
+    }
+    if (!mounted.current) return
+    setGalleryBusy(false)
+    if (result.kind === 'ok') {
+      setSelected(current => (
+        current && current.id === productId
+          ? { ...current, image: result.cover ?? null, images: result.images }
+          : current
+      ))
+      setAlert({
+        tone: 'success',
+        text: kind === 'cover' ? 'Capa atualizada.' : 'Foto removida.',
+      })
+      reload()
+      return
+    }
+    setAlert({
+      tone: 'error',
+      text: galleryFailureText(result) || 'Não foi possível atualizar as fotos.',
+    })
+  }
+
+  function handleRemoveProductImage(assetId) {
+    return handleGalleryMutation('remove', assetId)
+  }
+
+  function handleSetProductCover(assetId) {
+    return handleGalleryMutation('cover', assetId)
+  }
+
+  function handleUploadPendingGallery() {
+    if (!selected) return
+    uploadGalleryPending(selected.id, galleryPending, {})
   }
 
   async function refreshProductImage() {
@@ -860,7 +1055,7 @@ export default function ManagementProducts() {
           onTab={setModalTab}
           showVariantsTab={Boolean(form.id)}
           onClose={closeForm}
-          closeDisabled={pending}
+          closeDisabled={pending || galleryBusy}
           alert={alert}
           productPanel={(
             <>
@@ -886,17 +1081,51 @@ export default function ManagementProducts() {
                     </>
                   )}
                   {selectedStatus === 'ready' && selected && (
-                    <ProductImageField
-                      id="product-image"
-                      label={`Imagem de ${selected.name}`}
-                      image={selected.image}
-                      disabled={pending}
-                      recoveryKey={imageRecoveryKey(user?.id, selected.id)}
-                      onUpload={uploadImage}
-                      onRefresh={refreshProductImage}
-                    />
+                    <>
+                      <ProductImageField
+                        id="product-image"
+                        label={`Imagem de ${selected.name}`}
+                        image={selected.image}
+                        disabled={pending}
+                        recoveryKey={imageRecoveryKey(user?.id, selected.id)}
+                        onUpload={uploadImage}
+                        onRefresh={refreshProductImage}
+                      />
+                      <ImageGalleryField
+                        id="product-gallery"
+                        label={`Galeria de ${selected.name}`}
+                        images={
+                          selected.images
+                          ?? (selected.image ? [selected.image] : [])
+                        }
+                        coverId={selected.image?.id ?? null}
+                        pendingFiles={galleryPending}
+                        disabled={pending}
+                        busy={galleryBusy}
+                        onAddFiles={addGalleryFiles}
+                        onRemovePending={removeGalleryPending}
+                        onUpload={handleUploadPendingGallery}
+                        onRemoveImage={handleRemoveProductImage}
+                        onSetCover={handleSetProductCover}
+                        hint="Até 8 fotos. A primeira é a capa."
+                      />
+                    </>
                   )}
                 </>
+              )}
+              {!form.id && (
+                <ImageGalleryField
+                  id="product-gallery-new"
+                  label="Fotos do produto"
+                  images={[]}
+                  pendingFiles={galleryPending}
+                  disabled={pending}
+                  busy={galleryBusy}
+                  canUpload={false}
+                  onAddFiles={addGalleryFiles}
+                  onRemovePending={removeGalleryPending}
+                  hint="Até 8 fotos. Elas serão enviadas ao criar o produto."
+                />
               )}
               <form
                 className="account-form category-form product-form"

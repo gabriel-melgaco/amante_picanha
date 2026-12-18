@@ -5,6 +5,7 @@ from categories.selectors import (
     load_category_nodes,
     public_category_nodes,
 )
+from products.models import ImageAsset
 
 from .models import (
     Listing,
@@ -60,6 +61,16 @@ def is_publicly_eligible(listing, category_nodes=None):
     return True
 
 
+def _gallery_prefetch():
+    return Prefetch(
+        "image_assets",
+        queryset=ImageAsset.objects.filter(position__isnull=False).order_by(
+            "position", "pk"
+        ),
+        to_attr="active_gallery",
+    )
+
+
 def _detail_queryset(queryset):
     return queryset.select_related(
         "product",
@@ -68,6 +79,14 @@ def _detail_queryset(queryset):
         "kit_category",
         "image",
     ).prefetch_related(
+        _gallery_prefetch(),
+        Prefetch(
+            "product__image_assets",
+            queryset=ImageAsset.objects.filter(position__isnull=False).order_by(
+                "position", "pk"
+            ),
+            to_attr="active_gallery",
+        ),
         Prefetch(
             "variants",
             queryset=ListingVariant.objects.select_related(
@@ -115,6 +134,7 @@ def management_kit_queryset():
         Listing.objects.filter(kind=Listing.Kind.KIT)
         .select_related("kit_category", "image")
         .prefetch_related(
+            _gallery_prefetch(),
             Prefetch(
                 "kit_items",
                 queryset=ListingKitItem.objects.select_related(

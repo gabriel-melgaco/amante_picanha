@@ -20,6 +20,11 @@ function validImage(image) {
   )
 }
 
+function validImageList(images) {
+  return images === undefined
+    || (Array.isArray(images) && images.every(validImage))
+}
+
 function validPublicCategory(category) {
   return Boolean(
     category
@@ -95,6 +100,7 @@ export function validPublicSummary(listing) {
     && typeof listing.slug === 'string'
     && listing.slug.length > 0
     && typeof listing.featured === 'boolean'
+    && validImageList(listing.images)
     && Number.isInteger(listing.sort_order)
     && listing.sort_order >= 0
     && typeof listing.sold_out === 'boolean'
@@ -166,6 +172,7 @@ export function validPublicDetail(listing) {
       return (
         listing.description === ''
         && listing.image === null
+        && (listing.images === undefined || listing.images.length === 0)
         && listing.price_from === null
         && listing.base_price_from === null
         && listing.discount_percent === null

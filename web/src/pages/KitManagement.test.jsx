@@ -14,6 +14,8 @@ vi.mock('../api/managementKits.js', async importOriginal => {
     createKit: vi.fn(),
     updateKit: vi.fn(),
     runKitAction: vi.fn(),
+    removeKitImage: vi.fn(),
+    setKitImageCover: vi.fn(),
     uploadKitImage: vi.fn(),
     confirmKitCreate: vi.fn(),
     confirmKitUpdate: vi.fn(),
@@ -37,7 +39,9 @@ import {
   createKit,
   fetchKit,
   fetchKits,
+  removeKitImage,
   runKitAction,
+  setKitImageCover,
   uploadKitImage,
 } from '../api/managementKits.js'
 import { fetchManagedCategories } from '../api/categories.js'
@@ -702,5 +706,127 @@ describe('KitManagement', () => {
     expect(
       screen.getByText('Faca — 9 polegadas (FACA-1)'),
     ).toBeInTheDocument()
+  })
+})
+
+describe('KitManagement gallery', () => {
+  const keepImage = {
+    id: 30,
+    operation_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+    url: '/api/management/listings/kits/5/image/?v=30',
+    width: 10,
+    height: 10,
+    content_type: 'image/png',
+    byte_size: 100,
+    created_at: '2026-12-17T12:00:00+00:00',
+  }
+  const newImage = {
+    id: 31,
+    operation_id: OPERATION,
+    url: '/api/management/listings/kits/5/image/?v=31',
+    width: 10,
+    height: 10,
+    content_type: 'image/png',
+    byte_size: 100,
+    created_at: '2026-12-17T12:00:00+00:00',
+  }
+
+  it('allows changing the photo of a published kit', async () => {
+    const published = {
+      ...kit,
+      state: 'published',
+      editable: false,
+      image: keepImage,
+      images: [keepImage],
+    }
+    fetchKits.mockResolvedValue(page([published]))
+    fetchKit.mockResolvedValue({ kind: 'ok', status: 200, listing: published })
+    uploadKitImage.mockResolvedValue({
+      kind: 'ok', status: 200, image: newImage,
+    })
+    const user = userEvent.setup()
+    render(<KitManagement userId={1} />)
+    await screen.findByText('Kit Churrasco')
+    await user.click(screen.getByRole('button', { name: 'Editar' }))
+    await screen.findByLabelText('Título')
+
+    const input = screen.getByLabelText('Foto do kit')
+    expect(input).not.toBeDisabled()
+    const file = new File(['new'], 'new.png', { type: 'image/png' })
+    await user.upload(input, file)
+    await user.click(screen.getByRole('button', { name: 'Enviar foto' }))
+    await waitFor(() => expect(uploadKitImage).toHaveBeenCalledWith(
+      5, file, OPERATION,
+    ))
+    expect(
+      await screen.findByRole('img', { name: 'Foto do kit' }),
+    ).toHaveAttribute('src', newImage.url)
+  })
+
+  it('shows multiple kit photos, sets cover and removes a photo', async () => {
+    const withGallery = {
+      ...kit,
+      image: keepImage,
+      images: [keepImage, newImage],
+    }
+    fetchKits.mockResolvedValue(page([withGallery]))
+    fetchKit.mockResolvedValue({ kind: 'ok', status: 200, listing: withGallery })
+    setKitImageCover.mockResolvedValue({
+      kind: 'ok',
+      status: 200,
+      cover: newImage,
+      image: newImage,
+      images: [newImage, keepImage],
+    })
+    removeKitImage.mockResolvedValue({
+      kind: 'ok',
+      status: 200,
+      cover: newImage,
+      image: newImage,
+      images: [newImage],
+    })
+    const user = userEvent.setup()
+    render(<KitManagement userId={1} />)
+    await screen.findByText('Kit Churrasco')
+    await user.click(screen.getByRole('button', { name: 'Editar' }))
+    await screen.findByLabelText('Título')
+
+    await user.click(screen.getByRole('button', { name: 'Definir capa' }))
+    await waitFor(() => expect(setKitImageCover).toHaveBeenCalledWith(5, 31))
+    expect(
+      await screen.findByRole('img', { name: 'Foto do kit' }),
+    ).toHaveAttribute('src', newImage.url)
+
+    const removeButtons = screen.getAllByRole('button', {
+      name: 'Remover foto',
+    })
+    await user.click(removeButtons[removeButtons.length - 1])
+    await waitFor(() => expect(removeKitImage).toHaveBeenCalledWith(5, 30))
+    await waitFor(() => {
+      expect(screen.getAllByRole('button', {
+        name: 'Remover foto',
+      })).toHaveLength(1)
+    })
+  })
+
+  it('selects a photo before saving and uploads it after creating the kit', async () => {
+    const user = userEvent.setup()
+    render(<KitManagement userId={1} />)
+    await screen.findByText('Kit Churrasco')
+
+    await user.click(screen.getByRole('button', { name: 'Novo kit' }))
+    await fillNewKitBasics(user)
+    await addFirstComponent(user)
+    const file = new File(['new'], 'new.png', { type: 'image/png' })
+    await user.upload(screen.getByLabelText('Foto do kit'), file)
+    expect(screen.getByText('new.png')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Salvar rascunho' }))
+
+    await waitFor(() => expect(uploadKitImage).toHaveBeenCalledWith(
+      createdKit.id, file, OPERATION,
+    ))
+    expect(
+      await screen.findByRole('img', { name: 'Foto do kit' }),
+    ).toHaveAttribute('src', '/api/management/listings/kits/5/image/?v=21')
   })
 })

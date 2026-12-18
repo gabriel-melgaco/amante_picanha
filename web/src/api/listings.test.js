@@ -141,3 +141,21 @@ describe('public listing contract', () => {
     })).toBe(false)
   })
 })
+
+describe('public gallery contract', () => {
+  it('accepts images and rejects a malformed images list', () => {
+    const galleryImage = { url: '/api/listings/kit-churrasco/image/?v=8', width: 10, height: 10 }
+    expect(validPublicSummary({
+      ...kitSummary,
+      images: [kitSummary.image, galleryImage],
+    })).toBe(true)
+    expect(validPublicSummary({
+      ...kitSummary,
+      images: 'bad',
+    })).toBe(false)
+    expect(validPublicSummary({
+      ...kitSummary,
+      images: [{ url: '/x' }],
+    })).toBe(false)
+  })
+})
