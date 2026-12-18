@@ -905,6 +905,54 @@ class ManagementKitAPITests(ListingsAPITestCase):
         self.assertEqual(no_csrf.status_code, 403)
         self.assertEqual(no_csrf.json()["code"], "csrf_failed")
 
+    def test_republish_ended_kit_action_and_confirmation(self):
+        kit = self.create_kit()
+        self.upload_kit_photo(kit["id"])
+        published = self.post_json(
+            self.kit_action_url(kit["id"], "publish"),
+            {"operation_id": str(uuid.uuid4())},
+        )
+        self.assertEqual(published.status_code, 200, published.content)
+        ended = self.post_json(
+            self.kit_action_url(kit["id"], "end"),
+            {"operation_id": str(uuid.uuid4())},
+        )
+        self.assertEqual(ended.status_code, 200, ended.content)
+        self.assertEqual(ended.json()["listing"]["state"], "ended")
+
+        operation = str(uuid.uuid4())
+        republished = self.post_json(
+            self.kit_action_url(kit["id"], "republish"),
+            {"operation_id": operation},
+        )
+        self.assertEqual(republished.status_code, 200, republished.content)
+        self.assertEqual(republished.json()["listing"]["state"], "published")
+        self.assertEqual(republished.json()["listing"]["version"], 3)
+        self.assertEqual(
+            republished.json()["operation"]["action"], "republish"
+        )
+        replay = self.post_json(
+            self.kit_action_url(kit["id"], "republish"),
+            {"operation_id": operation},
+        )
+        self.assertEqual(replay.status_code, 200)
+        self.assertEqual(replay.json()["listing"]["version"], 3)
+        confirmed = self.post_json(
+            f"{self.kit_url}{kit['id']}/actions/republish/operations/"
+            f"{operation}/confirm/",
+            {"operation_id": operation},
+        )
+        self.assertEqual(confirmed.status_code, 200, confirmed.content)
+        self.assertIs(confirmed.json()["verified"], True)
+
+        draft = self.create_kit(title="Kit Rascunho")
+        invalid = self.post_json(
+            self.kit_action_url(draft["id"], "republish"),
+            {"operation_id": str(uuid.uuid4())},
+        )
+        self.assertEqual(invalid.status_code, 409)
+        self.assertEqual(invalid.json()["code"], "listing_state_conflict")
+
     def test_kit_scheduled_action_and_old_single_routes_remain_blocked(self):
         kit = self.create_kit(
             starts_at=(timezone.now() + timedelta(days=2)).isoformat()

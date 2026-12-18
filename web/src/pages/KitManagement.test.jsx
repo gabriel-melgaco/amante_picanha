@@ -830,3 +830,112 @@ describe('KitManagement gallery', () => {
     ).toHaveAttribute('src', '/api/management/listings/kits/5/image/?v=21')
   })
 })
+
+describe('KitManagement republish', () => {
+  it('offers to republish an ended kit', async () => {
+    const ended = {
+      ...kit,
+      state: 'ended',
+      editable: false,
+      image: {
+        id: 21,
+        operation_id: OPERATION,
+        url: '/api/management/listings/kits/5/image/?v=21',
+        width: 10,
+        height: 10,
+        content_type: 'image/png',
+        byte_size: 100,
+        created_at: '2026-12-17T12:00:00+00:00',
+      },
+    }
+    fetchKits.mockResolvedValue(page([ended]))
+    fetchKit.mockResolvedValue({ kind: 'ok', status: 200, listing: ended })
+    runKitAction.mockResolvedValue({
+      kind: 'ok',
+      status: 200,
+      listing: { ...ended, state: 'published', version: 1 },
+      operation: {
+        ...operation,
+        kind: 'action',
+        action: 'republish',
+        resulting_version: 1,
+        current_version: 1,
+      },
+    })
+    const user = userEvent.setup()
+    render(<KitManagement userId={1} />)
+    await screen.findByText('Kit Churrasco')
+    await user.click(screen.getByRole('button', { name: 'Editar' }))
+    await screen.findByLabelText('Título')
+
+    const republish = await screen.findByRole('button', {
+      name: 'Publicar novamente',
+    })
+    await user.click(republish)
+    await waitFor(() => expect(runKitAction).toHaveBeenCalledWith(
+      5, 'republish', { operationId: OPERATION },
+    ))
+    expect(
+      await screen.findByText('Kit publicado novamente.'),
+    ).toBeInTheDocument()
+  })
+})
+
+describe('KitManagement republish with pending photo', () => {
+  it('uploads a selected photo before republishing the ended kit', async () => {
+    const ended = {
+      ...kit,
+      state: 'ended',
+      editable: false,
+      image: {
+        id: 21,
+        operation_id: OPERATION,
+        url: '/api/management/listings/kits/5/image/?v=21',
+        width: 10,
+        height: 10,
+        content_type: 'image/png',
+        byte_size: 100,
+        created_at: '2026-12-17T12:00:00+00:00',
+      },
+    }
+    fetchKits.mockResolvedValue(page([ended]))
+    fetchKit.mockResolvedValue({ kind: 'ok', status: 200, listing: ended })
+    uploadKitImage.mockResolvedValue({
+      kind: 'ok',
+      status: 200,
+      image: {
+        ...ended.image,
+        id: 22,
+        url: '/api/management/listings/kits/5/image/?v=22',
+      },
+    })
+    runKitAction.mockResolvedValue({
+      kind: 'ok',
+      status: 200,
+      listing: { ...ended, state: 'published', version: 1 },
+      operation: {
+        ...operation,
+        kind: 'action',
+        action: 'republish',
+        resulting_version: 1,
+        current_version: 1,
+      },
+    })
+    const user = userEvent.setup()
+    render(<KitManagement userId={1} />)
+    await screen.findByText('Kit Churrasco')
+    await user.click(screen.getByRole('button', { name: 'Editar' }))
+    await screen.findByLabelText('Título')
+
+    const file = new File(['new'], 'new.png', { type: 'image/png' })
+    await user.upload(screen.getByLabelText('Foto do kit'), file)
+    await user.click(screen.getByRole('button', { name: 'Publicar novamente' }))
+
+    await waitFor(() => expect(uploadKitImage).toHaveBeenCalledWith(
+      5, file, OPERATION,
+    ))
+    await waitFor(() => expect(runKitAction).toHaveBeenCalledWith(
+      5, 'republish', { operationId: OPERATION },
+    ))
+  })
+})

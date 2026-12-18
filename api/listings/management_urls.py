@@ -44,6 +44,11 @@ urlpatterns = [
         name="kit_resume",
     ),
     path(
+        "kits/<int:listing_id>/republish/",
+        views.ManagementKitActionView.as_view(action="republish"),
+        name="kit_republish",
+    ),
+    path(
         "kits/<int:listing_id>/end/",
         views.ManagementKitActionView.as_view(action="end"),
         name="kit_end",

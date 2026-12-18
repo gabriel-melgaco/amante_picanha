@@ -61,6 +61,7 @@ from .kit_services import (
     end_kit,
     pause_kit,
     publish_kit,
+    republish_kit,
     resume_kit,
     update_kit_draft,
 )
@@ -100,6 +101,7 @@ KIT_ACTIONS = {
     "publish": publish_kit,
     "pause": pause_kit,
     "resume": resume_kit,
+    "republish": republish_kit,
     "end": end_kit,
 }
 

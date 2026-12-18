@@ -24,7 +24,7 @@ export const ENDPOINTS = {
   ),
 }
 
-export const KIT_ACTIONS = ['publish', 'pause', 'resume', 'end']
+export const KIT_ACTIONS = ['publish', 'pause', 'resume', 'republish', 'end']
 export const KIT_STATES = ['draft', 'scheduled', 'published', 'paused', 'ended']
 
 const PRICE_MAX = '9999999999.99'

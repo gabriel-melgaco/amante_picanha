@@ -33,6 +33,7 @@ const ACTION_MESSAGES = {
   publish: 'Kit publicado.',
   pause: 'Kit pausado.',
   resume: 'Kit retomado.',
+  republish: 'Kit publicado novamente.',
   end: 'Kit encerrado.',
 }
 
@@ -630,7 +631,17 @@ export default function KitEditor({
         current = saved
       }
       if (!current) return
-      setKit(current)
+      let uploadedPhotos = false
+      if (
+        action === 'republish'
+        && !operationOverride
+        && !savedRecord
+        && photoFiles.length > 0
+      ) {
+        uploadedPhotos = await uploadPhotoEntries(current.id, photoFiles)
+        if (!uploadedPhotos) return
+      }
+      if (!uploadedPhotos) setKit(current)
       await sendAction(action, operationOverride, savedRecord, current)
     } finally {
       if (mounted.current) setPending(false)
@@ -1425,6 +1436,16 @@ export default function KitEditor({
               Encerrar
             </button>
           </>
+        )}
+        {kit?.state === 'ended' && (
+          <button
+            className="account-submit"
+            type="button"
+            onClick={() => handleAction('republish')}
+            disabled={blocked}
+          >
+            Publicar novamente
+          </button>
         )}
       </div>
     </div>

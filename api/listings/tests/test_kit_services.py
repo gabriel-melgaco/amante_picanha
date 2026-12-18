@@ -16,6 +16,7 @@ from listings.kit_services import (
     ensure_kit_publishable,
     pause_kit,
     publish_kit,
+    republish_kit,
     resume_kit,
     update_kit_draft,
 )
@@ -863,6 +864,65 @@ class KitServiceTests(TestCase):
         self.assertEqual(caught.exception.code, "listing_state_conflict")
         with self.assertRaises(ListingNotFound):
             end_kit(999999)
+
+    def test_republish_ended_kit_restarts_expired_window_and_replays(self):
+        now = timezone.now()
+        kit = self.draft(
+            starts_at=(now - timedelta(hours=1)).isoformat(),
+            ends_at=(now + timedelta(minutes=30)).isoformat(),
+        )
+        self.attach_photo(kit)
+        publish_kit(kit.pk, now=now)
+        end_kit(kit.pk, now=now + timedelta(hours=1))
+
+        operation = str(uuid.uuid4())
+        republish_now = now + timedelta(hours=2)
+        republished = republish_kit(
+            kit.pk, now=republish_now, operation_id=operation
+        )
+        self.assertEqual(republished.state, Listing.State.PUBLISHED)
+        self.assertEqual(republished.version, 3)
+        self.assertIsNone(republished.ends_at)
+        self.assertEqual(republished.starts_at, republish_now)
+        self.assertEqual(republished.operations.filter(action="republish").count(), 1)
+        replay = republish_kit(
+            kit.pk, now=now + timedelta(hours=3), operation_id=operation
+        )
+        self.assertEqual(replay.version, 3)
+        self.assertEqual(replay.state, Listing.State.PUBLISHED)
+        self.assertEqual(
+            ListingOperation.objects.filter(operation_id=operation).count(), 1
+        )
+
+    def test_republish_kit_requires_ended_state_and_valid_photo(self):
+        kit = self.draft()
+        with self.assertRaises(ListingConflict) as caught:
+            republish_kit(kit.pk)
+        self.assertEqual(caught.exception.code, "listing_state_conflict")
+
+        self.attach_photo(kit)
+        publish_kit(kit.pk)
+        with self.assertRaises(ListingConflict) as caught:
+            republish_kit(kit.pk)
+        self.assertEqual(caught.exception.code, "listing_state_conflict")
+
+        end_kit(kit.pk)
+        kit.image = None
+        kit.save(update_fields=["image"])
+        with self.assertRaises(ListingValidationError) as caught:
+            republish_kit(kit.pk)
+        self.assertIn("image", caught.exception.fields)
+
+    def test_republish_ended_future_kit_stays_scheduled(self):
+        now = timezone.now()
+        start = now + timedelta(days=2)
+        kit = self.draft(starts_at=start.isoformat())
+        self.attach_photo(kit)
+        publish_kit(kit.pk, now=now)
+        end_kit(kit.pk, now=now + timedelta(hours=1))
+        republished = republish_kit(kit.pk, now=now + timedelta(hours=2))
+        self.assertEqual(republished.state, Listing.State.SCHEDULED)
+        self.assertEqual(republished.starts_at, start)
 
     def test_publish_and_resume_kit_validate_photo_after_removal(self):
         kit = self.draft()

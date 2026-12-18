@@ -666,7 +666,7 @@ def confirm_kit_update_operation(
     )
 
 
-KIT_ACTIONS = frozenset({"publish", "pause", "resume", "end"})
+KIT_ACTIONS = frozenset({"publish", "pause", "resume", "republish", "end"})
 
 
 def _kit_action_signature(action, listing_id):
@@ -870,6 +870,57 @@ def resume_kit(listing_id, *, now=None, operation_id=None):
             "resume",
             operation,
             fields=["state", "exposed_at"],
+            intent_signature=signature,
+        )
+
+
+def republish_kit(listing_id, *, now=None, operation_id=None):
+    now = now or timezone.now()
+    listing_target = _positive_id(listing_id, "listing_id")
+    signature = _kit_action_signature("republish", listing_target)
+    with transaction.atomic():
+        listing = _lock_kit(listing_target)
+        replay, operation = _kit_action_receipt(
+            listing, "republish", operation_id, signature
+        )
+        if replay is not None:
+            return replay
+        if listing.state != Listing.State.ENDED:
+            raise ListingConflict(
+                "listing_state_conflict",
+                "Somente kits encerrados podem ser publicados novamente.",
+            )
+        starts = listing.starts_at
+        ends = listing.ends_at
+        if ends is not None and ends <= now:
+            starts = now
+            ends = None
+        if starts is None:
+            starts = now
+        _window(starts, ends)
+        ensure_kit_publishable(listing)
+        listing.starts_at = starts
+        listing.ends_at = ends
+        listing.state = (
+            Listing.State.SCHEDULED
+            if starts > now
+            else Listing.State.PUBLISHED
+        )
+        if listing.published_at is None:
+            listing.published_at = now
+        if listing.state == Listing.State.PUBLISHED:
+            _mark_kit_exposed(listing, now)
+        return _finish_operation(
+            listing,
+            "republish",
+            operation,
+            fields=[
+                "state",
+                "starts_at",
+                "ends_at",
+                "published_at",
+                "exposed_at",
+            ],
             intent_signature=signature,
         )
 
