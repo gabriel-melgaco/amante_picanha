@@ -132,34 +132,38 @@ export default function ManagementListings() {
     return counts
   }, {})
 
+  const typeSwitch = (
+    <div
+      className="listing-type-switch"
+      role="tablist"
+      aria-label="Tipo de anúncio"
+    >
+      <button
+        type="button"
+        role="tab"
+        aria-selected={catalogMode === 'listings'}
+        onClick={() => setCatalogMode('listings')}
+      >
+        Anúncios individuais
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={catalogMode === 'kits'}
+        onClick={() => setCatalogMode('kits')}
+      >
+        Kits
+      </button>
+    </div>
+  )
+
   return (
     <section className="account-section admin-listings" aria-labelledby="listings-title">
-      <div
-        className="listing-type-switch"
-        role="tablist"
-        aria-label="Tipo de anúncio"
-      >
-        <button
-          type="button"
-          role="tab"
-          aria-selected={catalogMode === 'listings'}
-          onClick={() => setCatalogMode('listings')}
-        >
-          Anúncios individuais
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={catalogMode === 'kits'}
-          onClick={() => setCatalogMode('kits')}
-        >
-          Kits
-        </button>
-      </div>
       {catalogMode === 'kits' ? (
         <KitManagement
           key={`kits:${user?.id ?? 'anonymous'}`}
           userId={user?.id ?? null}
+          typeSwitch={typeSwitch}
         />
       ) : (
         <>
@@ -184,6 +188,8 @@ export default function ManagementListings() {
           {pendingOperation ? 'Retomar operação pendente' : 'Novo anúncio'}
         </button>
       </div>
+
+      {typeSwitch}
 
       {pendingOperation && !editor && (
         <AuthAlert tone="error">

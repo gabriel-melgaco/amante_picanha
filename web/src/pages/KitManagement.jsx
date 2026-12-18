@@ -31,7 +31,7 @@ function formatWindow(kit) {
   return `${format(kit.starts_at)} → ${format(kit.ends_at)}`
 }
 
-export default function KitManagement({ userId = null }) {
+export default function KitManagement({ userId = null, typeSwitch = null }) {
   const [pendingKit, setPendingKit] = useState(
     () => loadKitPending(userId),
   )
@@ -153,6 +153,8 @@ export default function KitManagement({ userId = null }) {
           {pendingKit ? 'Retomar operação pendente' : 'Novo kit'}
         </button>
       </div>
+
+      {typeSwitch}
 
       {pendingKit && !editor && (
         <AuthAlert tone="error">
