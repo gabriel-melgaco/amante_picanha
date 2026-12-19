@@ -22,7 +22,7 @@ import CustomerData from './pages/CustomerData.jsx'
 import Addresses from './pages/Addresses.jsx'
 import Management from './pages/Management.jsx'
 import GoogleReturn from './pages/GoogleReturn.jsx'
-import PreCheckout from './pages/PreCheckout.jsx'
+import Checkout, { CheckoutRedirect } from './pages/Checkout.jsx'
 import AccountPanel from './components/AccountPanel.jsx'
 
 export default function App() {
@@ -104,9 +104,10 @@ export default function App() {
           <Route path="/account/customer" element={<CustomerData />} />
           <Route path="/account/addresses" element={<Addresses />} />
           <Route
-            path="/pre-checkout"
-            element={<PreCheckout catalogStatus={status} onRetryCatalog={retry} />}
+            path="/checkout"
+            element={<Checkout catalogStatus={status} onRetryCatalog={retry} />}
           />
+          <Route path="/pre-checkout" element={<CheckoutRedirect />} />
           <Route path="/management" element={<Management />} />
           <Route path="/management/categories" element={<Management />} />
           <Route path="/management/products" element={<Management />} />

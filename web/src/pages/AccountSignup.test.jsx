@@ -4,9 +4,9 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import AccountSignup from './AccountSignup.jsx'
 import {
-  PRECHECKOUT_INTENT_KEY,
-  clearPrecheckoutIntent,
-} from '../lib/precheckoutIntent.js'
+  CHECKOUT_INTENT_KEY,
+  clearCheckoutIntent,
+} from '../lib/checkoutIntent.js'
 
 let auth
 
@@ -22,7 +22,7 @@ function renderSignup() {
         <Route path="/account" element={<p>Conta</p>} />
         <Route path="/account/login" element={<p>Entrar</p>} />
         <Route path="/account/verify-email" element={<p>Confirme seu e-mail</p>} />
-        <Route path="/pre-checkout" element={<p>Pré-checkout</p>} />
+        <Route path="/checkout" element={<p>Checkout</p>} />
       </Routes>
     </MemoryRouter>,
   )
@@ -39,7 +39,7 @@ async function fillSignup(user, {
 }
 
 beforeEach(() => {
-  clearPrecheckoutIntent()
+  clearCheckoutIntent()
   sessionStorage.clear()
   auth = {
     status: 'anonymous',
@@ -90,28 +90,28 @@ describe('AccountSignup', () => {
     expect(auth.rememberPendingEmail).toHaveBeenCalledWith('new@example.com')
   })
 
-  it('keeps the intent through verification and returns to pre-checkout after signup', async () => {
+  it('keeps the intent through verification and returns to checkout after signup', async () => {
     const user = userEvent.setup()
-    sessionStorage.setItem(PRECHECKOUT_INTENT_KEY, 'precheckout')
+    sessionStorage.setItem(CHECKOUT_INTENT_KEY, 'checkout')
     auth.signup.mockResolvedValueOnce({ kind: 'pending', status: 401 })
     renderSignup()
 
     await fillSignup(user)
     await user.click(screen.getByRole('button', { name: 'Criar conta' }))
     await screen.findByText('Confirme seu e-mail')
-    expect(sessionStorage.getItem(PRECHECKOUT_INTENT_KEY)).toBe('precheckout')
+    expect(sessionStorage.getItem(CHECKOUT_INTENT_KEY)).toBe('checkout')
   })
 
-  it('returns to pre-checkout after an authenticated signup with intent', async () => {
+  it('returns to checkout after an authenticated signup with intent', async () => {
     const user = userEvent.setup()
-    sessionStorage.setItem(PRECHECKOUT_INTENT_KEY, 'precheckout')
+    sessionStorage.setItem(CHECKOUT_INTENT_KEY, 'checkout')
     auth.signup.mockResolvedValueOnce({ kind: 'authenticated', status: 200 })
     renderSignup()
 
     await fillSignup(user)
     await user.click(screen.getByRole('button', { name: 'Criar conta' }))
 
-    expect(await screen.findByText('Pré-checkout')).toBeInTheDocument()
+    expect(await screen.findByText('Checkout')).toBeInTheDocument()
   })
 
   it('maps password validation errors to the password field', async () => {

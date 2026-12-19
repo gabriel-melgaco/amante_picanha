@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import { requestPasswordReset } from '../api/accounts.js'
-import { precheckoutState } from '../lib/precheckoutIntent.js'
+import { checkoutState } from '../lib/checkoutIntent.js'
 import { passwordResetRequestMessage } from '../auth/messages.js'
 import AccountLayout from '../components/AccountLayout.jsx'
 import AuthAlert from '../components/AuthAlert.jsx'
@@ -58,7 +58,7 @@ export default function PasswordReset() {
           <Link
             className="account-link"
             to="/account/login"
-            state={precheckoutState(location)}
+            state={checkoutState(location)}
           >
             Entrar
           </Link>

@@ -119,7 +119,7 @@ afterEach(() => {
 })
 
 describe('storefront kit navigation', () => {
-  it('opens a published kit from the real catalog without any purchase path', async () => {
+  it('opens a published kit from the real catalog and adds it to the cart', async () => {
     const user = userEvent.setup()
     render(
       <MemoryRouter initialEntries={['/']}>
@@ -161,14 +161,27 @@ describe('storefront kit navigation', () => {
     expect(screen.getByText('R$ 199,90')).toBeInTheDocument()
     expect(screen.getByText(/2× Faca/)).toBeInTheDocument()
     expect(screen.getByText(/1× Tábua/)).toBeInTheDocument()
+    const add = screen.getByRole('button', { name: 'Adicionar ao carrinho' })
+    expect(add).toBeEnabled()
+    expect(screen.queryByText(/Compra online/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: /checkout|comprar/i }))
+      .not.toBeInTheDocument()
+    await user.click(add)
+    expect(screen.getByRole('status')).toHaveTextContent('Adicionado ao carrinho.')
+    await waitFor(() => {
+      expect(document.getElementById('cart-count')).toHaveTextContent('1')
+    })
+    await user.click(screen.getByRole('button', { name: 'Abrir carrinho' }))
+
+    const dialog = document.getElementById('cart')
+    expect(await within(dialog).findByText('Kit Churrasco')).toBeInTheDocument()
     expect(
-      screen.queryByRole('button', { name: /Adicionar ao carrinho|comprar|checkout/i }),
-    ).not.toBeInTheDocument()
+      within(dialog).getByText(/2 itens · R\$\s*199,90 por unidade/),
+    ).toBeInTheDocument()
+
+    await user.click(within(dialog).getByRole('button', { name: 'Continuar compra' }))
     expect(
-      screen.queryByRole('link', { name: /pre-checkout|comprar|checkout/i }),
-    ).not.toBeInTheDocument()
-    expect(
-      screen.getByText('Compra online ainda não disponível para este kit.'),
+      await screen.findByRole('heading', { name: 'Checkout' }),
     ).toBeInTheDocument()
     await waitFor(() => {
       expect(fetch).toHaveBeenCalledWith(

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import { resetPassword, validateResetKey } from '../api/accounts.js'
-import { precheckoutState } from '../lib/precheckoutIntent.js'
+import { checkoutState } from '../lib/checkoutIntent.js'
 import { commonMessage } from '../auth/messages.js'
 import { useSensitiveKey } from '../auth/useSensitiveKey.js'
 import AccountLayout from '../components/AccountLayout.jsx'
@@ -135,7 +135,7 @@ export default function PasswordResetKey() {
             <Link
               className="account-link"
               to="/account/login"
-              state={precheckoutState(location)}
+              state={checkoutState(location)}
             >
               Entrar
             </Link>
@@ -158,13 +158,13 @@ export default function PasswordResetKey() {
             <Link
               className="account-link"
               to="/account/login"
-              state={precheckoutState(location)}
+              state={checkoutState(location)}
             >
               Entrar
             </Link>
             {' · '}
-            <Link className="account-link" to="/pre-checkout">
-              Continuar para o pré-checkout
+            <Link className="account-link" to="/checkout">
+              Continuar para o checkout
             </Link>
           </p>
         )}
@@ -187,7 +187,7 @@ export default function PasswordResetKey() {
             <Link
               className="account-link"
               to="/account/login"
-              state={precheckoutState(location)}
+              state={checkoutState(location)}
             >
               Entrar
             </Link>
@@ -208,7 +208,7 @@ export default function PasswordResetKey() {
         footer={<p><Link
               className="account-link"
               to="/account/login"
-              state={precheckoutState(location)}
+              state={checkoutState(location)}
             >
               Entrar
             </Link></p>}
@@ -230,7 +230,7 @@ export default function PasswordResetKey() {
       footer={<p><Link
               className="account-link"
               to="/account/login"
-              state={precheckoutState(location)}
+              state={checkoutState(location)}
             >
               Entrar
             </Link></p>}

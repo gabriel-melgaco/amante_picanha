@@ -1,8 +1,8 @@
 import { useEffect, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { formatBRL, formatCents } from '../lib/cart.js'
+import { cartLineUnavailableMessage, formatBRL, formatCents } from '../lib/cart.js'
 import { useCart } from '../lib/CartContext.jsx'
-import { markPrecheckoutIntent } from '../lib/precheckoutIntent.js'
+import { markCheckoutIntent } from '../lib/checkoutIntent.js'
 
 /**
  * @param {{ status: 'loading'|'success'|'error', onRetry: () => void }} props
@@ -13,13 +13,23 @@ export default function CartDialog({ status, onRetry }) {
     legacy,
     blocked,
     subtotalCents,
+    listingItems,
+    listingLines,
+    listingStatus,
+    retryListingItems,
     change,
     remove,
+    changeListing,
+    removeListing,
   } = useCart()
   const navigate = useNavigate()
   const pendingFocus = useRef(null)
 
   const entries = purchasable.map(item => [item.slug, item.count])
+  const listingLoading = listingItems.length > 0 && listingStatus === 'loading'
+  const listingFailed = listingItems.length > 0 && listingStatus === 'error'
+  const failed = status === 'error' || listingFailed
+  const loading = !failed && (status === 'loading' || listingLoading)
 
   useEffect(() => {
     const pending = pendingFocus.current
@@ -29,7 +39,13 @@ export default function CartDialog({ status, onRetry }) {
     const rows = dialog?.querySelectorAll('#cart-items li')
     if (!dialog || !rows) return
     const row = rows[pending.index] ?? rows[rows.length - 1]
-    const target = row?.querySelector(`[data-change="${pending.change}"]`) ?? dialog.querySelector('form button')
+    const requested = row?.querySelector(`[data-change="${pending.change}"]`)
+    const fallback = row?.querySelector(
+      '[data-change="-1"]:not(:disabled), [data-change="remove"]:not(:disabled)',
+    )
+    const target = (
+      requested && !requested.disabled ? requested : fallback
+    ) ?? dialog.querySelector('form button')
     target?.focus()
   })
 
@@ -37,21 +53,39 @@ export default function CartDialog({ status, onRetry }) {
     const button = event.currentTarget
     const row = button.closest('li')
     const index = Array.from(row.parentElement.children).indexOf(row)
+    const cartKey = row.dataset.cartKey
     const slug = row.dataset.product
     const action = button.dataset.change
     pendingFocus.current = { index, change: action }
+    if (cartKey) {
+      if (action === 'remove') removeListing(cartKey)
+      else changeListing(cartKey, Number(action))
+      return
+    }
     if (action === 'remove') remove(slug)
     else change(slug, Number(action))
   }
 
-  function handleContinue() {
-    if (blocked || purchasable.length === 0) return
-    markPrecheckoutIntent()
-    document.getElementById('cart')?.close()
-    navigate('/pre-checkout')
+  function handleRetry() {
+    if (status === 'error') onRetry()
+    if (listingItems.length > 0) retryListingItems()
   }
 
-  const canContinue = !blocked && purchasable.length > 0
+  const allListingOk = listingItems.length === 0 || (
+    listingStatus === 'ready'
+    && listingLines.length === listingItems.length
+    && listingLines.every(line => line.status === 'ok')
+  )
+  const canContinue = !blocked
+    && allListingOk
+    && (entries.length > 0 || listingItems.length > 0)
+
+  function handleContinue() {
+    if (!canContinue) return
+    markCheckoutIntent()
+    document.getElementById('cart')?.close()
+    navigate('/checkout')
+  }
 
   return (
     <dialog id="cart" aria-labelledby="cart-title">
@@ -66,15 +100,15 @@ export default function CartDialog({ status, onRetry }) {
         </div>
         <form method="dialog"><button autoFocus>Fechar</button></form>
       </header>
-      {status === 'loading' && (
-        <p className="cart-status">Carregando detalhes do carrinho…</p>
+      {loading && (
+        <p className="cart-status" role="status">Carregando detalhes do carrinho…</p>
       )}
-      {status === 'error' && (
-        <p className="cart-status">Não foi possível carregar os detalhes do carrinho.{' '}<button type="button" onClick={onRetry}>Tentar de novo</button></p>
+      {failed && (
+        <p className="cart-status" role="alert">Não foi possível carregar os detalhes do carrinho.{' '}<button type="button" onClick={handleRetry}>Tentar de novo</button></p>
       )}
-      {status === 'success' && (
+      {!loading && !failed && (
         <>
-          <p id="cart-empty" hidden={entries.length > 0 || legacy.length > 0}>Seu carrinho está vazio.</p>
+          <p id="cart-empty" hidden={entries.length > 0 || legacy.length > 0 || listingItems.length > 0}>Seu carrinho está vazio.</p>
           <ul id="cart-items">
             {purchasable.map(({ slug, count, product }) => (
               <li key={slug} data-product={slug}>
@@ -88,6 +122,35 @@ export default function CartDialog({ status, onRetry }) {
                 </div>
               </li>
             ))}
+            {listingLines.map(line => {
+              const lineLabel = line.detail ? `${line.name}, ${line.detail}` : line.name
+              const detailText = [
+                line.detail,
+                line.unitPrice ? `${formatBRL(line.unitPrice)} por unidade` : null,
+              ].filter(Boolean).join(' · ')
+              const plusDisabled = line.status !== 'ok'
+                || (line.purchaseLimit !== null && line.quantity >= line.purchaseLimit)
+              return (
+                <li key={line.key} data-cart-key={line.key}>
+                  <strong className="cart-name">{line.name}</strong>
+                  {detailText && <small className="cart-detail">{detailText}</small>}
+                  {line.status === 'unavailable' && (
+                    <p className="cart-line-alert" role="alert">
+                      {cartLineUnavailableMessage(line)}
+                    </p>
+                  )}
+                  <div className="cart-controls">
+                    <button type="button" data-change="-1" aria-label={`Diminuir quantidade — ${lineLabel}`} onClick={handleRowClick}>−</button>
+                    <span>{line.quantity}</span>
+                    <button type="button" data-change="1" aria-label={`Aumentar quantidade — ${lineLabel}`} onClick={handleRowClick} disabled={plusDisabled}>+</button>
+                    <button type="button" data-change="remove" aria-label={`Remover — ${lineLabel}`} onClick={handleRowClick}>Remover</button>
+                  </div>
+                  {line.unitTotalCents !== null && (
+                    <small className="cart-line-total">{formatCents(line.unitTotalCents)}</small>
+                  )}
+                </li>
+              )
+            })}
           </ul>
           {legacy.length > 0 && (
             <div className="cart-legacy" role="alert">
@@ -115,7 +178,7 @@ export default function CartDialog({ status, onRetry }) {
             </div>
           )}
           <p className="cart-total">Subtotal ilustrativo <strong id="cart-total">{formatCents(subtotalCents)}</strong></p>
-          {(entries.length > 0 || legacy.length > 0) && (
+          {(entries.length > 0 || legacy.length > 0 || listingItems.length > 0) && (
             <div className="cart-actions">
               <button
                 className="account-submit"

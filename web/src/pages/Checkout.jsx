@@ -1,15 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Link, useLocation } from 'react-router-dom'
+import { Link, Navigate, useLocation } from 'react-router-dom'
 import useClientPage from '../hooks/useClientPage.js'
 import { fetchAddress, reviewCheckout } from '../api/clients.js'
 import { useCart } from '../lib/CartContext.jsx'
-import { formatBRL, formatCents } from '../lib/cart.js'
+import { cartLineUnavailableMessage, formatBRL, formatCents } from '../lib/cart.js'
 import { CLIENTS_CHANGED_EVENT } from '../lib/clientEvents.js'
 import {
-  clearPrecheckoutIntent,
-  markPrecheckoutIntent,
-  precheckoutState,
-} from '../lib/precheckoutIntent.js'
+  clearCheckoutIntent,
+  markCheckoutIntent,
+  checkoutState,
+} from '../lib/checkoutIntent.js'
 import AuthAlert from '../components/AuthAlert.jsx'
 import ClientPageLayout from '../components/ClientPageLayout.jsx'
 import {
@@ -30,7 +30,7 @@ const STEPS = ['Carrinho', 'Identificação', 'Dados', 'Endereço', 'Revisão']
 
 function Steps({ current }) {
   return (
-    <ol className="precheckout-steps" aria-label="Etapas do pré-checkout">
+    <ol className="checkout-steps" aria-label="Etapas do checkout">
       {STEPS.map(step => (
         <li key={step} aria-current={step === current ? 'step' : undefined}>
           <span>{step}</span>
@@ -49,9 +49,9 @@ function ProfileSummary({ profile, onEdit }) {
         ['Responsável', profile.responsible_name],
       ]
   return (
-    <section className="account-section" aria-labelledby="precheckout-profile-title">
+    <section className="account-section" aria-labelledby="checkout-profile-title">
       <div className="account-toolbar">
-        <h2 id="precheckout-profile-title">Dados do comprador</h2>
+        <h2 id="checkout-profile-title">Dados do comprador</h2>
         <button className="account-secondary" type="button" onClick={onEdit}>
           Editar dados
         </button>
@@ -86,9 +86,9 @@ function addressLabel(address) {
 
 function RecentAddress({ address, onSelect }) {
   return (
-    <section className="account-section" aria-labelledby="precheckout-recent-title">
+    <section className="account-section" aria-labelledby="checkout-recent-title">
       <div className="account-toolbar">
-        <h2 id="precheckout-recent-title">Adicionado agora</h2>
+        <h2 id="checkout-recent-title">Adicionado agora</h2>
         <button
           className="account-secondary"
           type="button"
@@ -110,6 +110,7 @@ function ReviewedData({
   profile,
   address,
   items,
+  listingLines,
   subtotalCents,
   onEditProfile,
   onEditAddress,
@@ -124,10 +125,10 @@ function ReviewedData({
       ]
   return (
     <section
-      className="precheckout-review-card"
-      aria-labelledby="precheckout-reviewed-title"
+      className="checkout-review-card"
+      aria-labelledby="checkout-reviewed-title"
     >
-      <h2 id="precheckout-reviewed-title" tabIndex={-1}>Dados revisados</h2>
+      <h2 id="checkout-reviewed-title" tabIndex={-1}>Dados revisados</h2>
       <p className="account-pending">
         <strong>A compra ainda não foi realizada.</strong>{' '}
         Esta etapa apenas confere os dados; pedido, frete e pagamento não
@@ -155,24 +156,57 @@ function ReviewedData({
         </p>
       </div>
 
-      <div className="precheckout-review-address">
+      <div className="checkout-review-address">
         <h3>Endereço escolhido</h3>
         <AddressLines address={address} />
       </div>
 
-      <div className="precheckout-review-items">
+      <div className="checkout-review-items">
         <h3>Itens no carrinho</h3>
         <ul>
           {items.map(({ product, count }) => (
-            <li key={product.slug}>
+            <li key={`mock:${product.slug}`}>
               <span>{product.name} — {product.detail}</span>
               <span>{count} × {formatBRL(product.price)}</span>
             </li>
           ))}
+          {listingLines
+            .filter(line => line.status === 'ok')
+            .map(line => (
+              <li key={line.key}>
+                <span>{line.name}{line.detail ? ` — ${line.detail}` : ''}</span>
+                <span>{line.quantity} × {formatBRL(line.unitPrice)}</span>
+              </li>
+            ))}
         </ul>
         <p className="cart-total">
           <span>Subtotal ilustrativo</span>{' '}
           <strong>{formatCents(subtotalCents)}</strong>
+        </p>
+      </div>
+
+      <div className="checkout-placeholder">
+        <h3>Frete</h3>
+        <p>Em breve: o cálculo do frete será feito pelo Melhor Envio.</p>
+      </div>
+
+      <div className="checkout-placeholder">
+        <h3>Pagamento</h3>
+        <p>Em breve: o pagamento será processado pelo Mercado Pago.</p>
+      </div>
+
+      <div className="checkout-finalize">
+        <button
+          className="account-submit"
+          type="button"
+          disabled
+          aria-describedby="checkout-finalize-note"
+        >
+          Finalizar compra
+        </button>
+        <p id="checkout-finalize-note" className="account-pending">
+          Frete e pagamento ainda não estão disponíveis. Nenhum pedido foi
+          criado nem cobrado.
         </p>
       </div>
 
@@ -191,7 +225,12 @@ function ReviewedData({
   )
 }
 
-export default function PreCheckout({ catalogStatus, onRetryCatalog }) {
+export function CheckoutRedirect() {
+  const location = useLocation()
+  return <Navigate to="/checkout" replace state={location.state} />
+}
+
+export default function Checkout({ catalogStatus, onRetryCatalog }) {
   const cart = useCart()
   const client = useClientPage()
   const reloadClient = client.reload
@@ -215,14 +254,29 @@ export default function PreCheckout({ catalogStatus, onRetryCatalog }) {
   const reviewEpoch = useRef(0)
   const reviewController = useRef(null)
   const profileSyncEpoch = useRef(0)
-  const cartKey = (cart.purchasable ?? [])
-    .map(({ slug, count }) => `${slug}:${count}`)
-    .sort()
-    .join('|')
+  const {
+    listingItems = [],
+    listingLines = [],
+    listingStatus = 'idle',
+    retryListingItems,
+  } = cart
+  const cartKey = [
+    ...(cart.purchasable ?? []).map(({ slug, count }) => `${slug}:${count}`),
+    ...(cart.listingItems ?? []).map(({ key, quantity }) => `${key}:${quantity}`),
+  ].sort().join('|')
   const previousCartKey = useRef(cartKey)
 
   // Legacy items are kept in storage but never enter the review or an order.
   const entries = cart.purchasable ?? []
+  const unavailableLines = listingLines.filter(line => line.status === 'unavailable')
+  const cartReady = listingItems.length === 0
+    || (listingStatus === 'ready' && unavailableLines.length === 0)
+  const hasValidCart = entries.length > 0
+    || (
+      listingItems.length > 0
+      && listingStatus === 'ready'
+      && listingLines.every(line => line.status === 'ok')
+    )
 
   const invalidateReview = useCallback((message = '') => {
     reviewEpoch.current += 1
@@ -272,12 +326,12 @@ export default function PreCheckout({ catalogStatus, onRetryCatalog }) {
 
   useEffect(() => {
     if (client.view === 'anonymous' || client.view === 'verification') {
-      markPrecheckoutIntent()
+      markCheckoutIntent()
     }
   }, [client.view])
 
   useEffect(() => {
-    if (client.view === 'ready') clearPrecheckoutIntent()
+    if (client.view === 'ready') clearCheckoutIntent()
   }, [client.view])
 
   useEffect(() => {
@@ -370,7 +424,7 @@ export default function PreCheckout({ catalogStatus, onRetryCatalog }) {
 
   useEffect(() => {
     if (review.phase !== 'ready') return
-    document.getElementById('precheckout-reviewed-title')?.focus()
+    document.getElementById('checkout-reviewed-title')?.focus()
   }, [review.phase])
 
   function handleProfileSaved(profile, message, tone = 'success') {
@@ -449,6 +503,7 @@ export default function PreCheckout({ catalogStatus, onRetryCatalog }) {
       || profileSync.phase !== 'idle'
       || editingProfile
       || editingAddress
+      || !cartReady
       || review.phase === 'loading'
     ) {
       return
@@ -575,8 +630,8 @@ export default function PreCheckout({ catalogStatus, onRetryCatalog }) {
   } else if (cart.blocked) {
     view = 'ready'
     body = (
-      <section className="account-section" aria-labelledby="precheckout-legacy-title">
-        <h2 id="precheckout-legacy-title">
+      <section className="account-section" aria-labelledby="checkout-legacy-title">
+        <h2 id="checkout-legacy-title">
           Há itens antigos no carrinho
         </h2>
         <AuthAlert tone="error" autoFocus>
@@ -598,15 +653,61 @@ export default function PreCheckout({ catalogStatus, onRetryCatalog }) {
         </p>
       </section>
     )
-  } else if (entries.length === 0) {
+  } else if (listingItems.length > 0 && listingStatus === 'loading') {
     view = 'ready'
     body = (
-      <section className="account-section" aria-labelledby="precheckout-empty-title">
-        <h2 id="precheckout-empty-title">Seu carrinho está vazio.</h2>
+      <p className="account-pending" role="status">Carregando itens do carrinho…</p>
+    )
+  } else if (listingStatus === 'error') {
+    view = 'ready'
+    body = (
+      <>
+        <AuthAlert tone="error" autoFocus>
+          Não foi possível carregar os itens do carrinho.
+        </AuthAlert>
+        <p className="account-pending">
+          Seus itens continuam no carrinho. Tente carregar os detalhes novamente.
+        </p>
+        <div className="account-actions">
+          <button className="account-submit" type="button" onClick={retryListingItems}>
+            Tentar de novo
+          </button>
+        </div>
+      </>
+    )
+  } else if (entries.length === 0 && listingItems.length === 0) {
+    view = 'ready'
+    body = (
+      <section className="account-section" aria-labelledby="checkout-empty-title">
+        <h2 id="checkout-empty-title">Seu carrinho está vazio.</h2>
         <p className="account-pending">
           Adicione uma faca ou outro item ao carrinho para continuar.
         </p>
         <p>
+          <Link className="account-link" to="/">Voltar ao catálogo</Link>
+        </p>
+      </section>
+    )
+  } else if (unavailableLines.length > 0) {
+    view = 'ready'
+    body = (
+      <section className="account-section" aria-labelledby="checkout-unavailable-title">
+        <h2 id="checkout-unavailable-title">Itens indisponíveis no carrinho</h2>
+        <AuthAlert tone="error" autoFocus>
+          Alguns itens não podem ser comprados agora. Ajuste o carrinho para continuar.
+        </AuthAlert>
+        <ul className="checkout-unavailable-list">
+          {unavailableLines.map(line => (
+            <li key={line.key}>
+              <strong>{line.name}</strong> — {cartLineUnavailableMessage(line)}
+            </li>
+          ))}
+        </ul>
+        <p>
+          <button className="account-secondary" type="button" onClick={backToCart}>
+            Abrir carrinho
+          </button>
+          {' '}
           <Link className="account-link" to="/">Voltar ao catálogo</Link>
         </p>
       </section>
@@ -628,6 +729,7 @@ export default function PreCheckout({ catalogStatus, onRetryCatalog }) {
             profile={review.profile}
             address={review.address}
             items={reviewItems}
+            listingLines={listingLines}
             subtotalCents={cart.subtotalCents}
             onEditProfile={editProfileFromReview}
             onEditAddress={editAddressFromReview}
@@ -664,9 +766,9 @@ export default function PreCheckout({ catalogStatus, onRetryCatalog }) {
               </AuthAlert>
             )}
             {editingProfile ? (
-              <section className="account-section" aria-labelledby="precheckout-edit-title">
+              <section className="account-section" aria-labelledby="checkout-edit-title">
                 <div className="account-toolbar">
-                  <h2 id="precheckout-edit-title">Editar dados</h2>
+                  <h2 id="checkout-edit-title">Editar dados</h2>
                   <button
                     className="account-secondary"
                     type="button"
@@ -714,7 +816,7 @@ export default function PreCheckout({ catalogStatus, onRetryCatalog }) {
             />
 
             {selected && (
-              <p className="precheckout-selected" role="status">
+              <p className="checkout-selected" role="status">
                 Endereço selecionado: {addressLabel(selected.address)}. A revisão será feita abaixo.
               </p>
             )}
@@ -723,8 +825,8 @@ export default function PreCheckout({ catalogStatus, onRetryCatalog }) {
               <RecentAddress address={recentAddress} onSelect={selectAddress} />
             )}
 
-            <section className="account-section" aria-labelledby="precheckout-review-title">
-              <h2 id="precheckout-review-title">Revisão</h2>
+            <section className="account-section" aria-labelledby="checkout-review-title">
+              <h2 id="checkout-review-title">Revisão</h2>
               <p className="account-pending">
                 Confira os dados do comprador e o endereço escolhido antes de continuar.
               </p>
@@ -756,6 +858,7 @@ export default function PreCheckout({ catalogStatus, onRetryCatalog }) {
                     || profileSync.phase !== 'idle'
                     || editingProfile
                     || editingAddress
+                    || !cartReady
                   }
                 >
                   {review.phase === 'loading'
@@ -773,7 +876,7 @@ export default function PreCheckout({ catalogStatus, onRetryCatalog }) {
   }
 
   let current = 'Carrinho'
-  if (catalogStatus === 'success' && entries.length > 0) {
+  if (catalogStatus === 'success' && hasValidCart && !cart.blocked) {
     current = 'Identificação'
     if (client.view === 'ready') {
       if (client.profile === null || editingProfile) current = 'Dados'
@@ -784,14 +887,14 @@ export default function PreCheckout({ catalogStatus, onRetryCatalog }) {
 
   return (
     <ClientPageLayout
-      title="Pré-checkout"
-      intro="Confira os dados para uma futura compra. Nenhum pedido será criado nesta etapa."
+      title="Checkout"
+      intro="Confira os dados e os itens antes de finalizar. Frete e pagamento estarão disponíveis em breve."
       view={view}
       error={client.error}
       onRetry={client.retry}
       before={<Steps current={current} />}
-      authState={precheckoutState(location)}
-      onAuthIntent={markPrecheckoutIntent}
+      authState={checkoutState(location)}
+      onAuthIntent={markCheckoutIntent}
     >
       {body}
     </ClientPageLayout>

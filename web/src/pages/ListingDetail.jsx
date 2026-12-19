@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
 import { Link, useLocation, useParams } from 'react-router-dom'
 import { fetchPublicListing } from '../api/listings.js'
-import { formatBRL } from '../lib/cart.js'
+import { formatBRL, listingItemKey } from '../lib/cart.js'
+import { useCart } from '../lib/CartContext.jsx'
 
 const NOTICES = {
   paused: 'Este anúncio está pausado no momento. Não há compra online enquanto permanecer pausado.',
@@ -33,6 +34,8 @@ export default function ListingDetail() {
   const [loadedThumbs, setLoadedThumbs] = useState({})
   const [failedThumbs, setFailedThumbs] = useState({})
   const [selectedMedia, setSelectedMedia] = useState(null)
+  const { addListing, listingItems = [] } = useCart()
+  const [addedKey, setAddedKey] = useState(null)
 
   useEffect(() => {
     const updateHeader = () => {
@@ -141,6 +144,37 @@ export default function ListingDetail() {
     && !variant.sold_out
     && !listing.sold_out
   )
+  const cartRef = isKit
+    ? { kind: 'kit', slug: listing.slug }
+    : variant
+      ? { kind: 'single', slug: listing.slug, variantId: variant.id }
+      : null
+  const cartKey = cartRef ? listingItemKey(cartRef) : null
+  const selectedQuantity = cartKey
+    ? (listingItems.find(item => item.key === cartKey)?.quantity ?? 0)
+    : 0
+  const limitReached = !isKit
+    && variant?.purchase_limit !== null
+    && variant?.purchase_limit !== undefined
+    && selectedQuantity >= variant.purchase_limit
+  const canAddKit = !blocked && !listing.sold_out
+    && listing.price_from !== null && listing.price_from !== undefined
+  const canAddSingle = !blocked
+    && !listing.sold_out
+    && Boolean(variant)
+    && variant.available
+    && !variant.sold_out
+    && variant.effective_price !== null
+    && variant.effective_price !== undefined
+    && !limitReached
+  const canAdd = isKit ? canAddKit : canAddSingle
+  const added = cartKey !== null && addedKey === cartKey
+
+  function handleAddToCart() {
+    if (!canAdd || !cartRef) return
+    addListing(cartRef)
+    setAddedKey(cartKey)
+  }
   const listingImages = Array.isArray(listing.images)
     ? listing.images
     : (listing.image ? [listing.image] : [])
@@ -177,6 +211,37 @@ export default function ListingDetail() {
     ) % galleryItems.length
     setSelectedMedia(galleryItems[next].url)
   }
+
+  const cartAction = (
+    <div className="listing-cart-action">
+      <button
+        type="button"
+        className="account-submit"
+        disabled={!canAdd}
+        aria-describedby={limitReached ? 'listing-cart-limit' : undefined}
+        onClick={handleAddToCart}
+      >
+        Adicionar ao carrinho
+      </button>
+      {limitReached && (
+        <p id="listing-cart-limit" className="field-hint">
+          Limite de {variant.purchase_limit} unidade(s) no carrinho atingido.
+        </p>
+      )}
+      {added && (
+        <p className="listing-cart-status" role="status">
+          Adicionado ao carrinho.{' '}
+          <button
+            type="button"
+            className="account-inline"
+            onClick={() => document.getElementById('cart')?.showModal()}
+          >
+            Abrir carrinho
+          </button>
+        </p>
+      )}
+    </div>
+  )
 
   return (
     <section className="listing-page" aria-labelledby="listing-title">
@@ -393,6 +458,8 @@ export default function ListingDetail() {
             </div>
           )}
 
+          {!isKit && cartAction}
+
           {isKit && (
             <>
               <div className="listing-price" aria-live="polite">
@@ -423,6 +490,7 @@ export default function ListingDetail() {
                   {blocked ? 'Indisponível' : listing.sold_out ? 'Esgotado' : 'Disponível'}
                 </span>
               </div>
+              {cartAction}
               {listing.items.length > 0 && (
                 <section
                   className="listing-kit-items"
@@ -445,11 +513,6 @@ export default function ListingDetail() {
                   </p>
                 </section>
               )}
-              <p className="listing-note">
-                {blocked
-                  ? 'Compra online suspensa para este kit.'
-                  : 'Compra online ainda não disponível para este kit.'}
-              </p>
               <p>
                 <Link className="account-link" to="/">Voltar ao catálogo</Link>
               </p>
@@ -508,14 +571,9 @@ export default function ListingDetail() {
           )}
 
           {!isKit && (
-            <>
-              <p className="listing-note">
-                Compra online ainda não disponível para este anúncio.
-              </p>
-              <p>
-                <Link className="account-link" to="/">Voltar ao catálogo</Link>
-              </p>
-            </>
+            <p>
+              <Link className="account-link" to="/">Voltar ao catálogo</Link>
+            </p>
           )}
         </div>
       </div>

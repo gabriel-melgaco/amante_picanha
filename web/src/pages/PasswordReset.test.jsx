@@ -4,9 +4,9 @@ import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import PasswordReset from './PasswordReset.jsx'
 import {
-  clearPrecheckoutIntent,
-  markPrecheckoutIntent,
-} from '../lib/precheckoutIntent.js'
+  clearCheckoutIntent,
+  markCheckoutIntent,
+} from '../lib/checkoutIntent.js'
 import { requestPasswordReset } from '../api/accounts.js'
 
 vi.mock('../api/accounts.js', () => ({
@@ -15,13 +15,13 @@ vi.mock('../api/accounts.js', () => ({
 
 beforeEach(() => {
   vi.clearAllMocks()
-  clearPrecheckoutIntent()
+  clearCheckoutIntent()
   sessionStorage.clear()
 })
 
 function LocationProbe() {
   const location = useLocation()
-  return <p>precheckout:{String(location.state?.precheckout === true)}</p>
+  return <p>checkout:{String(location.state?.checkout === true)}</p>
 }
 
 function renderReset() {
@@ -70,14 +70,14 @@ describe('PasswordReset', () => {
     },
   )
 
-  it('preserves the internal pre-checkout intent through the login link', async () => {
+  it('preserves the internal checkout intent through the login link', async () => {
     const user = userEvent.setup()
-    markPrecheckoutIntent()
+    markCheckoutIntent()
     renderReset()
 
     await user.click(screen.getByRole('link', { name: 'Entrar' }))
 
-    expect(await screen.findByText('precheckout:true')).toBeInTheDocument()
+    expect(await screen.findByText('checkout:true')).toBeInTheDocument()
   })
 
   it('shows rate limit and disabled without revealing account existence', async () => {

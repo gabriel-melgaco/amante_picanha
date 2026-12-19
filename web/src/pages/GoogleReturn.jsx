@@ -13,9 +13,9 @@ import {
 import { googleReturnMessage } from '../auth/googleMessages.js'
 import { useAuth } from '../auth/useAuth.js'
 import {
-  precheckoutDestination,
-  precheckoutState,
-} from '../lib/precheckoutIntent.js'
+  checkoutDestination,
+  checkoutState,
+} from '../lib/checkoutIntent.js'
 import AccountLayout from '../components/AccountLayout.jsx'
 import AuthAlert from '../components/AuthAlert.jsx'
 
@@ -74,7 +74,7 @@ export default function GoogleReturn({ flow = 'login' }) {
         return
       }
 
-      navigate(precheckoutDestination(location), { replace: true })
+      navigate(checkoutDestination(location), { replace: true })
     }
 
     confirm()
@@ -99,23 +99,23 @@ export default function GoogleReturn({ flow = 'login' }) {
           <Link
             className="account-link"
             to="/account/login"
-            state={precheckoutState(location)}
+            state={checkoutState(location)}
           >
             Entrar com senha
           </Link>
           {' · '}
           <Link className="account-link" to="/account">Minha conta</Link>
           {' · '}
-          <Link className="account-link" to="/pre-checkout">
-            Continuar para o pré-checkout
+          <Link className="account-link" to="/checkout">
+            Continuar para o checkout
           </Link>
         </p>
       ) : (
         <p>
           <Link className="account-link" to="/account">Minha conta</Link>
           {' · '}
-          <Link className="account-link" to="/pre-checkout">
-            Continuar para o pré-checkout
+          <Link className="account-link" to="/checkout">
+            Continuar para o checkout
           </Link>
         </p>
       )}

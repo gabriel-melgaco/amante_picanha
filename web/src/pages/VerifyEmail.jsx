@@ -2,9 +2,9 @@ import { useEffect, useRef, useState } from 'react'
 import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from '../auth/useAuth.js'
 import {
-  precheckoutDestination,
-  precheckoutState,
-} from '../lib/precheckoutIntent.js'
+  checkoutDestination,
+  checkoutState,
+} from '../lib/checkoutIntent.js'
 import { loginMessage } from '../auth/messages.js'
 import AccountLayout from '../components/AccountLayout.jsx'
 import AuthAlert from '../components/AuthAlert.jsx'
@@ -29,7 +29,7 @@ export default function VerifyEmail() {
   }, [])
 
   if (status === 'authenticated') {
-    return <Navigate to={precheckoutDestination(location)} replace />
+    return <Navigate to={checkoutDestination(location)} replace />
   }
 
   async function handleSubmit(event) {
@@ -48,7 +48,7 @@ export default function VerifyEmail() {
 
     if (result.kind === 'authenticated') {
       setPassword('')
-      navigate(precheckoutDestination(location), { replace: true })
+      navigate(checkoutDestination(location), { replace: true })
       return
     }
     if (result.kind === 'pending') {
@@ -74,7 +74,7 @@ export default function VerifyEmail() {
             <Link
               className="account-link"
               to="/account/login"
-              state={precheckoutState(location)}
+              state={checkoutState(location)}
             >
               Entrar
             </Link>

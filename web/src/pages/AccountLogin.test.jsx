@@ -4,9 +4,9 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import AccountLogin from './AccountLogin.jsx'
 import {
-  PRECHECKOUT_INTENT_KEY,
-  clearPrecheckoutIntent,
-} from '../lib/precheckoutIntent.js'
+  CHECKOUT_INTENT_KEY,
+  clearCheckoutIntent,
+} from '../lib/checkoutIntent.js'
 
 let auth
 
@@ -23,7 +23,7 @@ function renderLogin(path = '/account/login') {
         <Route path="/account/verify-email" element={<p>Confirme seu e-mail</p>} />
         <Route path="/account/signup" element={<p>Cadastro</p>} />
         <Route path="/account/password/reset" element={<p>Recuperação</p>} />
-        <Route path="/pre-checkout" element={<p>Pré-checkout</p>} />
+        <Route path="/checkout" element={<p>Checkout</p>} />
       </Routes>
     </MemoryRouter>,
   )
@@ -35,7 +35,7 @@ async function fillLogin(user, email = 'user@example.com', password = 'StrongPas
 }
 
 beforeEach(() => {
-  clearPrecheckoutIntent()
+  clearCheckoutIntent()
   sessionStorage.clear()
   auth = {
     status: 'anonymous',
@@ -135,16 +135,16 @@ describe('AccountLogin', () => {
     await waitFor(() => expect(screen.getByText('Conta')).toBeInTheDocument())
   })
 
-  it('returns to the pre-checkout after login only with the internal intent', async () => {
+  it('returns to the checkout after login only with the internal intent', async () => {
     const user = userEvent.setup()
-    sessionStorage.setItem(PRECHECKOUT_INTENT_KEY, 'precheckout')
+    sessionStorage.setItem(CHECKOUT_INTENT_KEY, 'checkout')
     auth.login.mockResolvedValue({ kind: 'authenticated', status: 200 })
     renderLogin()
 
     await fillLogin(user)
     await user.click(screen.getByRole('button', { name: 'Entrar' }))
 
-    expect(await screen.findByText('Pré-checkout')).toBeInTheDocument()
+    expect(await screen.findByText('Checkout')).toBeInTheDocument()
   })
 
   it('ignores hostile query destinations and keeps the normal account destination', async () => {
@@ -156,7 +156,7 @@ describe('AccountLogin', () => {
     await user.click(screen.getByRole('button', { name: 'Entrar' }))
 
     expect(await screen.findByText('Conta')).toBeInTheDocument()
-    expect(screen.queryByText('Pré-checkout')).not.toBeInTheDocument()
+    expect(screen.queryByText('Checkout')).not.toBeInTheDocument()
   })
 
   it('adds the Google option only when the backend advertises it', async () => {

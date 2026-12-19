@@ -45,7 +45,7 @@ describe('ClientPageLayout', () => {
     const onAuthIntent = vi.fn()
     renderLayout({
       view: 'anonymous',
-      authState: { precheckout: true },
+      authState: { checkout: true },
       onAuthIntent,
     })
 

@@ -1,10 +1,12 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Link, MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import ListingDetail from './ListingDetail.jsx'
+import { CartProvider } from '../lib/CartContext.jsx'
+import { CART_LISTINGS_KEY } from '../lib/cart.js'
 
 vi.mock('../api/listings.js', () => ({
   fetchPublicListing: vi.fn(),
@@ -122,8 +124,16 @@ function kitListing(overrides = {}) {
   }
 }
 
-function renderPage() {
+function renderWithCart(tree) {
   return render(
+    <CartProvider products={[]} productsLoaded={false}>
+      {tree}
+    </CartProvider>,
+  )
+}
+
+function renderPage() {
+  return renderWithCart(
     <MemoryRouter initialEntries={['/produto/faca-heineken']}>
       <Routes>
         <Route path="/produto/:slug" element={<ListingDetail />} />
@@ -135,11 +145,12 @@ function renderPage() {
 
 beforeEach(() => {
   vi.resetAllMocks()
+  localStorage.clear()
   fetchPublicListing.mockResolvedValue({ kind: 'ok', listing: listing() })
 })
 
 describe('ListingDetail', () => {
-  it('renders a kit with own photo, price, components and no cart or checkout', async () => {
+  it('renders a kit with own photo, price, components and add to cart', async () => {
     fetchPublicListing.mockResolvedValue({
       kind: 'ok',
       listing: kitListing(),
@@ -160,14 +171,10 @@ describe('ListingDetail', () => {
       'src', '/api/listings/kit-churrasco/image/?v=7',
     )
     expect(screen.queryByText('Escolha a variante')).not.toBeInTheDocument()
-    expect(
-      screen.queryByRole('button', { name: /comprar|carrinho|checkout/i }),
-    ).not.toBeInTheDocument()
-    expect(screen.queryByRole('link', { name: /pre-checkout|comprar/i }))
+    expect(screen.getByRole('button', { name: 'Adicionar ao carrinho' })).toBeEnabled()
+    expect(screen.queryByText(/Compra online/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: /checkout|comprar/i }))
       .not.toBeInTheDocument()
-    expect(
-      screen.getByText('Compra online ainda não disponível para este kit.'),
-    ).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Voltar' })).toHaveAttribute(
       'href', '/#kits',
     )
@@ -220,7 +227,7 @@ describe('ListingDetail', () => {
     expect(screen.queryByText('R$ 199,90')).not.toBeInTheDocument()
   })
 
-  it('shows variants, prices, discount and informative options without purchase', async () => {
+  it('shows variants, prices, discount, informative options and add to cart', async () => {
     const user = userEvent.setup()
     renderPage()
 
@@ -231,24 +238,21 @@ describe('ListingDetail', () => {
     expect(screen.getAllByText('R$ 329,90').length).toBeGreaterThan(0)
     expect(screen.getByText('Disponível')).toBeInTheDocument()
     expect(screen.getByText(/Limite comercial de 2 unidade/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Adicionar ao carrinho' })).toBeEnabled()
 
     await user.click(screen.getByRole('button', { name: /10 polegadas/ }))
     expect(screen.getAllByText('Esgotado').length).toBeGreaterThan(0)
+    expect(screen.getByRole('button', { name: 'Adicionar ao carrinho' })).toBeDisabled()
 
     expect(screen.getByText(/Tamanho/)).toBeInTheDocument()
     expect(screen.getByLabelText('Grande')).toBeInTheDocument()
     expect(screen.getByLabelText('Observação')).toBeInTheDocument()
-    expect(
-      screen.queryByRole('button', { name: /comprar|carrinho/i }),
-    ).not.toBeInTheDocument()
-    expect(
-      screen.getByText('Compra online ainda não disponível para este anúncio.'),
-    ).toBeInTheDocument()
+    expect(screen.queryByText(/Compra online/)).not.toBeInTheDocument()
   })
 
   it('offers a back button beside the title returning to the exact home card', async () => {
     const user = userEvent.setup()
-    render(
+    renderWithCart(
       <MemoryRouter
         initialEntries={[{
           pathname: '/produto/faca-heineken',
@@ -530,7 +534,7 @@ describe('ListingDetail', () => {
     expect(first).not.toHaveClass('is-selected')
   })
 
-  it('keeps a sold out listing visible without a purchase button', async () => {
+  it('keeps a sold out listing visible with a disabled add button', async () => {
     const base = listing().variants[0]
     fetchPublicListing.mockResolvedValue({
       kind: 'ok',
@@ -546,12 +550,8 @@ describe('ListingDetail', () => {
     expect(await screen.findAllByText('Esgotado')).not.toHaveLength(0)
     expect(container.querySelector('.listing-status--soldout')).toHaveTextContent('Esgotado')
     expect(screen.getByRole('button', { name: /9 polegadas/ })).toBeVisible()
-    expect(
-      screen.queryByRole('button', { name: /comprar|carrinho/i }),
-    ).not.toBeInTheDocument()
-    expect(
-      screen.getByText('Compra online ainda não disponível para este anúncio.'),
-    ).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Adicionar ao carrinho' })).toBeDisabled()
+    expect(screen.queryByText(/Compra online/)).not.toBeInTheDocument()
   })
 
   it('shows the historical notice for a paused campaign', async () => {
@@ -603,6 +603,8 @@ describe('ListingDetail', () => {
     expect(await screen.findByText('Indisponível')).toBeInTheDocument()
     expect(screen.getByText('Indisponível')).toHaveClass('listing-status--unavailable')
     expect(screen.queryByText('Disponível')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Adicionar ao carrinho' })).toBeDisabled()
+    expect(screen.queryByText(/Compra online/)).not.toBeInTheDocument()
   })
 
   it('marks a paused kit unavailable without available label or purchase path', async () => {
@@ -619,12 +621,9 @@ describe('ListingDetail', () => {
       'listing-status--unavailable',
     )
     expect(screen.queryByText(/\bDisponível\b/i)).not.toBeInTheDocument()
-    expect(container.querySelector('.listing-note')).toHaveTextContent(
-      'Compra online suspensa para este kit.',
-    )
-    expect(
-      screen.queryByRole('button', { name: /comprar|carrinho|checkout/i }),
-    ).not.toBeInTheDocument()
+    expect(container.querySelector('.listing-note')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Adicionar ao carrinho' })).toBeDisabled()
+    expect(screen.queryByText(/Compra online/)).not.toBeInTheDocument()
     expect(
       screen.queryByRole('link', { name: /comprar|carrinho|checkout/i }),
     ).not.toBeInTheDocument()
@@ -701,9 +700,7 @@ describe('ListingDetail', () => {
     expect(container.querySelector('.listing-media')).toHaveTextContent('Sem foto')
     expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
     expect(screen.queryByRole('radio')).not.toBeInTheDocument()
-    expect(
-      screen.queryByRole('button', { name: /comprar|carrinho/i }),
-    ).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Adicionar ao carrinho' })).toBeDisabled()
   })
 
   it('navigates catalog to detail, switches variant and returns without console errors', async () => {
@@ -711,7 +708,7 @@ describe('ListingDetail', () => {
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
 
     try {
-      render(
+      renderWithCart(
         <MemoryRouter initialEntries={['/']}>
           <Routes>
             <Route
@@ -950,4 +947,114 @@ describe('ListingDetail gallery', () => {
       'src', photoTwo.url,
     )
   })
+
+  it('adds the selected variant, shows status and respects the purchase limit', async () => {
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByRole('heading', { name: 'Faca Heineken' })
+
+    const add = screen.getByRole('button', { name: 'Adicionar ao carrinho' })
+    expect(add).toBeEnabled()
+
+    await user.click(add)
+
+    expect(screen.getByRole('status')).toHaveTextContent('Adicionado ao carrinho.')
+    expect(screen.getByRole('button', { name: 'Abrir carrinho' })).toBeInTheDocument()
+    expect(styles).toMatch(
+      /\.listing-cart-status \.account-inline\{[^}]*min-height:44px/,
+    )
+    await waitFor(() => {
+      expect(JSON.parse(localStorage.getItem(CART_LISTINGS_KEY))).toEqual([
+        { kind: 'single', slug: 'faca-heineken', variantId: 3, quantity: 1 },
+      ])
+    })
+
+    await user.click(add)
+    await waitFor(() => {
+      expect(JSON.parse(localStorage.getItem(CART_LISTINGS_KEY))).toEqual([
+        { kind: 'single', slug: 'faca-heineken', variantId: 3, quantity: 2 },
+      ])
+    })
+
+    expect(screen.getByRole('button', { name: 'Adicionar ao carrinho' })).toBeDisabled()
+    expect(add).toHaveAttribute('aria-describedby', 'listing-cart-limit')
+    expect(document.getElementById('listing-cart-limit')).toHaveTextContent(
+      'Limite de 2 unidade(s) no carrinho atingido.',
+    )
+
+    await user.click(add)
+    expect(JSON.parse(localStorage.getItem(CART_LISTINGS_KEY))).toEqual([
+      { kind: 'single', slug: 'faca-heineken', variantId: 3, quantity: 2 },
+    ])
+  })
+
+  it('switches variants without carrying the added status', async () => {
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByRole('heading', { name: 'Faca Heineken' })
+
+    await user.click(screen.getByRole('button', { name: 'Adicionar ao carrinho' }))
+    expect(screen.getByRole('status')).toHaveTextContent('Adicionado ao carrinho.')
+
+    await user.click(screen.getByRole('button', { name: /10 polegadas/ }))
+
+    expect(screen.queryByText('Adicionado ao carrinho.')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Abrir carrinho' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Adicionar ao carrinho' })).toBeDisabled()
+  })
+
+  it('adds a kit and disables unavailable kits', async () => {
+    const user = userEvent.setup()
+    fetchPublicListing.mockResolvedValue({ kind: 'ok', listing: kitListing() })
+    const first = renderPage()
+    await screen.findByRole('heading', { name: 'Kit Churrasco' })
+
+    const add = screen.getByRole('button', { name: 'Adicionar ao carrinho' })
+    expect(add).toBeEnabled()
+    await user.click(add)
+    expect(screen.getByRole('status')).toHaveTextContent('Adicionado ao carrinho.')
+    await waitFor(() => {
+      expect(JSON.parse(localStorage.getItem(CART_LISTINGS_KEY))).toEqual([
+        { kind: 'kit', slug: 'kit-churrasco', quantity: 1 },
+      ])
+    })
+    first.unmount()
+
+    localStorage.clear()
+    fetchPublicListing.mockResolvedValue({
+      kind: 'ok',
+      listing: kitListing({ sold_out: true }),
+    })
+    const sold = renderPage()
+    await screen.findByRole('heading', { name: 'Kit Churrasco' })
+    expect(screen.getByRole('button', { name: 'Adicionar ao carrinho' })).toBeDisabled()
+    expect(screen.queryByRole('status')).not.toBeInTheDocument()
+    sold.unmount()
+
+    localStorage.clear()
+    fetchPublicListing.mockResolvedValue({
+      kind: 'ok',
+      listing: kitListing({ notice: 'paused' }),
+    })
+    renderPage()
+    await screen.findByRole('heading', { name: 'Kit Churrasco' })
+    expect(screen.getByRole('button', { name: 'Adicionar ao carrinho' })).toBeDisabled()
+    expect(screen.queryByText('Adicionado ao carrinho.')).not.toBeInTheDocument()
+  })
+
+  it('starts disabled when the stored quantity already reached the limit', async () => {
+    localStorage.setItem(CART_LISTINGS_KEY, JSON.stringify([
+      { kind: 'single', slug: 'faca-heineken', variantId: 3, quantity: 2 },
+    ]))
+    renderPage()
+    await screen.findByRole('heading', { name: 'Faca Heineken' })
+
+    const add = screen.getByRole('button', { name: 'Adicionar ao carrinho' })
+    expect(add).toBeDisabled()
+    expect(add).toHaveAttribute('aria-describedby', 'listing-cart-limit')
+    expect(document.getElementById('listing-cart-limit')).toHaveTextContent(
+      'Limite de 2 unidade(s) no carrinho atingido.',
+    )
+  })
+
 })

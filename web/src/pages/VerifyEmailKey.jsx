@@ -116,8 +116,8 @@ export default function VerifyEmailKey() {
           <p>
             <Link className="account-link" to="/account/login">Entrar</Link>
             {' · '}
-            <Link className="account-link" to="/pre-checkout">
-              Continuar para o pré-checkout
+            <Link className="account-link" to="/checkout">
+              Continuar para o checkout
             </Link>
           </p>
         )}

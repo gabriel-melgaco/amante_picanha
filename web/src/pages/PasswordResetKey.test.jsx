@@ -4,9 +4,9 @@ import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import PasswordResetKey from './PasswordResetKey.jsx'
 import {
-  clearPrecheckoutIntent,
-  markPrecheckoutIntent,
-} from '../lib/precheckoutIntent.js'
+  clearCheckoutIntent,
+  markCheckoutIntent,
+} from '../lib/checkoutIntent.js'
 import { resetPassword, validateResetKey } from '../api/accounts.js'
 
 vi.mock('../api/accounts.js', () => ({
@@ -18,7 +18,7 @@ let replaceState
 
 beforeEach(() => {
   vi.clearAllMocks()
-  clearPrecheckoutIntent()
+  clearCheckoutIntent()
   sessionStorage.clear()
   validateResetKey.mockResolvedValue({
     kind: 'valid',
@@ -34,7 +34,7 @@ afterEach(() => {
 
 function LocationProbe() {
   const location = useLocation()
-  return <p>precheckout:{String(location.state?.precheckout === true)}</p>
+  return <p>checkout:{String(location.state?.checkout === true)}</p>
 }
 
 function renderResetKey(path = '/account/password/reset/key/reset-key') {
@@ -91,13 +91,13 @@ describe('PasswordResetKey', () => {
     expect(await screen.findByRole('status')).toHaveTextContent(/Senha redefinida/i)
     expect(screen.queryByLabelText('Nova senha')).not.toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Entrar' })).toHaveAttribute('href', '/account/login')
-    expect(screen.getByRole('link', { name: 'Continuar para o pré-checkout' }))
-      .toHaveAttribute('href', '/pre-checkout')
+    expect(screen.getByRole('link', { name: 'Continuar para o checkout' }))
+      .toHaveAttribute('href', '/checkout')
   })
 
   it('preserves the internal intent through the post-reset login link', async () => {
     const user = userEvent.setup()
-    markPrecheckoutIntent()
+    markCheckoutIntent()
     renderResetKey()
 
     await screen.findByRole('button', { name: 'Redefinir senha' })
@@ -106,7 +106,7 @@ describe('PasswordResetKey', () => {
     await screen.findByRole('status')
     await user.click(screen.getByRole('link', { name: 'Entrar' }))
 
-    expect(await screen.findByText('precheckout:true')).toBeInTheDocument()
+    expect(await screen.findByText('checkout:true')).toBeInTheDocument()
   })
 
   it('shows invalid or expired key guidance', async () => {

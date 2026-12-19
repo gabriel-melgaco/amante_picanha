@@ -1,14 +1,14 @@
 import { StrictMode, useState } from 'react'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import AccountPanel from '../components/AccountPanel.jsx'
-import PreCheckout from './PreCheckout.jsx'
+import Checkout, { CheckoutRedirect } from './Checkout.jsx'
 import {
-  PRECHECKOUT_INTENT_KEY,
-  clearPrecheckoutIntent,
-} from '../lib/precheckoutIntent.js'
+  CHECKOUT_INTENT_KEY,
+  clearCheckoutIntent,
+} from '../lib/checkoutIntent.js'
 
 let auth
 let cart
@@ -101,7 +101,7 @@ const NEW_ADDRESS = {
   street: 'Rua Nova',
 }
 
-function makeCart(quantities = { [PRODUCT.slug]: 2 }) {
+function makeCart(quantities = { [PRODUCT.slug]: 2 }, overrides = {}) {
   const productBySlug = new Map([[PRODUCT.slug, PRODUCT]])
   const entries = Object.entries(quantities)
   const purchasable = entries
@@ -118,6 +118,29 @@ function makeCart(quantities = { [PRODUCT.slug]: 2 }) {
     blocked: legacy.length > 0,
     units: Object.values(quantities).reduce((sum, count) => sum + count, 0),
     subtotalCents: 20000,
+    listingItems: [],
+    listingLines: [],
+    listingStatus: 'idle',
+    retryListingItems: vi.fn(),
+    ...overrides,
+  }
+}
+
+function singleLine(overrides = {}) {
+  return {
+    key: 'single:faca-heineken:3', kind: 'single', slug: 'faca-heineken',
+    variantId: 3, quantity: 1, status: 'ok', reason: null, notice: null,
+    name: 'Faca Heineken', detail: '9 polegadas', unitPrice: '299.90',
+    unitTotalCents: 29990, purchaseLimit: 2, ...overrides,
+  }
+}
+
+function kitLine(overrides = {}) {
+  return {
+    key: 'kit:kit-churrasco', kind: 'kit', slug: 'kit-churrasco', variantId: null,
+    quantity: 1, status: 'ok', reason: null, notice: null,
+    name: 'Kit Churrasco', detail: '2 itens', unitPrice: '199.90',
+    unitTotalCents: 19990, purchaseLimit: null, ...overrides,
   }
 }
 
@@ -134,12 +157,12 @@ function listResponse(results, page = 1, hasMore = false) {
 
 function pageTree(props, onRetryCatalog) {
   return (
-    <MemoryRouter initialEntries={['/pre-checkout']}>
+    <MemoryRouter initialEntries={['/checkout']}>
       <Routes>
         <Route
-          path="/pre-checkout"
+          path="/checkout"
           element={(
-            <PreCheckout
+            <Checkout
               catalogStatus="success"
               onRetryCatalog={onRetryCatalog}
               {...props}
@@ -179,11 +202,11 @@ function PanelHarness() {
 
 function renderWithPanel() {
   return render(
-    <MemoryRouter initialEntries={['/pre-checkout']}>
+    <MemoryRouter initialEntries={['/checkout']}>
       <Routes>
         <Route
-          path="/pre-checkout"
-          element={<PreCheckout catalogStatus="success" onRetryCatalog={vi.fn()} />}
+          path="/checkout"
+          element={<Checkout catalogStatus="success" onRetryCatalog={vi.fn()} />}
         />
         <Route path="/" element={<p>Catálogo</p>} />
       </Routes>
@@ -230,7 +253,7 @@ async function fillManualAddress(user) {
 
 beforeEach(() => {
   vi.resetAllMocks()
-  clearPrecheckoutIntent()
+  clearCheckoutIntent()
   sessionStorage.clear()
   auth = {
     status: 'authenticated',
@@ -274,7 +297,7 @@ beforeEach(() => {
   })
 })
 
-describe('PreCheckout cart and catalog states', () => {
+describe('Checkout cart and catalog states', () => {
   it('shows empty-cart guidance and a catalog link without login', async () => {
     cart = makeCart({})
     renderPage()
@@ -300,7 +323,7 @@ describe('PreCheckout cart and catalog states', () => {
   })
 })
 
-describe('PreCheckout identification and buyer data', () => {
+describe('Checkout identification and buyer data', () => {
   it('marks the fixed intent and shows the existing login/signup links when anonymous', async () => {
     auth.status = 'anonymous'
     renderPage()
@@ -308,7 +331,7 @@ describe('PreCheckout identification and buyer data', () => {
     expect(await screen.findByRole('link', { name: 'Entrar' })).toHaveAttribute('href', '/account/login')
     expect(screen.getByRole('link', { name: 'Criar conta' })).toHaveAttribute('href', '/account/signup')
     await waitFor(() => {
-      expect(sessionStorage.getItem(PRECHECKOUT_INTENT_KEY)).toBe('precheckout')
+      expect(sessionStorage.getItem(CHECKOUT_INTENT_KEY)).toBe('checkout')
     })
   })
 
@@ -345,7 +368,7 @@ describe('PreCheckout identification and buyer data', () => {
   })
 })
 
-describe('PreCheckout address shell', () => {
+describe('Checkout address shell', () => {
   it('does not select the first address and exposes real pagination', async () => {
     const user = userEvent.setup()
     fetchAddresses
@@ -382,13 +405,13 @@ describe('PreCheckout address shell', () => {
   })
 })
 
-describe('PreCheckout navigation shell', () => {
+describe('Checkout navigation shell', () => {
   it('is reachable directly and focuses the page heading with identifiable steps', async () => {
     renderPage()
 
-    const heading = await screen.findByRole('heading', { name: 'Pré-checkout' })
+    const heading = await screen.findByRole('heading', { name: 'Checkout' })
     await waitFor(() => expect(heading).toHaveFocus())
-    const steps = screen.getByRole('list', { name: 'Etapas do pré-checkout' })
+    const steps = screen.getByRole('list', { name: 'Etapas do checkout' })
     const current = within(steps).getAllByRole('listitem').filter(
       item => item.getAttribute('aria-current') === 'step',
     )
@@ -397,7 +420,7 @@ describe('PreCheckout navigation shell', () => {
   })
 })
 
-describe('PreCheckout review', () => {
+describe('Checkout review', () => {
   async function prepareReview(user) {
     fetchAddresses.mockResolvedValue(listResponse([HOME, WORK]))
     renderPage()
@@ -435,7 +458,7 @@ describe('PreCheckout review', () => {
     expect(screen.getByRole('button', { name: 'Editar dados' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Editar endereço' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Voltar ao carrinho' })).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /Pagar|Finalizar compra/i })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Finalizar compra' })).toBeDisabled()
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Dados revisados' })).toHaveFocus())
   })
 
@@ -900,9 +923,192 @@ describe('PreCheckout review', () => {
     expect(screen.queryByRole('heading', { name: 'Dados revisados' })).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Revisar dados' })).toBeDisabled()
   })
+
+  it('shows real cart items, freight and payment placeholders and a disabled finalize', async () => {
+    const user = userEvent.setup()
+    cart = makeCart({}, {
+      listingItems: [{
+        key: 'single:faca-heineken:3', kind: 'single', slug: 'faca-heineken',
+        variantId: 3, quantity: 1,
+      }],
+      listingLines: [singleLine()],
+      listingStatus: 'ready',
+      subtotalCents: 29990,
+    })
+    await prepareReview(user)
+
+    expect(await screen.findByRole('heading', { name: 'Dados revisados' })).toBeInTheDocument()
+    expect(screen.getByText(/Faca Heineken — 9 polegadas/)).toBeInTheDocument()
+    expect(screen.getByText(/1 × R\$\s*299,90/)).toBeInTheDocument()
+    expect(screen.getByText('Subtotal ilustrativo')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Frete' })).toBeInTheDocument()
+    expect(
+      screen.getByText('Em breve: o cálculo do frete será feito pelo Melhor Envio.'),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Pagamento' })).toBeInTheDocument()
+    expect(
+      screen.getByText('Em breve: o pagamento será processado pelo Mercado Pago.'),
+    ).toBeInTheDocument()
+
+    const finalize = screen.getByRole('button', { name: 'Finalizar compra' })
+    expect(finalize).toBeDisabled()
+    expect(finalize).toHaveAttribute('aria-describedby', 'checkout-finalize-note')
+    expect(document.getElementById('checkout-finalize-note')).toHaveTextContent(
+      'Frete e pagamento ainda não estão disponíveis. Nenhum pedido foi criado nem cobrado.',
+    )
+
+    const requests = [
+      reviewCheckout,
+      updateClientProfile,
+      createAddress,
+      updateAddress,
+      fetchAddresses,
+      fetchClientProfile,
+      fetchReadiness,
+    ]
+    const before = requests.map(fn => fn.mock.calls.length)
+    await user.click(finalize)
+    expect(requests.map(fn => fn.mock.calls.length)).toEqual(before)
+  })
+
+  it('shows listing cart loading without empty-cart or login prompts', async () => {
+    cart = makeCart({}, {
+      listingItems: [{
+        key: 'single:faca-heineken:3', kind: 'single', slug: 'faca-heineken',
+        variantId: 3, quantity: 1,
+      }],
+      listingLines: [],
+      listingStatus: 'loading',
+    })
+    renderPage()
+
+    expect(await screen.findByRole('status')).toHaveTextContent('Carregando itens do carrinho…')
+    expect(screen.queryByText('Seu carrinho está vazio.')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Revisar dados' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'Entrar' })).not.toBeInTheDocument()
+  })
+
+  it('shows listing cart resolution error and retries only the resolution', async () => {
+    const user = userEvent.setup()
+    const retryListingItems = vi.fn()
+    cart = makeCart({}, {
+      listingItems: [{
+        key: 'single:faca-heineken:3', kind: 'single', slug: 'faca-heineken',
+        variantId: 3, quantity: 1,
+      }],
+      listingLines: [],
+      listingStatus: 'error',
+      retryListingItems,
+    })
+    const { onRetryCatalog } = renderPage()
+
+    expect(
+      await screen.findByText('Não foi possível carregar os itens do carrinho.'),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText('Seus itens continuam no carrinho. Tente carregar os detalhes novamente.'),
+    ).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Tentar de novo' }))
+
+    expect(retryListingItems).toHaveBeenCalledTimes(1)
+    expect(onRetryCatalog).not.toHaveBeenCalled()
+  })
+
+  it('blocks checkout with unavailable items by name and reason without prices', async () => {
+    const user = userEvent.setup()
+    cart = makeCart({}, {
+      listingItems: [
+        { key: 'single:faca-x:1', kind: 'single', slug: 'faca-x', variantId: 1, quantity: 1 },
+        { key: 'single:slug-antigo:1', kind: 'single', slug: 'slug-antigo', variantId: 1, quantity: 1 },
+        { key: 'single:faca-limite:1', kind: 'single', slug: 'faca-limite', variantId: 1, quantity: 1 },
+        { key: 'single:faca-ok:1', kind: 'single', slug: 'faca-ok', variantId: 1, quantity: 1 },
+      ],
+      listingLines: [
+        singleLine({
+          key: 'single:faca-x:1', slug: 'faca-x', name: 'Faca X',
+          status: 'unavailable', reason: 'sold_out', detail: '9 polegadas',
+        }),
+        singleLine({
+          key: 'single:slug-antigo:1', slug: 'slug-antigo', name: 'slug-antigo',
+          status: 'unavailable', reason: 'not_found', detail: '', unitPrice: null,
+          unitTotalCents: null, purchaseLimit: null,
+        }),
+        singleLine({
+          key: 'single:faca-limite:1', slug: 'faca-limite', name: 'Faca Limite',
+          status: 'unavailable', reason: 'limit_exceeded', purchaseLimit: 2,
+        }),
+        singleLine({
+          key: 'single:faca-ok:1', slug: 'faca-ok', name: 'Faca OK',
+          unitPrice: '100.00', unitTotalCents: 10000,
+        }),
+      ],
+      listingStatus: 'ready',
+      subtotalCents: 10000,
+    })
+    const { container } = renderPage()
+
+    expect(
+      await screen.findByRole('heading', { name: 'Itens indisponíveis no carrinho' }),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'Alguns itens não podem ser comprados agora. Ajuste o carrinho para continuar.',
+    )
+    const list = container.querySelector('.checkout-unavailable-list')
+    expect(list).toHaveTextContent('Faca X — Esgotado.')
+    expect(list).toHaveTextContent('slug-antigo — Anúncio não encontrado.')
+    expect(list).toHaveTextContent('Faca Limite — Quantidade acima do limite de 2 unidade(s).')
+    expect(screen.queryByText('Faca OK')).not.toBeInTheDocument()
+    expect(screen.queryByText(/R\$/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Revisar dados' })).not.toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Voltar ao catálogo' })).toHaveAttribute('href', '/')
+
+    const dialog = document.createElement('dialog')
+    dialog.id = 'cart'
+    document.body.append(dialog)
+    const show = vi.spyOn(dialog, 'showModal')
+    await user.click(screen.getByRole('button', { name: 'Abrir carrinho' }))
+    expect(show).toHaveBeenCalledTimes(1)
+    dialog.remove()
+  })
+
+  it('invalidates a ready review when a real cart line quantity changes', async () => {
+    const user = userEvent.setup()
+    cart = makeCart({}, {
+      listingItems: [{
+        key: 'single:faca-heineken:3', kind: 'single', slug: 'faca-heineken',
+        variantId: 3, quantity: 1,
+      }],
+      listingLines: [singleLine()],
+      listingStatus: 'ready',
+      subtotalCents: 29990,
+    })
+    fetchAddresses.mockResolvedValue(listResponse([HOME]))
+    const view = renderPage()
+    await screen.findByRole('button', { name: 'Selecionar endereço Casa' })
+    await selectAddress(user)
+    await requestReview(user)
+    await screen.findByRole('heading', { name: 'Dados revisados' })
+
+    cart = makeCart({}, {
+      listingItems: [{
+        key: 'single:faca-heineken:3', kind: 'single', slug: 'faca-heineken',
+        variantId: 3, quantity: 2,
+      }],
+      listingLines: [singleLine({ quantity: 2, unitTotalCents: 59980 })],
+      listingStatus: 'ready',
+      subtotalCents: 59980,
+    })
+    view.rerenderPage()
+
+    await waitFor(() => {
+      expect(screen.queryByRole('heading', { name: 'Dados revisados' })).not.toBeInTheDocument()
+    })
+    expect(screen.getByText(/itens do carrinho mudaram/i)).toBeInTheDocument()
+  })
 })
 
-describe('PreCheckout profile synchronization', () => {
+describe('Checkout profile synchronization', () => {
   it('keeps an address draft when the account panel saves the profile', async () => {
     const user = userEvent.setup()
     fetchAddresses.mockResolvedValue(listResponse([HOME]))
@@ -1225,7 +1431,7 @@ describe('PreCheckout profile synchronization', () => {
   })
 })
 
-describe('PreCheckout StrictMode edit request', () => {
+describe('Checkout StrictMode edit request', () => {
   it('opens the reviewed off-page address after the StrictMode abort', async () => {
     const user = userEvent.setup()
     fetchAddresses.mockImplementation(async ({ page }) => (
@@ -1263,5 +1469,25 @@ describe('PreCheckout StrictMode edit request', () => {
     expect(screen.getByDisplayValue('Avenida Exemplo')).toBeInTheDocument()
     expect(screen.getByDisplayValue('1000')).toBeInTheDocument()
     expect(fetchAddress).toHaveBeenCalledWith(HOME.id, expect.anything())
+  })
+})
+
+function RedirectProbe() {
+  const location = useLocation()
+  return <p data-testid="redirect-target">{location.pathname}|{String(location.state?.checkout === true)}</p>
+}
+
+describe('Checkout legacy redirect', () => {
+  it('redirects the legacy /pre-checkout route to /checkout preserving state', async () => {
+    render(
+      <MemoryRouter initialEntries={[{ pathname: '/pre-checkout', state: { checkout: true } }]}>
+        <Routes>
+          <Route path="/pre-checkout" element={<CheckoutRedirect />} />
+          <Route path="/checkout" element={<RedirectProbe />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByTestId('redirect-target')).toHaveTextContent('/checkout|true')
   })
 })

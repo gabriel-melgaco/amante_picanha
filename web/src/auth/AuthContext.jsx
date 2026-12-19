@@ -9,7 +9,7 @@ import {
   reauthenticate as reauthenticateRequest,
   signup as signupRequest,
 } from '../api/accounts.js'
-import { clearPrecheckoutIntent } from '../lib/precheckoutIntent.js'
+import { clearCheckoutIntent } from '../lib/checkoutIntent.js'
 
 export const AuthContext = createContext(null)
 
@@ -124,7 +124,7 @@ export function AuthProvider({ children }) {
       epoch.current += 1
       setState({ ...anonymousState })
       setPendingEmail('')
-      clearPrecheckoutIntent()
+      clearCheckoutIntent()
       clearCsrfToken()
       await ensureCsrfToken({ force: true })
       return result
@@ -132,7 +132,7 @@ export function AuthProvider({ children }) {
     if (result.kind === 'ambiguous') {
       const next = await refresh({ quiet: true })
       if (next.status === 'anonymous') {
-        clearPrecheckoutIntent()
+        clearCheckoutIntent()
         clearCsrfToken()
         await ensureCsrfToken({ force: true })
         return { kind: 'logged_out' }
