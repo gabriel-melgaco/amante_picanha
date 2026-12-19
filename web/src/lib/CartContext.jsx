@@ -54,6 +54,24 @@ function normalizeListingRef(entry) {
   return { kind: 'kit', slug, variantId: null, key: listingItemKey({ kind, slug }) }
 }
 
+function imageUrl(image) {
+  return image
+    && typeof image === 'object'
+    && typeof image.url === 'string'
+    && image.url.length > 0
+    ? image.url
+    : null
+}
+
+function galleryImageUrl(images) {
+  if (!Array.isArray(images)) return null
+  for (const image of images) {
+    const url = imageUrl(image)
+    if (url) return url
+  }
+  return null
+}
+
 function unavailableLine(item, overrides) {
   return {
     key: item.key,
@@ -69,6 +87,7 @@ function unavailableLine(item, overrides) {
     unitPrice: null,
     unitTotalCents: null,
     purchaseLimit: null,
+    image: null,
     ...overrides,
   }
 }
@@ -86,6 +105,7 @@ function resolveListingLine(item, detail) {
   let lineDetail = ''
   let unitPrice = null
   let purchaseLimit = null
+  let image = null
   let variant = null
   let soldOut = Boolean(listing.sold_out)
 
@@ -95,6 +115,9 @@ function resolveListingLine(item, detail) {
     lineDetail = variant?.label || ''
     unitPrice = variant?.effective_price ?? null
     purchaseLimit = variant?.purchase_limit ?? null
+    image = imageUrl(variant?.image)
+      ?? imageUrl(listing.product?.image)
+      ?? galleryImageUrl(listing.images)
   } else if (item.kind === 'kit' && sameKind) {
     name = listing.title || item.slug
     const items = Array.isArray(listing.items) ? listing.items : []
@@ -102,6 +125,7 @@ function resolveListingLine(item, detail) {
       ? `${items.length} ${items.length === 1 ? 'item' : 'itens'}`
       : ''
     unitPrice = listing.price_from ?? null
+    image = imageUrl(listing.image) ?? galleryImageUrl(listing.images)
   }
 
   let reason = null
@@ -137,6 +161,7 @@ function resolveListingLine(item, detail) {
     unitPrice,
     unitTotalCents,
     purchaseLimit,
+    image,
   }
 }
 

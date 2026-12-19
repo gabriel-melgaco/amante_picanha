@@ -1235,37 +1235,61 @@ export function AddressBook({
         )}
         {list.phase === 'ready' && list.results.length > 0 && (
           <ul className="address-list">
-            {list.results.map(address => (
-              <li className="address-card" key={address.id}>
-                <div className="address-card-header">
-                  <h3>{address.label || 'Endereço'}</h3>
-                  <div className="address-card-actions">
-                    {selectable && (
+            {list.results.map(address => {
+              const selected = selectable && selectedId === address.id
+              return (
+                <li
+                  className={`address-card${selected ? ' is-selected' : ''}`}
+                  key={address.id}
+                >
+                  <div className="address-card-header">
+                    <h3>{address.label || 'Endereço'}</h3>
+                    <div className="address-card-actions">
+                      {selectable && (
+                        <button
+                          className={`account-secondary address-select-button${selected ? ' is-selected' : ''}`}
+                          type="button"
+                          aria-label={`Selecionar endereço ${address.label || address.street}`}
+                          aria-pressed={selected}
+                          onClick={() => onSelect?.(address)}
+                          disabled={Boolean(recovery)}
+                        >
+                          <svg
+                            aria-hidden="true"
+                            focusable="false"
+                            width="16"
+                            height="16"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="2"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          >
+                            {selected ? (
+                              <path d="m5 12 4 4 10-10" />
+                            ) : (
+                              <circle cx="12" cy="12" r="8" />
+                            )}
+                          </svg>
+                          {selected ? 'Selecionado' : 'Selecionar'}
+                        </button>
+                      )}
                       <button
                         className="account-secondary"
                         type="button"
-                        aria-label={`Selecionar endereço ${address.label || address.street}`}
-                        aria-pressed={selectedId === address.id}
-                        onClick={() => onSelect?.(address)}
+                        aria-label={`Editar endereço ${address.label || address.street}`}
+                        onClick={() => openEdit(address)}
                         disabled={Boolean(recovery)}
                       >
-                        {selectedId === address.id ? 'Selecionado' : 'Selecionar'}
+                        Editar
                       </button>
-                    )}
-                    <button
-                      className="account-secondary"
-                      type="button"
-                      aria-label={`Editar endereço ${address.label || address.street}`}
-                      onClick={() => openEdit(address)}
-                      disabled={Boolean(recovery)}
-                    >
-                      Editar
-                    </button>
+                    </div>
                   </div>
-                </div>
-                <AddressLines address={address} />
-              </li>
-            ))}
+                  <AddressLines address={address} />
+                </li>
+              )
+            })}
           </ul>
         )}
         {list.phase === 'ready' && (

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Link, Navigate, useLocation } from 'react-router-dom'
+import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom'
 import useClientPage from '../hooks/useClientPage.js'
 import { fetchAddress, reviewCheckout } from '../api/clients.js'
 import { useCart } from '../lib/CartContext.jsx'
@@ -28,14 +28,29 @@ const TYPE_LABELS = {
 
 const STEPS = ['Carrinho', 'Identificação', 'Dados', 'Endereço', 'Revisão']
 
-function Steps({ current }) {
+function Steps({ current, onNavigate }) {
+  const currentIndex = STEPS.indexOf(current)
   return (
     <ol className="checkout-steps" aria-label="Etapas do checkout">
-      {STEPS.map(step => (
-        <li key={step} aria-current={step === current ? 'step' : undefined}>
-          <span>{step}</span>
-        </li>
-      ))}
+      {STEPS.map((step, index) => {
+        const isCurrent = step === current
+        const canGoBack = index < currentIndex
+        return (
+          <li key={step} aria-current={isCurrent ? 'step' : undefined}>
+            {canGoBack ? (
+              <button
+                type="button"
+                className="checkout-step-button"
+                onClick={() => onNavigate(step)}
+              >
+                {step}
+              </button>
+            ) : (
+              <span>{step}</span>
+            )}
+          </li>
+        )
+      })}
     </ol>
   )
 }
@@ -235,7 +250,9 @@ export default function Checkout({ catalogStatus, onRetryCatalog }) {
   const client = useClientPage()
   const reloadClient = client.reload
   const location = useLocation()
+  const navigate = useNavigate()
   const [selected, setSelected] = useState(null)
+  const [addressStep, setAddressStep] = useState(false)
   const [recentAddress, setRecentAddress] = useState(null)
   const [editingProfile, setEditingProfile] = useState(false)
   const [notice, setNotice] = useState(null)
@@ -344,6 +361,7 @@ export default function Checkout({ catalogStatus, onRetryCatalog }) {
     profileSyncEpoch.current += 1
     setProfileSync({ phase: 'idle' })
     setSelected(null)
+    setAddressStep(false)
     setRecentAddress(null)
     setEditingProfile(false)
     setNotice(null)
@@ -365,6 +383,7 @@ export default function Checkout({ catalogStatus, onRetryCatalog }) {
     profileSyncEpoch.current += 1
     setProfileSync({ phase: 'idle' })
     setSelected(null)
+    setAddressStep(false)
     setRecentAddress(null)
     setEditingProfile(false)
     setNotice(null)
@@ -490,6 +509,7 @@ export default function Checkout({ catalogStatus, onRetryCatalog }) {
   function selectAddress(address) {
     if (!ownerId) return
     setSelected({ ownerId, address })
+    setAddressStep(false)
     setRecentAddress(null)
     setEditRequest(null)
     invalidateReview('')
@@ -513,6 +533,7 @@ export default function Checkout({ catalogStatus, onRetryCatalog }) {
     reviewController.current?.abort()
     const controller = new AbortController()
     reviewController.current = controller
+    setAddressStep(false)
     setEditRequest(null)
     setReview({ phase: 'loading' })
     setReviewMessage('')
@@ -585,6 +606,7 @@ export default function Checkout({ catalogStatus, onRetryCatalog }) {
   function editProfileFromReview() {
     invalidateReview('Revise os dados depois da edição.')
     setEditRequest(null)
+    setAddressStep(false)
     setEditingProfile(true)
   }
 
@@ -592,11 +614,33 @@ export default function Checkout({ catalogStatus, onRetryCatalog }) {
     if (review.phase !== 'ready') return
     const id = review.address.id
     invalidateReview('Revise os dados depois da edição do endereço.')
+    setAddressStep(true)
     setEditRequest({ id, nonce: Date.now() })
   }
 
   function backToCart() {
     document.getElementById('cart')?.showModal()
+  }
+
+  function goToStep(step) {
+    if (step === 'Carrinho') {
+      backToCart()
+      return
+    }
+    if (step === 'Identificação') {
+      navigate('/account')
+      return
+    }
+    if (client.view !== 'ready' || !client.profile) return
+    if (step === 'Dados') {
+      editProfileFromReview()
+      return
+    }
+    if (step === 'Endereço') {
+      invalidateReview('')
+      setEditingProfile(false)
+      setAddressStep(true)
+    }
   }
 
   const reviewItems = entries.map(({ product, count }) => ({
@@ -880,7 +924,7 @@ export default function Checkout({ catalogStatus, onRetryCatalog }) {
     current = 'Identificação'
     if (client.view === 'ready') {
       if (client.profile === null || editingProfile) current = 'Dados'
-      else if (!selected) current = 'Endereço'
+      else if (!selected || addressStep) current = 'Endereço'
       else current = 'Revisão'
     }
   }
@@ -892,7 +936,7 @@ export default function Checkout({ catalogStatus, onRetryCatalog }) {
       view={view}
       error={client.error}
       onRetry={client.retry}
-      before={<Steps current={current} />}
+      before={<Steps current={current} onNavigate={goToStep} />}
       authState={checkoutState(location)}
       onAuthIntent={markCheckoutIntent}
     >

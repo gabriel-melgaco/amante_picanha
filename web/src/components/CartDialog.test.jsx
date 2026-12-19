@@ -234,6 +234,37 @@ describe('CartDialog real listing cart', () => {
     expect(sessionStorage.getItem(CHECKOUT_INTENT_KEY)).toBe('checkout')
   })
 
+  it('renders thumbnails for mock and real listing cart lines', async () => {
+    const variantImage = { url: '/media/faca.png', width: 10, height: 10 }
+    const kitImage = { url: '/media/kit.png', width: 10, height: 10 }
+    fetchPublicListing.mockImplementation(async slug => (
+      slug === 'kit-churrasco'
+        ? { kind: 'ok', listing: { ...KIT_DETAIL, image: kitImage } }
+        : {
+            kind: 'ok',
+            listing: {
+              ...SINGLE_DETAIL,
+              variants: [{ ...SINGLE_DETAIL.variants[0], image: variantImage }],
+            },
+          }
+    ))
+    renderCart({
+      quantities: { [PRODUCT.slug]: 1 },
+      listingItems: [
+        singleItem,
+        kitItem,
+      ],
+    })
+    document.getElementById('cart').showModal()
+
+    const mockRow = (await screen.findByText(PRODUCT.name)).closest('li')
+    expect(mockRow.querySelector('img')).toHaveAttribute('src', PRODUCT.image)
+    const singleRow = (await screen.findByText('Faca Heineken')).closest('li')
+    expect(singleRow.querySelector('img')).toHaveAttribute('src', variantImage.url)
+    const kitRow = (await screen.findByText('Kit Churrasco')).closest('li')
+    expect(kitRow.querySelector('img')).toHaveAttribute('src', kitImage.url)
+  })
+
   it('shows loading while listing details resolve, then the line', async () => {
     let resolveDetail
     const pending = new Promise(resolve => { resolveDetail = resolve })

@@ -1,8 +1,31 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { cartLineUnavailableMessage, formatBRL, formatCents } from '../lib/cart.js'
 import { useCart } from '../lib/CartContext.jsx'
 import { markCheckoutIntent } from '../lib/checkoutIntent.js'
+
+function CartThumbnail({ src }) {
+  const [failedSrc, setFailedSrc] = useState(null)
+  const failed = Boolean(src) && failedSrc === src
+  if (!src || failed) {
+    return (
+      <span className="cart-thumb cart-thumb--empty" aria-hidden="true">
+        Sem foto
+      </span>
+    )
+  }
+  return (
+    <span className="cart-thumb" aria-hidden="true">
+      <img
+        src={src}
+        alt=""
+        width="64"
+        height="64"
+        onError={() => setFailedSrc(src)}
+      />
+    </span>
+  )
+}
 
 /**
  * @param {{ status: 'loading'|'success'|'error', onRetry: () => void }} props
@@ -111,14 +134,17 @@ export default function CartDialog({ status, onRetry }) {
           <p id="cart-empty" hidden={entries.length > 0 || legacy.length > 0 || listingItems.length > 0}>Seu carrinho está vazio.</p>
           <ul id="cart-items">
             {purchasable.map(({ slug, count, product }) => (
-              <li key={slug} data-product={slug}>
-                <strong className="cart-name">{product.name}</strong>
-                <small className="cart-detail">{product.detail} · {formatBRL(product.price)} por unidade</small>
-                <div className="cart-controls">
-                  <button type="button" data-change="-1" aria-label={`Diminuir quantidade — ${product.name}, ${product.detail}`} onClick={handleRowClick}>−</button>
-                  <span>{count}</span>
-                  <button type="button" data-change="1" aria-label={`Aumentar quantidade — ${product.name}, ${product.detail}`} onClick={handleRowClick}>+</button>
-                  <button type="button" data-change="remove" aria-label={`Remover — ${product.name}, ${product.detail}`} onClick={handleRowClick}>Remover</button>
+              <li key={slug} data-product={slug} className="cart-line">
+                <CartThumbnail src={product.image} />
+                <div className="cart-line-body">
+                  <strong className="cart-name">{product.name}</strong>
+                  <small className="cart-detail">{product.detail} · {formatBRL(product.price)} por unidade</small>
+                  <div className="cart-controls">
+                    <button type="button" data-change="-1" aria-label={`Diminuir quantidade — ${product.name}, ${product.detail}`} onClick={handleRowClick}>−</button>
+                    <span>{count}</span>
+                    <button type="button" data-change="1" aria-label={`Aumentar quantidade — ${product.name}, ${product.detail}`} onClick={handleRowClick}>+</button>
+                    <button type="button" data-change="remove" aria-label={`Remover — ${product.name}, ${product.detail}`} onClick={handleRowClick}>Remover</button>
+                  </div>
                 </div>
               </li>
             ))}
@@ -131,23 +157,26 @@ export default function CartDialog({ status, onRetry }) {
               const plusDisabled = line.status !== 'ok'
                 || (line.purchaseLimit !== null && line.quantity >= line.purchaseLimit)
               return (
-                <li key={line.key} data-cart-key={line.key}>
-                  <strong className="cart-name">{line.name}</strong>
-                  {detailText && <small className="cart-detail">{detailText}</small>}
-                  {line.status === 'unavailable' && (
-                    <p className="cart-line-alert" role="alert">
-                      {cartLineUnavailableMessage(line)}
-                    </p>
-                  )}
-                  <div className="cart-controls">
-                    <button type="button" data-change="-1" aria-label={`Diminuir quantidade — ${lineLabel}`} onClick={handleRowClick}>−</button>
-                    <span>{line.quantity}</span>
-                    <button type="button" data-change="1" aria-label={`Aumentar quantidade — ${lineLabel}`} onClick={handleRowClick} disabled={plusDisabled}>+</button>
-                    <button type="button" data-change="remove" aria-label={`Remover — ${lineLabel}`} onClick={handleRowClick}>Remover</button>
+                <li key={line.key} data-cart-key={line.key} className="cart-line">
+                  <CartThumbnail src={line.image} />
+                  <div className="cart-line-body">
+                    <strong className="cart-name">{line.name}</strong>
+                    {detailText && <small className="cart-detail">{detailText}</small>}
+                    {line.status === 'unavailable' && (
+                      <p className="cart-line-alert" role="alert">
+                        {cartLineUnavailableMessage(line)}
+                      </p>
+                    )}
+                    <div className="cart-controls">
+                      <button type="button" data-change="-1" aria-label={`Diminuir quantidade — ${lineLabel}`} onClick={handleRowClick}>−</button>
+                      <span>{line.quantity}</span>
+                      <button type="button" data-change="1" aria-label={`Aumentar quantidade — ${lineLabel}`} onClick={handleRowClick} disabled={plusDisabled}>+</button>
+                      <button type="button" data-change="remove" aria-label={`Remover — ${lineLabel}`} onClick={handleRowClick}>Remover</button>
+                    </div>
+                    {line.unitTotalCents !== null && (
+                      <small className="cart-line-total">{formatCents(line.unitTotalCents)}</small>
+                    )}
                   </div>
-                  {line.unitTotalCents !== null && (
-                    <small className="cart-line-total">{formatCents(line.unitTotalCents)}</small>
-                  )}
                 </li>
               )
             })}

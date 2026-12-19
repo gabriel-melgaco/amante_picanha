@@ -170,6 +170,7 @@ function pageTree(props, onRetryCatalog) {
           )}
         />
         <Route path="/" element={<p>Catálogo</p>} />
+        <Route path="/account" element={<p>Minha conta</p>} />
         <Route path="/account/login" element={<p>Tela de entrar</p>} />
         <Route path="/account/signup" element={<p>Criar conta</p>} />
         <Route path="/account/verify-email" element={<p>Confirmar e-mail</p>} />
@@ -417,6 +418,53 @@ describe('Checkout navigation shell', () => {
     )
     expect(current).toHaveLength(1)
     expect(current[0]).toHaveTextContent('Endereço')
+  })
+
+  it('lets the buyer go back through completed steps to change cart, address and data', async () => {
+    const user = userEvent.setup()
+    fetchAddresses.mockResolvedValue(listResponse([HOME]))
+    renderPage()
+    await screen.findByRole('button', { name: 'Selecionar endereço Casa' })
+    await selectAddress(user)
+    await requestReview(user)
+    await screen.findByRole('heading', { name: 'Dados revisados' })
+
+    const steps = () => screen.getByRole('list', { name: 'Etapas do checkout' })
+    const currentStep = () => within(steps()).getAllByRole('listitem').find(
+      item => item.getAttribute('aria-current') === 'step',
+    )
+    expect(currentStep()).toHaveTextContent('Revisão')
+
+    const dialog = document.createElement('dialog')
+    dialog.id = 'cart'
+    document.body.append(dialog)
+    const show = vi.spyOn(dialog, 'showModal')
+    await user.click(within(steps()).getByRole('button', { name: 'Carrinho' }))
+    expect(show).toHaveBeenCalledTimes(1)
+    dialog.remove()
+
+    await user.click(within(steps()).getByRole('button', { name: 'Endereço' }))
+    expect(await screen.findByRole('heading', { name: 'Endereço' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Selecionar endereço Casa' }))
+      .toHaveAttribute('aria-pressed', 'true')
+    expect(currentStep()).toHaveTextContent('Endereço')
+    expect(screen.queryByRole('heading', { name: 'Dados revisados' })).not.toBeInTheDocument()
+
+    await user.click(within(steps()).getByRole('button', { name: 'Dados' }))
+    expect(await screen.findByRole('heading', { name: 'Dados confirmados' })).toBeInTheDocument()
+    expect(currentStep()).toHaveTextContent('Dados')
+  })
+
+  it('opens account management from the completed identification step', async () => {
+    const user = userEvent.setup()
+    fetchAddresses.mockResolvedValue(listResponse([HOME]))
+    renderPage()
+    await screen.findByRole('button', { name: 'Selecionar endereço Casa' })
+    const steps = screen.getByRole('list', { name: 'Etapas do checkout' })
+
+    await user.click(within(steps).getByRole('button', { name: 'Identificação' }))
+
+    expect(await screen.findByText('Minha conta')).toBeInTheDocument()
   })
 })
 

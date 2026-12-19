@@ -273,17 +273,17 @@ describe('CartProvider real listing cart', () => {
       {
         key: 'single:faca:3', kind: 'single', slug: 'faca', variantId: 3, quantity: 2,
         status: 'ok', reason: null, notice: null, name: 'Faca X', detail: '9 polegadas',
-        unitPrice: '299.90', unitTotalCents: 59980, purchaseLimit: 2,
+        unitPrice: '299.90', unitTotalCents: 59980, purchaseLimit: 2, image: null,
       },
       {
         key: 'single:faca:4', kind: 'single', slug: 'faca', variantId: 4, quantity: 1,
         status: 'ok', reason: null, notice: null, name: 'Faca X', detail: '10 polegadas',
-        unitPrice: '399.90', unitTotalCents: 39990, purchaseLimit: null,
+        unitPrice: '399.90', unitTotalCents: 39990, purchaseLimit: null, image: null,
       },
       {
         key: 'kit:kit-churrasco', kind: 'kit', slug: 'kit-churrasco', variantId: null, quantity: 1,
         status: 'ok', reason: null, notice: null, name: 'Kit Churrasco', detail: '2 itens',
-        unitPrice: '199.90', unitTotalCents: 19990, purchaseLimit: null,
+        unitPrice: '199.90', unitTotalCents: 19990, purchaseLimit: null, image: null,
       },
     ])
     expect(screen.getByTestId('totals')).toHaveTextContent('4|119960')
@@ -291,6 +291,41 @@ describe('CartProvider real listing cart', () => {
       { kind: 'single', slug: 'faca', variantId: 3, quantity: 2 },
       { kind: 'single', slug: 'faca', variantId: 4, quantity: 1 },
       { kind: 'kit', slug: 'kit-churrasco', quantity: 1 },
+    ])
+  })
+
+  it('resolves listing line images from variant, product and kit photos', async () => {
+    const productImage = { url: '/media/product.png', width: 10, height: 10 }
+    const variantImage = { url: '/media/variant.png', width: 10, height: 10 }
+    const kitImage = { url: '/media/kit.png', width: 10, height: 10 }
+    const withImages = {
+      ...TWO_VARIANTS,
+      product: { ...TWO_VARIANTS.product, image: productImage },
+      variants: [
+        { ...TWO_VARIANTS.variants[0], image: variantImage },
+        { ...TWO_VARIANTS.variants[1], image: null },
+      ],
+    }
+    fetchPublicListing.mockImplementation(async slug => ({
+      kind: 'ok',
+      listing: slug === 'kit-churrasco'
+        ? { ...KIT, image: kitImage }
+        : withImages,
+    }))
+    renderListingCart({
+      listingItems: [
+        { kind: 'single', slug: 'faca', variantId: 3, quantity: 1 },
+        { kind: 'single', slug: 'faca', variantId: 4, quantity: 1 },
+        { kind: 'kit', slug: 'kit-churrasco', quantity: 1 },
+      ],
+    })
+
+    await waitFor(() => expect(screen.getByTestId('status')).toHaveTextContent('ready'))
+    const lines = JSON.parse(screen.getByTestId('lines').textContent)
+    expect(lines.map(line => line.image)).toEqual([
+      variantImage.url,
+      productImage.url,
+      kitImage.url,
     ])
   })
 

@@ -1323,6 +1323,22 @@ describe('AddressBook reusable contract', () => {
     ).toHaveAttribute('aria-pressed', 'true')
   })
 
+  it('shows a check icon and selected card styling after choosing an address', async () => {
+    const user = userEvent.setup()
+    fetchAddresses.mockResolvedValue(listResponse([HOME, WORK]))
+    render(<SelectableBook onSelect={vi.fn()} />)
+
+    const button = await screen.findByRole('button', { name: 'Selecionar endereço Casa' })
+    expect(button.querySelector('svg')).not.toBeNull()
+    await user.click(button)
+
+    const selected = screen.getByRole('button', { name: 'Selecionar endereço Casa' })
+    expect(selected).toHaveAttribute('aria-pressed', 'true')
+    expect(selected).toHaveClass('is-selected')
+    expect(selected.querySelector('svg')).not.toBeNull()
+    expect(selected.closest('li')).toHaveClass('is-selected')
+  })
+
   it('opens an edit request for an address outside the current page', async () => {
     fetchAddresses.mockResolvedValue(listResponse([HOME]))
     fetchAddress.mockResolvedValue({ kind: 'ok', status: 200, address: WORK })
