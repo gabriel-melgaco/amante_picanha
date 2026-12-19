@@ -165,6 +165,18 @@ export default function ListingDetail() {
     ?? (isKit ? (galleryItems[0] ?? listing.image) : (variant?.image ?? galleryItems[0] ?? listing.product?.image))
   const mediaLoaded = Boolean(media) && loadedMedia === media.url
   const mediaFailed = Boolean(media) && failedMedia === media.url
+  const mediaIndex = Math.max(
+    0,
+    galleryItems.findIndex(item => item.url === media?.url),
+  )
+
+  function stepGallery(offset) {
+    if (galleryItems.length < 2) return
+    const next = (
+      mediaIndex + offset + galleryItems.length
+    ) % galleryItems.length
+    setSelectedMedia(galleryItems[next].url)
+  }
 
   return (
     <section className="listing-page" aria-labelledby="listing-title">
@@ -190,8 +202,8 @@ export default function ListingDetail() {
         <p className="listing-notice" role="status">{NOTICES[listing.notice]}</p>
       )}
 
-      <div className="listing-layout">
-        <div className="listing-media" aria-hidden="true">
+      <div className={`listing-layout${galleryItems.length > 1 ? ' has-gallery' : ''}`}>
+        <div className="listing-media">
           {media && !mediaFailed ? (
             <>
               {!mediaLoaded && (
@@ -208,6 +220,48 @@ export default function ListingDetail() {
               />
             </>
           ) : 'Sem foto'}
+          {galleryItems.length > 1 && (
+            <>
+              <button
+                type="button"
+                className="listing-media__arrow listing-media__arrow--prev"
+                aria-label="Foto anterior"
+                onClick={() => stepGallery(-1)}
+              >
+                <svg
+                  aria-hidden="true"
+                  focusable="false"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <path d="M15 18l-6-6 6-6" />
+                </svg>
+              </button>
+              <button
+                type="button"
+                className="listing-media__arrow listing-media__arrow--next"
+                aria-label="Próxima foto"
+                onClick={() => stepGallery(1)}
+              >
+                <svg
+                  aria-hidden="true"
+                  focusable="false"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <path d="M9 6l6 6-6 6" />
+                </svg>
+              </button>
+            </>
+          )}
         </div>
         {galleryItems.length > 1 && (
           <div

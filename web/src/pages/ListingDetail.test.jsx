@@ -879,6 +879,7 @@ describe('ListingDetail gallery', () => {
     const { container } = renderPage()
     await screen.findByRole('heading', { name: 'Kit Churrasco' })
 
+    expect(container.querySelector('.listing-layout')).toHaveClass('has-gallery')
     expect(container.querySelector('.listing-media img')).toHaveAttribute(
       'src', photoOne.url,
     )
@@ -890,6 +891,24 @@ describe('ListingDetail gallery', () => {
       'src', photoTwo.url,
     )
     expect(buttons[1]).toHaveAttribute('aria-pressed', 'true')
+
+    await user.click(screen.getByRole('button', { name: 'Próxima foto' }))
+    expect(container.querySelector('.listing-media img')).toHaveAttribute(
+      'src', photoOne.url,
+    )
+    await user.click(screen.getByRole('button', { name: 'Foto anterior' }))
+    expect(container.querySelector('.listing-media img')).toHaveAttribute(
+      'src', photoTwo.url,
+    )
+    expect(container.querySelector('.listing-media')).toContainElement(
+      screen.getByRole('button', { name: 'Próxima foto' }),
+    )
+    expect(styles).toMatch(
+      /\.listing-layout\.has-gallery\{[^}]*grid-template-areas:"media info" "thumbs info"/,
+    )
+    expect(styles).toMatch(
+      /@media\(max-width:820px\)\{[\s\S]*\.listing-layout\.has-gallery\{[^}]*grid-template-areas:"media" "thumbs" "info"/,
+    )
   })
 
   it('shows product gallery photos beyond the cover', async () => {
