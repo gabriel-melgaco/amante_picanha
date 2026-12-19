@@ -29,6 +29,7 @@ IMAGE_REPOS = {
     "api": "amante-picanha-api",
     "web": "amante-picanha-web",
 }
+BUILD_ATTEMPTS = 3
 CLIENTS_MIGRATIONS = (
     "0001_initial",
     "0002_structured_audit_reason",
@@ -534,15 +535,26 @@ class Release:
 
     def _build(self) -> None:
         self._stage = "build"
-        self._compose(
-            "build",
-            "build",
-            "--build-arg",
-            f"GIT_SHA={self.config.sha}",
-            "api",
-            "web",
-        )
-        print("images built")
+        for attempt in range(1, BUILD_ATTEMPTS + 1):
+            try:
+                self._compose(
+                    "build",
+                    "build",
+                    "--build-arg",
+                    f"GIT_SHA={self.config.sha}",
+                    "api",
+                    "web",
+                )
+            except ReleaseError:
+                if attempt == BUILD_ATTEMPTS:
+                    raise
+                print(
+                    f"build failed (attempt {attempt}/{BUILD_ATTEMPTS}); retrying"
+                )
+                self.sleep(self.config.interval_seconds)
+                continue
+            print("images built")
+            return
 
     def _inspect_new_images(self) -> None:
         self._stage = "inspect"

@@ -363,6 +363,35 @@ class ReleaseTests(unittest.TestCase):
                     self.assertIn("--env-file", call)
             self.assertNotIn("super-secret-value", output + errors)
 
+    def test_transient_build_failure_is_retried_before_publishing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = FakeDocker()
+            build_attempts = []
+
+            def flaky_build(argv, stdout):
+                if command(argv)[:1] == ["build"]:
+                    build_attempts.append(1)
+                    if len(build_attempts) == 1:
+                        return Result(
+                            1,
+                            b"",
+                            b"failed to resolve source metadata: i/o timeout",
+                        )
+                return FakeDocker.handle(fake, argv, stdout)
+
+            class Runner(FakeDocker):
+                def handle(self, argv, stdout):
+                    return flaky_build(argv, stdout)
+
+            release, fake, root = self.make_release(tmp, fake=Runner())
+            code, output, errors = self.run_release(release)
+
+            self.assertEqual(code, 0, errors)
+            self.assertEqual(len(build_attempts), 2)
+            self.assertIn("RELEASE OK", output)
+            self.assertTrue((root / "state" / "state.json").is_file())
+            self.assertIn("web", fake.up_calls)
+
     def test_build_failure_touches_no_service(self):
         with tempfile.TemporaryDirectory() as tmp:
             fake = FakeDocker()
@@ -381,6 +410,10 @@ class ReleaseTests(unittest.TestCase):
 
             self.assertEqual(code, 1)
             self.assertIn("stage=build", errors)
+            build_calls = [
+                call for call in fake.calls if command(call)[:1] == ["build"]
+            ]
+            self.assertEqual(len(build_calls), 3)
             joined = [" ".join(call) for call in fake.calls]
             self.assertFalse(any("pg_dump" in item for item in joined))
             self.assertFalse(any(" manage.py migrate" in item for item in joined))
