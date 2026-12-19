@@ -207,6 +207,18 @@ describe('listing catalog', () => {
     )
   })
 
+  it('keeps the initial hero title compact in two lines', () => {
+    expect(styles).toMatch(
+      /\.chap h1\{[^}]*font-size:clamp\(1\.5rem,5\.5vw,3\.4rem\)/,
+    )
+    expect(styles).toMatch(
+      /\.chap\.B\{[^}]*max-width:min\(48rem,76vw\)/,
+    )
+    expect(styles).toMatch(
+      /@media\(max-width:700px\)\{[\s\S]*\.chap,\.chap\.B\{[^}]*max-width:none/,
+    )
+  })
+
   it('uses rustic slab headings and geometric body typography across the site', () => {
     expect(styles).toMatch(/--font-display:'Roboto Slab',Georgia,serif/)
     expect(styles).toMatch(/--font-body:'DM Sans',system-ui,sans-serif/)
