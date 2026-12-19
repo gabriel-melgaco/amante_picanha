@@ -8,3 +8,5 @@ django-storages[boto3]
 gunicorn
 
 Pillow>=11,<13
+celery[redis]>=5.5,<6
+django-celery-beat>=2.8,<3

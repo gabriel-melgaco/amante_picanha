@@ -40,6 +40,10 @@ const kit = {
     blocked_by: null,
   },
   price: '199.90',
+  shipping_weight_kg: null,
+  shipping_length_cm: null,
+  shipping_width_cm: null,
+  shipping_height_cm: null,
   starts_at: null,
   ends_at: null,
   featured: false,
@@ -358,5 +362,55 @@ describe('kit gallery API', () => {
     expect(removed.kind).toBe('ok')
     expect(removed.images).toHaveLength(1)
     expect(fetchMock.mock.calls[3][1].method).toBe('DELETE')
+  })
+})
+
+describe('kit shipping profile contract', () => {
+  it('accepts canonical nullable shipping fields and serialized values', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({
+      count: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+      results: [{
+        ...kit,
+        shipping_weight_kg: '2.500',
+        shipping_length_cm: '40.00',
+        shipping_width_cm: '20.00',
+        shipping_height_cm: '10.00',
+      }],
+    }))
+
+    const result = await fetchKits()
+
+    expect(result.kind).toBe('ok')
+    expect(result.kits[0].shipping_weight_kg).toBe('2.500')
+    expect(result.kits[0].shipping_width_cm).toBe('20.00')
+  })
+
+  it('rejects malformed or missing shipping fields', async () => {
+    const invalidValues = [
+      '2,500',
+      '2.5',
+      '0.000',
+      '-1.000',
+      '100000.000',
+      2.5,
+      true,
+      undefined,
+    ]
+    for (const shipping_weight_kg of invalidValues) {
+      fetchMock.mockResolvedValueOnce(jsonResponse({
+        count: 1,
+        page: 1,
+        page_size: 20,
+        pages: 1,
+        results: [{ ...kit, shipping_weight_kg }],
+      }))
+      await expect(fetchKits()).resolves.toEqual({
+        kind: 'invalid_response',
+        status: 200,
+      })
+    }
   })
 })

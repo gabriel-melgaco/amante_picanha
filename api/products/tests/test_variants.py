@@ -315,6 +315,101 @@ class VariantApiTests(ProductsAPITestCase):
             StockMovement.objects.filter(variant_id=variant["id"]).count(), 1
         )
 
+    def test_create_patch_clear_and_serialize_shipping_profile(self):
+        response = self.create(
+            sku="SHIP-9",
+            shipping_weight_kg="1.250",
+            shipping_length_cm="32.50",
+            shipping_width_cm="12.40",
+            shipping_height_cm="5.30",
+        )
+        self.assertEqual(response.status_code, 201)
+        self.assert_private(response)
+        variant = response.json()["variant"]
+        self.assertEqual(variant["shipping_weight_kg"], "1.250")
+        self.assertEqual(variant["shipping_length_cm"], "32.50")
+        self.assertEqual(variant["shipping_width_cm"], "12.40")
+        self.assertEqual(variant["shipping_height_cm"], "5.30")
+
+        draft = self.create(sku="SHIP-DRAFT").json()["variant"]
+        self.assertIsNone(draft["shipping_weight_kg"])
+        self.assertIsNone(draft["shipping_length_cm"])
+        self.assertIsNone(draft["shipping_width_cm"])
+        self.assertIsNone(draft["shipping_height_cm"])
+
+        url = self.variant_url(self.product.pk, variant["id"])
+        updated = self.patch_json(
+            url,
+            {"shipping_width_cm": "13.00", "shipping_height_cm": None},
+        )
+        self.assertEqual(updated.status_code, 200)
+        data = updated.json()["variant"]
+        self.assertEqual(data["shipping_weight_kg"], "1.250")
+        self.assertEqual(data["shipping_width_cm"], "13.00")
+        self.assertIsNone(data["shipping_height_cm"])
+
+        invalid = self.patch_json(url, {"shipping_weight_kg": "1,250"})
+        self.assertEqual(invalid.status_code, 400)
+        self.assertIn("shipping_weight_kg", invalid.json()["fields"])
+
+        unknown = self.patch_json(url, {"shipping_volume_cm3": "10.00"})
+        self.assertEqual(unknown.status_code, 400)
+        self.assertIn("non_field_errors", unknown.json()["fields"])
+
+        product_detail = self.client.get(self.product_url(self.product.pk))
+        serialized = {
+            item["sku"]: item
+            for item in product_detail.json()["product"]["variants"]
+        }["SHIP-9"]
+        self.assertEqual(serialized["shipping_weight_kg"], "1.250")
+        self.assertIsNone(serialized["shipping_height_cm"])
+
+    def test_shipping_profile_edit_preserves_stock_image_and_base_price(self):
+        variant = self.create(
+            sku="HEI-9",
+            base_price="189.90",
+        ).json()["variant"]
+        record_movement(
+            product_id=self.product.pk,
+            variant_id=variant["id"],
+            movement_type="in",
+            quantity=5,
+            reason="Carga",
+            operator=self.admin,
+            operation_id=str(uuid.uuid4()),
+        )
+        asset = ImageAsset.objects.create(
+            operation_id=uuid.uuid4(),
+            variant_id=variant["id"],
+            storage_key="products/shipping-test.png",
+            content_type="image/png",
+            byte_size=10,
+            width=1,
+            height=1,
+            sha256="4" * 64,
+        )
+        Variant.objects.filter(pk=variant["id"]).update(image=asset)
+
+        response = self.patch_json(
+            self.variant_url(self.product.pk, variant["id"]),
+            {
+                "shipping_weight_kg": "1.250",
+                "shipping_length_cm": "32.50",
+                "shipping_width_cm": "12.40",
+                "shipping_height_cm": "5.30",
+            },
+        )
+        self.assertEqual(response.status_code, 200)
+        data = response.json()["variant"]
+        self.assertEqual(data["base_price"], "189.90")
+        self.assertEqual(data["stock_quantity"], 5)
+        self.assertEqual(data["image"]["id"], asset.pk)
+        self.assertEqual(data["shipping_weight_kg"], "1.250")
+        self.assertEqual(
+            StockMovement.objects.filter(variant_id=variant["id"]).count(),
+            1,
+        )
+
     def test_base_price_preserves_admin_authorization_csrf_and_scope(self):
         variant = self.create(sku="HEI-9", base_price="189.90").json()["variant"]
         url = self.variant_url(self.product.pk, variant["id"])

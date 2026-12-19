@@ -10,6 +10,11 @@ from accounts.views import private_json
 from categories.selectors import category_node, path_label
 from products.gallery import active_gallery_assets
 from products.http import image_payload, paginate
+from shipping.physical import (
+    PHYSICAL_FIELDS,
+    has_complete_physical_profile,
+    serialize_physical_profile,
+)
 
 from .kit_services import KIT_CREATE_FIELDS
 from .models import Listing
@@ -63,6 +68,9 @@ KNOWN_ERROR_FIELDS = frozenset(
         "image",
         "action",
         "non_field_errors",
+        "available",
+        "unavailable_reason",
+        *PHYSICAL_FIELDS,
     }
 )
 UNKNOWN_MESSAGE = "Campo desconhecido."
@@ -332,7 +340,15 @@ def _public_variant(listing, entry):
         variant.base_price, entry.offer_price
     )
     limit_ok = entry.commercial_limit is None or entry.commercial_limit > 0
-    available = variant.stock_quantity > 0 and limit_ok
+    in_stock = variant.stock_quantity > 0 and limit_ok
+    profile_complete = has_complete_physical_profile(variant)
+    sold_out = not in_stock
+    available = in_stock and profile_complete
+    unavailable_reason = None
+    if not available:
+        unavailable_reason = (
+            "out_of_stock" if sold_out else "shipping_profile_missing"
+        )
     image = (
         _public_image(variant.image, variant_image_url(listing, variant))
         if variant.image_id is not None
@@ -348,7 +364,8 @@ def _public_variant(listing, entry):
         "effective_price": _money(effective),
         "discount_percent": _percent(percent),
         "available": available,
-        "sold_out": not available,
+        "sold_out": sold_out,
+        "unavailable_reason": unavailable_reason,
         "purchase_limit": entry.commercial_limit,
     }
 
@@ -375,6 +392,24 @@ def _listing_image(listing, variants):
 
 def _listing_sold_out(variants):
     return not variants or all(item["sold_out"] for item in variants)
+
+
+def _listing_available(variants):
+    return any(item["available"] for item in variants)
+
+
+def _listing_unavailable_reason(variants):
+    if _listing_available(variants):
+        return None
+    if not variants or all(item["sold_out"] for item in variants):
+        return "out_of_stock"
+    for item in variants:
+        if item.get("unavailable_reason") == "shipping_profile_missing":
+            return "shipping_profile_missing"
+    for item in variants:
+        if item.get("unavailable_reason"):
+            return item["unavailable_reason"]
+    return None
 
 
 def _summary_prices(variants):
@@ -447,6 +482,8 @@ def serialize_public_summary(
             ),
             "variant_count": len(variants),
             "sold_out": _listing_sold_out(variants),
+            "available": _listing_available(variants),
+            "unavailable_reason": _listing_unavailable_reason(variants),
             "price_from": price_from,
             "base_price_from": base_from,
             "discount_percent": percent,
@@ -509,6 +546,13 @@ def _kit_summary_prices(listing, normal_total):
 
 def serialize_public_kit_summary(listing, *, category_nodes=None):
     items, sold_out, normal_total = _public_kit_items(listing)
+    profile_complete = has_complete_physical_profile(listing)
+    available = not sold_out and profile_complete
+    unavailable_reason = None
+    if not available:
+        unavailable_reason = (
+            "out_of_stock" if sold_out else "shipping_profile_missing"
+        )
     price_from, base_from, percent = _kit_summary_prices(
         listing, normal_total
     )
@@ -533,6 +577,8 @@ def serialize_public_kit_summary(listing, *, category_nodes=None):
             "base_price_from": base_from,
             "discount_percent": percent,
             "sold_out": sold_out,
+            "available": available,
+            "unavailable_reason": unavailable_reason,
             "items": items,
         }
     )
@@ -545,6 +591,9 @@ def serialize_public_kit_detail(
     payload = serialize_public_kit_summary(
         listing, category_nodes=category_nodes
     )
+    if notice is not None:
+        payload["available"] = False
+        payload["unavailable_reason"] = "notice"
     payload["notice"] = notice
     return payload
 
@@ -571,6 +620,8 @@ def serialize_public_historical(
                 "base_price_from": None,
                 "discount_percent": None,
                 "sold_out": True,
+                "available": False,
+                "unavailable_reason": "notice",
                 "items": [],
                 "notice": notice,
             }
@@ -585,6 +636,8 @@ def serialize_public_historical(
             "images": [],
             "variant_count": 0,
             "sold_out": True,
+            "available": False,
+            "unavailable_reason": "notice",
             "price_from": None,
             "base_price_from": None,
             "discount_percent": None,
@@ -607,6 +660,7 @@ def serialize_public_detail(listing, *, notice=None, category_nodes=None):
         # the physical stock is positive.
         for item in variants:
             item["available"] = False
+            item["unavailable_reason"] = "notice"
     payload = serialize_public_summary(
         listing, variants=variants, category_nodes=category_nodes
     )
@@ -654,6 +708,7 @@ def serialize_management_variant(entry):
         "effective_price": _money(effective),
         "discount_percent": _percent(percent),
         "available": available,
+        **serialize_physical_profile(variant),
     }
 
 
@@ -678,6 +733,8 @@ def serialize_management_summary(listing):
         },
         "variant_count": len(listing.variants.all()),
         "sold_out": _listing_sold_out(variants),
+        "available": _listing_available(variants),
+        "unavailable_reason": _listing_unavailable_reason(variants),
         "price_from": price_from,
         "discount_percent": percent,
         "version": listing.version,
@@ -751,6 +808,7 @@ def serialize_management_kit(listing):
             listing.kit_category_id
         ),
         "price": _money(listing.kit_price),
+        **serialize_physical_profile(listing),
         "starts_at": _iso(listing.starts_at),
         "ends_at": _iso(listing.ends_at),
         "featured": listing.featured,

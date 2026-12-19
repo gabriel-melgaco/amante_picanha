@@ -866,6 +866,10 @@ class ManagementKitListView(View):
                 featured=data.get("featured", False),
                 sort_order=data.get("sort_order", 0),
                 operation_id=data.get("operation_id"),
+                shipping_weight_kg=data.get("shipping_weight_kg"),
+                shipping_length_cm=data.get("shipping_length_cm"),
+                shipping_width_cm=data.get("shipping_width_cm"),
+                shipping_height_cm=data.get("shipping_height_cm"),
             )
         except (
             ListingValidationError,
@@ -1223,6 +1227,10 @@ class ManagementKitOperationConfirmView(View):
                     ends_at=data.get("ends_at"),
                     featured=data.get("featured", False),
                     sort_order=data.get("sort_order", 0),
+                    shipping_weight_kg=data.get("shipping_weight_kg"),
+                    shipping_length_cm=data.get("shipping_length_cm"),
+                    shipping_width_cm=data.get("shipping_width_cm"),
+                    shipping_height_cm=data.get("shipping_height_cm"),
                 )
             except (
                 ListingValidationError,

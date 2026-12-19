@@ -49,6 +49,32 @@ class Listing(models.Model):
         null=True,
         blank=True,
     )
+    # Kit-only physical profile for the assembled, protected kit.
+    shipping_weight_kg = models.DecimalField(
+        max_digits=8,
+        decimal_places=3,
+        null=True,
+        blank=True,
+    )
+    shipping_length_cm = models.DecimalField(
+        max_digits=8,
+        decimal_places=2,
+        null=True,
+        blank=True,
+    )
+    shipping_width_cm = models.DecimalField(
+        max_digits=8,
+        decimal_places=2,
+        null=True,
+        blank=True,
+    )
+    shipping_height_cm = models.DecimalField(
+        max_digits=8,
+        decimal_places=2,
+        null=True,
+        blank=True,
+    )
+    shipping_profile_updated_at = models.DateTimeField(null=True, blank=True)
     image = models.ForeignKey(
         "products.ImageAsset",
         null=True,
@@ -119,6 +145,47 @@ class Listing(models.Model):
                     )
                 ),
                 name="listings_kit_shape",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    ~models.Q(kind="single")
+                    | (
+                        models.Q(shipping_weight_kg__isnull=True)
+                        & models.Q(shipping_length_cm__isnull=True)
+                        & models.Q(shipping_width_cm__isnull=True)
+                        & models.Q(shipping_height_cm__isnull=True)
+                        & models.Q(shipping_profile_updated_at__isnull=True)
+                    )
+                ),
+                name="listings_single_no_shipping_profile",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(shipping_weight_kg__isnull=True)
+                    | models.Q(shipping_weight_kg__gt=0)
+                ),
+                name="listings_shipping_weight_positive",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(shipping_length_cm__isnull=True)
+                    | models.Q(shipping_length_cm__gt=0)
+                ),
+                name="listings_shipping_length_positive",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(shipping_width_cm__isnull=True)
+                    | models.Q(shipping_width_cm__gt=0)
+                ),
+                name="listings_shipping_width_positive",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(shipping_height_cm__isnull=True)
+                    | models.Q(shipping_height_cm__gt=0)
+                ),
+                name="listings_shipping_height_positive",
             ),
         ]
         indexes = [

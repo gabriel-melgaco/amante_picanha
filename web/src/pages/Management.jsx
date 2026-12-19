@@ -8,6 +8,7 @@ import AuthAlert from '../components/AuthAlert.jsx'
 import ManagementCategories from './ManagementCategories.jsx'
 import ManagementListings from './ManagementListings.jsx'
 import ManagementProducts from './ManagementProducts.jsx'
+import ManagementShipping from './ManagementShipping.jsx'
 
 function VerificationMessage() {
   return (
@@ -32,6 +33,7 @@ export default function Management() {
   const showCategories = normalizedPath === '/management/categories'
   const showProducts = normalizedPath === '/management/products'
   const showListings = normalizedPath === '/management/listings'
+  const showShipping = normalizedPath === '/management/shipping'
   const [access, setAccess] = useState({ state: 'loading', key: null })
   const [attempt, setAttempt] = useState(0)
   const [pending, setPending] = useState(false)
@@ -248,7 +250,9 @@ export default function Management() {
             ? 'products'
             : showListings
               ? 'listings'
-              : 'overview'
+              : showShipping
+                ? 'shipping'
+                : 'overview'
       }
     >
       {showCategories ? (
@@ -258,6 +262,8 @@ export default function Management() {
         <ManagementProducts key={accessKey} />
       ) : showListings ? (
         <ManagementListings key={accessKey} />
+      ) : showShipping ? (
+        <ManagementShipping key={accessKey} />
       ) : (
         <section className="admin-overview" aria-labelledby="admin-overview-title">
           <p className="eyebrow">Painel administrativo</p>

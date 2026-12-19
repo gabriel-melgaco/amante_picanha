@@ -15,16 +15,6 @@ from categories.models import Category
 
 
 MIGRATION_0003 = ("listings", "0003_listing_exposed_at_and_more")
-MIGRATION_0004 = (
-    "listings",
-    "0004_listingoperation_intent_signature_and_more",
-)
-MIGRATION_0005 = ("listings", "0005_listing_kit_fields")
-MIGRATION_0006 = ("listings", "0006_listing_kit_integrity")
-MIGRATION_0007 = ("listings", "0007_listing_kit_child_locking")
-MIGRATION_0008 = ("listings", "0008_kit_publication")
-PRODUCT_KIT_MIGRATION = ("products", "0003_imageasset_kit")
-IMAGE_POSITION_MIGRATION = ("products", "0004_imageasset_position")
 
 
 class ExposureBackfillMigrationTests(TransactionTestCase):
@@ -105,7 +95,7 @@ class ExposureBackfillMigrationTests(TransactionTestCase):
             )
 
             forward = MigrationExecutor(connection)
-            forward.migrate([MIGRATION_0008, PRODUCT_KIT_MIGRATION])
+            forward.migrate(forward.loader.graph.leaf_nodes())
 
             self.assertEqual(
                 Listing.objects.get(pk=immediate.pk).exposed_at, base
@@ -140,7 +130,7 @@ class ExposureBackfillMigrationTests(TransactionTestCase):
             )
         finally:
             restore = MigrationExecutor(connection)
-            restore.migrate([MIGRATION_0008, PRODUCT_KIT_MIGRATION, IMAGE_POSITION_MIGRATION])
+            restore.migrate(restore.loader.graph.leaf_nodes())
 
 
 class ExposureReviewCommandTests(TestCase):

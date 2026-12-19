@@ -10,6 +10,12 @@ from products.images import (
 )
 from products.models import Product, Variant
 from products.services import ProductValidationError, normalize_base_price
+from shipping.physical import (
+    PHYSICAL_FIELDS,
+    PhysicalProfileValidation,
+    normalize_physical_profile,
+    serialize_physical_profile,
+)
 
 from .models import Listing, ListingKitItem, ListingOperation
 from .services import (
@@ -44,6 +50,7 @@ KIT_CREATE_FIELDS = frozenset(
         "featured",
         "sort_order",
         "operation_id",
+        *PHYSICAL_FIELDS,
     }
 )
 KIT_UPDATE_FIELDS = KIT_CREATE_FIELDS - {"kind", "operation_id"}
@@ -51,6 +58,23 @@ KIT_ITEM_FIELDS = frozenset({"variant", "quantity", "sort_order"})
 MAX_KIT_ITEMS = 200
 MAX_TITLE = 120
 MAX_DESCRIPTION = 2000
+_PHYSICAL_ATTRS = {
+    "shipping_weight_kg": "weight_kg",
+    "shipping_length_cm": "length_cm",
+    "shipping_width_cm": "width_cm",
+    "shipping_height_cm": "height_cm",
+}
+
+
+def _normalize_kit_physical(payload):
+    try:
+        return normalize_physical_profile(payload, partial=True)
+    except PhysicalProfileValidation as exc:
+        raise ListingValidationError(exc.fields) from exc
+
+
+def _physical_create_payload(values):
+    return {field: values.get(field) for field in PHYSICAL_FIELDS}
 
 
 def _lock_advisory_operation(operation):
@@ -266,6 +290,10 @@ def normalize_kit_create_intent(
     ends_at=None,
     featured=False,
     sort_order=0,
+    shipping_weight_kg=None,
+    shipping_length_cm=None,
+    shipping_width_cm=None,
+    shipping_height_cm=None,
 ):
     title = _text(title, "title", maximum=MAX_TITLE, required=True)
     description = _text(
@@ -282,6 +310,17 @@ def normalize_kit_create_intent(
     featured = _boolean(featured, "featured")
     sort_order = _nonnegative_int(sort_order, "sort_order")
     cleaned_items = _canonical_kit_items(items)
+    physical = _normalize_kit_physical(
+        _physical_create_payload(
+            {
+                "shipping_weight_kg": shipping_weight_kg,
+                "shipping_length_cm": shipping_length_cm,
+                "shipping_width_cm": shipping_width_cm,
+                "shipping_height_cm": shipping_height_cm,
+            }
+        )
+    )
+    physical_canonical = serialize_physical_profile(physical)
     signature = _hash_intent(
         {
             "action": "create",
@@ -297,6 +336,7 @@ def normalize_kit_create_intent(
                 "ends_at": _canonical_moment(ends),
                 "featured": featured,
                 "sort_order": sort_order,
+                **physical_canonical,
             },
         }
     )
@@ -310,6 +350,7 @@ def normalize_kit_create_intent(
         "featured": featured,
         "sort_order": sort_order,
         "cleaned_items": cleaned_items,
+        "physical": physical,
         "signature": signature,
     }
 
@@ -326,6 +367,10 @@ def create_kit_draft(
     featured=False,
     sort_order=0,
     operation_id=None,
+    shipping_weight_kg=None,
+    shipping_length_cm=None,
+    shipping_width_cm=None,
+    shipping_height_cm=None,
 ):
     normalized = normalize_kit_create_intent(
         title=title,
@@ -337,6 +382,10 @@ def create_kit_draft(
         ends_at=ends_at,
         featured=featured,
         sort_order=sort_order,
+        shipping_weight_kg=shipping_weight_kg,
+        shipping_length_cm=shipping_length_cm,
+        shipping_width_cm=shipping_width_cm,
+        shipping_height_cm=shipping_height_cm,
     )
     operation = _operation_id(operation_id)
     title = normalized["title"]
@@ -348,6 +397,7 @@ def create_kit_draft(
     featured = normalized["featured"]
     sort_order = normalized["sort_order"]
     cleaned_items = normalized["cleaned_items"]
+    physical = normalized["physical"]
     signature = normalized["signature"]
 
     with transaction.atomic():
@@ -365,6 +415,10 @@ def create_kit_draft(
                 return receipt.listing
         _validate_kit_category(category_id)
         _lock_kit_components(cleaned_items)
+        physical_values = {
+            field: getattr(physical, attribute)
+            for field, attribute in _PHYSICAL_ATTRS.items()
+        }
         listing = _create_kit_with_slug(
             title,
             operation,
@@ -376,6 +430,15 @@ def create_kit_draft(
             ends_at=ends,
             featured=featured,
             sort_order=sort_order,
+            shipping_weight_kg=physical_values["shipping_weight_kg"],
+            shipping_length_cm=physical_values["shipping_length_cm"],
+            shipping_width_cm=physical_values["shipping_width_cm"],
+            shipping_height_cm=physical_values["shipping_height_cm"],
+            shipping_profile_updated_at=(
+                timezone.now()
+                if any(value is not None for value in physical_values.values())
+                else None
+            ),
         )
         ListingKitItem.objects.bulk_create(
             [
@@ -418,6 +481,15 @@ def normalize_kit_update_intent(listing_id, changes, expected_version):
     cleaned_items = None
     parsed_starts = None
     parsed_ends = None
+    physical = None
+    physical_fields = [field for field in PHYSICAL_FIELDS if field in changes]
+    if physical_fields:
+        physical = _normalize_kit_physical(
+            {field: changes[field] for field in physical_fields}
+        )
+        serialized_physical = serialize_physical_profile(physical)
+        for field in physical_fields:
+            canonical[field] = serialized_physical[field]
     if "title" in changes:
         canonical["title"] = _text(
             changes["title"],
@@ -474,6 +546,8 @@ def normalize_kit_update_intent(listing_id, changes, expected_version):
         "cleaned_items": cleaned_items,
         "parsed_starts": parsed_starts,
         "parsed_ends": parsed_ends,
+        "physical": physical,
+        "physical_fields": physical_fields,
         "signature": signature,
     }
 
@@ -495,6 +569,8 @@ def update_kit_draft(
     cleaned_items = normalized["cleaned_items"]
     parsed_starts = normalized["parsed_starts"]
     parsed_ends = normalized["parsed_ends"]
+    physical = normalized["physical"]
+    physical_fields = normalized["physical_fields"]
     signature = normalized["signature"]
 
     with transaction.atomic():
@@ -572,6 +648,14 @@ def update_kit_draft(
             listing.featured = canonical["featured"]
         if "sort_order" in changes:
             listing.sort_order = canonical["sort_order"]
+        if physical_fields:
+            for field in physical_fields:
+                setattr(
+                    listing,
+                    field,
+                    getattr(physical, _PHYSICAL_ATTRS[field]),
+                )
+            listing.shipping_profile_updated_at = timezone.now()
         listing.version += 1
         listing.save()
         _record_operation(
@@ -633,6 +717,10 @@ def confirm_kit_create_operation(
     ends_at=None,
     featured=False,
     sort_order=0,
+    shipping_weight_kg=None,
+    shipping_length_cm=None,
+    shipping_width_cm=None,
+    shipping_height_cm=None,
 ):
     normalized = normalize_kit_create_intent(
         title=title,
@@ -644,6 +732,10 @@ def confirm_kit_create_operation(
         ends_at=ends_at,
         featured=featured,
         sort_order=sort_order,
+        shipping_weight_kg=shipping_weight_kg,
+        shipping_length_cm=shipping_length_cm,
+        shipping_width_cm=shipping_width_cm,
+        shipping_height_cm=shipping_height_cm,
     )
     return _confirmed_kit_receipt(
         operation_id,

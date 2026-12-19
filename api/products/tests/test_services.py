@@ -144,6 +144,78 @@ class ProductServiceTests(ProductsAPITestCase):
         variant.refresh_from_db()
         self.assertIsNone(variant.base_price)
 
+    def test_variant_shipping_profile_create_update_clear_and_preserve(self):
+        product = create_product(name="Faca", category=self.category.pk)
+        variant = create_variant(
+            product.pk,
+            sku="SHIP-1",
+            label="9 polegadas",
+            base_price="189.90",
+            shipping_weight_kg="1.250",
+            shipping_length_cm="32.50",
+            shipping_width_cm="12.40",
+            shipping_height_cm="5.30",
+        )
+        self.assertEqual(variant.shipping_weight_kg, Decimal("1.250"))
+        self.assertEqual(variant.shipping_length_cm, Decimal("32.50"))
+        self.assertEqual(variant.shipping_width_cm, Decimal("12.40"))
+        self.assertEqual(variant.shipping_height_cm, Decimal("5.30"))
+        self.assertIsNotNone(variant.shipping_profile_updated_at)
+        record_movement(
+            product_id=product.pk,
+            variant_id=variant.pk,
+            movement_type="in",
+            quantity=4,
+            reason="Carga",
+            operator=self.user,
+            operation_id=str(uuid.uuid4()),
+        )
+        variant.refresh_from_db()
+        first_updated = variant.shipping_profile_updated_at
+
+        updated = update_variant(
+            product.pk,
+            variant.pk,
+            {
+                "shipping_width_cm": "13.00",
+                "shipping_height_cm": None,
+            },
+        )
+        self.assertEqual(updated.base_price, Decimal("189.90"))
+        self.assertEqual(updated.stock_quantity, 4)
+        self.assertEqual(updated.shipping_weight_kg, Decimal("1.250"))
+        self.assertEqual(updated.shipping_width_cm, Decimal("13.00"))
+        self.assertIsNone(updated.shipping_height_cm)
+        self.assertIsNotNone(updated.shipping_profile_updated_at)
+        self.assertGreaterEqual(
+            updated.shipping_profile_updated_at,
+            first_updated,
+        )
+
+        incomplete = create_variant(
+            product.pk,
+            sku="SHIP-2",
+            label="10 polegadas",
+            shipping_weight_kg="0.900",
+        )
+        self.assertEqual(incomplete.shipping_weight_kg, Decimal("0.900"))
+        self.assertIsNone(incomplete.shipping_length_cm)
+        self.assertIsNone(incomplete.shipping_width_cm)
+        self.assertIsNone(incomplete.shipping_height_cm)
+
+        for invalid in ("1,250", "1.2", True, 1.25, "0.000", "100000.000"):
+            with self.assertRaises(ProductValidationError) as caught:
+                update_variant(
+                    product.pk,
+                    variant.pk,
+                    {"shipping_weight_kg": invalid},
+                )
+            self.assertIn("shipping_weight_kg", caught.exception.fields)
+        variant.refresh_from_db()
+        self.assertEqual(variant.shipping_weight_kg, Decimal("1.250"))
+        self.assertEqual(variant.base_price, Decimal("189.90"))
+        self.assertEqual(variant.stock_quantity, 4)
+
     def test_price_edit_does_not_change_stock_or_create_movement(self):
         product = create_product(name="Faca", category=self.category.pk)
         variant = create_variant(product.pk, sku="SKU-1", label="9")

@@ -6,6 +6,8 @@ const listing = {
   featured: true,
   sort_order: 2,
   sold_out: false,
+  available: true,
+  unavailable_reason: null,
   variant_count: 2,
   price_from: '299.90',
   base_price_from: '329.90',
@@ -67,6 +69,8 @@ const kitListing = {
   base_price_from: null,
   discount_percent: null,
   sold_out: true,
+  available: false,
+  unavailable_reason: 'out_of_stock',
   items: [
     {
       product: { id: 1, name: 'Faca' },

@@ -43,6 +43,57 @@ class ProductModelTests(ProductsAPITestCase):
                         base_price=invalid,
                     )
 
+    def test_variant_shipping_profile_is_nullable_decimal_and_positive(self):
+        expected = {
+            "shipping_weight_kg": (8, 3),
+            "shipping_length_cm": (8, 2),
+            "shipping_width_cm": (8, 2),
+            "shipping_height_cm": (8, 2),
+        }
+        for field_name, dimensions in expected.items():
+            field = Variant._meta.get_field(field_name)
+            self.assertTrue(field.null)
+            self.assertTrue(field.blank)
+            self.assertEqual(
+                (field.max_digits, field.decimal_places),
+                dimensions,
+            )
+
+        variant = Variant.objects.create(
+            product=self.product,
+            sku="SHIP-1",
+            label="Com perfil",
+            base_price=Decimal("189.90"),
+            stock_quantity=4,
+            shipping_weight_kg=Decimal("1.250"),
+            shipping_length_cm=Decimal("32.50"),
+            shipping_width_cm=Decimal("12.40"),
+            shipping_height_cm=Decimal("5.30"),
+        )
+        variant.refresh_from_db()
+        self.assertEqual(variant.shipping_weight_kg, Decimal("1.250"))
+        self.assertEqual(variant.shipping_length_cm, Decimal("32.50"))
+        self.assertEqual(variant.stock_quantity, 4)
+        self.assertEqual(variant.base_price, Decimal("189.90"))
+
+        draft = self.make_variant(self.product, sku="DRAFT-SHIP")
+        self.assertIsNone(draft.shipping_weight_kg)
+        self.assertIsNone(draft.shipping_length_cm)
+        self.assertIsNone(draft.shipping_width_cm)
+        self.assertIsNone(draft.shipping_height_cm)
+
+        for field_name, _dimensions in expected.items():
+            for invalid in (Decimal("0"), Decimal("-0.01")):
+                with self.subTest(field=field_name, invalid=invalid):
+                    with self.assertRaises(IntegrityError):
+                        with transaction.atomic():
+                            Variant.objects.create(
+                                product=self.product,
+                                sku=f"BAD-{field_name}-{invalid}",
+                                label="Inválida",
+                                **{field_name: invalid},
+                            )
+
     def test_negative_stock_is_rejected_by_the_database(self):
         with self.assertRaises(IntegrityError):
             with transaction.atomic():

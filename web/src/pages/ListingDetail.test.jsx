@@ -180,6 +180,44 @@ describe('ListingDetail', () => {
     )
   })
 
+  it('marks missing shipping profile as unavailable for delivery, not sold out', async () => {
+    fetchPublicListing.mockResolvedValue({
+      kind: 'ok',
+      listing: listing({
+        available: false,
+        unavailable_reason: 'shipping_profile_missing',
+        sold_out: false,
+        variants: [{
+          ...listing().variants[0],
+          available: false,
+          sold_out: false,
+          unavailable_reason: 'shipping_profile_missing',
+        }],
+      }),
+    })
+    const first = renderPage()
+    await screen.findByRole('heading', { name: 'Faca Heineken' })
+    expect(screen.getByText('Indisponível para entrega')).toBeInTheDocument()
+    expect(screen.queryByText('Esgotado')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Adicionar ao carrinho' })).toBeDisabled()
+    expect(screen.getByLabelText('Quantidade')).toBeDisabled()
+    first.unmount()
+
+    fetchPublicListing.mockResolvedValue({
+      kind: 'ok',
+      listing: kitListing({
+        available: false,
+        unavailable_reason: 'shipping_profile_missing',
+        sold_out: false,
+      }),
+    })
+    renderPage()
+    await screen.findByRole('heading', { name: 'Kit Churrasco' })
+    expect(screen.getByText('Indisponível para entrega')).toBeInTheDocument()
+    expect(screen.queryByText('Esgotado')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Adicionar ao carrinho' })).toBeDisabled()
+  })
+
   it('shows kit normal sum crossed with kit discount highlighted', async () => {
     fetchPublicListing.mockResolvedValue({
       kind: 'ok',

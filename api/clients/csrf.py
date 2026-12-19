@@ -18,6 +18,8 @@ def csrf_failure(request, reason=""):
         "/api/management/products/"
     ) or request.path == "/api/management/listings" or request.path.startswith(
         "/api/management/listings/"
+    ) or request.path == "/api/management/shipping" or request.path.startswith(
+        "/api/management/shipping/"
     ):
         from accounts.views import error_response as management_error_response
 

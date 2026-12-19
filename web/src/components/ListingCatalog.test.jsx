@@ -110,6 +110,21 @@ describe('listing catalog', () => {
     ).not.toBeInTheDocument()
   })
 
+  it('shows unavailable for delivery without calling it sold out', () => {
+    renderCollection([
+      listingProduct({
+        soldOut: false,
+        unavailableReason: 'shipping_profile_missing',
+      }),
+    ])
+
+    expect(screen.getByText('Indisponível para entrega')).toBeInTheDocument()
+    expect(screen.queryByText('Esgotado')).not.toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Ver opções' })).toHaveAttribute(
+      'href', '/produto/faca-heineken',
+    )
+  })
+
   it('shows A partir de, crossed base price and highlighted price for multiple variants', () => {
     renderCollection([listingProduct()])
 

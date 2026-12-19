@@ -30,6 +30,8 @@ const kitSummary = {
   base_price_from: null,
   discount_percent: null,
   sold_out: false,
+  available: true,
+  unavailable_reason: null,
   items: kitItems,
 }
 
@@ -39,6 +41,8 @@ const kitMinimalUnavailable = {
   image: null,
   price_from: null,
   sold_out: true,
+  available: false,
+  unavailable_reason: 'notice',
   items: [],
   notice: 'ended',
 }
@@ -58,6 +62,8 @@ const minimalUnavailable = {
   },
   variant_count: 0,
   sold_out: true,
+  available: false,
+  unavailable_reason: 'notice',
   price_from: null,
   base_price_from: null,
   discount_percent: null,
@@ -147,6 +153,41 @@ describe('public listing contract', () => {
     expect(validPublicDetail({
       ...minimalUnavailable,
       product: { ...minimalUnavailable.product, description: 'vazou' },
+    })).toBe(false)
+  })
+})
+
+describe('public shipping availability contract', () => {
+  it('accepts the finite unavailable reasons and rejects unknown values', () => {
+    expect(validPublicSummary({
+      ...kitSummary,
+      available: false,
+      unavailable_reason: 'shipping_profile_missing',
+    })).toBe(true)
+    expect(validPublicSummary({
+      ...kitSummary,
+      available: false,
+      unavailable_reason: 'out_of_stock',
+    })).toBe(true)
+    expect(validPublicSummary({
+      ...kitSummary,
+      available: true,
+      unavailable_reason: null,
+    })).toBe(true)
+    expect(validPublicSummary({
+      ...kitSummary,
+      available: false,
+      unavailable_reason: 'secret_reason',
+    })).toBe(false)
+    expect(validPublicSummary({
+      ...kitSummary,
+      available: 'false',
+      unavailable_reason: null,
+    })).toBe(false)
+    expect(validPublicSummary({
+      ...kitSummary,
+      available: false,
+      unavailable_reason: undefined,
     })).toBe(false)
   })
 })

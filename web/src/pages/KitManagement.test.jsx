@@ -42,6 +42,7 @@ import {
   removeKitImage,
   runKitAction,
   setKitImageCover,
+  updateKit,
   uploadKitImage,
 } from '../api/managementKits.js'
 import { fetchManagedCategories } from '../api/categories.js'
@@ -69,6 +70,10 @@ const kit = {
     blocked_by: null,
   },
   price: '199.90',
+  shipping_weight_kg: null,
+  shipping_length_cm: null,
+  shipping_width_cm: null,
+  shipping_height_cm: null,
   starts_at: null,
   ends_at: null,
   featured: false,
@@ -270,6 +275,54 @@ describe('KitManagement', () => {
         expect.objectContaining({ q: 'churrasco', group: 'drafts' }),
       )
     })
+  })
+
+  it('saves partial kit shipping profile in canonical decimal format', async () => {
+    const user = userEvent.setup()
+    updateKit.mockResolvedValueOnce({
+      kind: 'ok',
+      status: 200,
+      listing: {
+        ...kit,
+        version: 1,
+        shipping_weight_kg: '2.500',
+        shipping_length_cm: '40.00',
+      },
+    })
+    render(<KitManagement userId={1} />)
+    await screen.findByText('Kit Churrasco')
+    await user.click(screen.getByRole('button', { name: 'Editar' }))
+    await screen.findByLabelText('Título')
+
+    expect(screen.getByText('Expedição')).toBeInTheDocument()
+    expect(screen.getByText(/não são medidas da faca nua/i)).toBeInTheDocument()
+    await user.type(screen.getByLabelText('Peso protegido (kg)'), '2,5')
+    await user.type(screen.getByLabelText('Comprimento protegido (cm)'), '40')
+    await user.click(screen.getByRole('button', { name: 'Salvar rascunho' }))
+
+    await waitFor(() => expect(updateKit).toHaveBeenCalledWith(
+      5,
+      expect.objectContaining({
+        shipping_weight_kg: '2.500',
+        shipping_length_cm: '40.00',
+        shipping_width_cm: null,
+        shipping_height_cm: null,
+      }),
+    ))
+  })
+
+  it('rejects malformed kit shipping decimal before saving', async () => {
+    const user = userEvent.setup()
+    render(<KitManagement userId={1} />)
+    await screen.findByText('Kit Churrasco')
+    await user.click(screen.getByRole('button', { name: 'Editar' }))
+    await screen.findByLabelText('Título')
+
+    await user.type(screen.getByLabelText('Peso protegido (kg)'), '2,5000')
+    await user.click(screen.getByRole('button', { name: 'Salvar rascunho' }))
+
+    expect(await screen.findByText(/3 casas decimais/)).toBeInTheDocument()
+    expect(updateKit).not.toHaveBeenCalled()
   })
 
   it('creates a draft with composition and recovers uncertain result by intent', async () => {

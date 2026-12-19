@@ -7,6 +7,17 @@ function validPrice(value) {
   return value === null || typeof value === 'string'
 }
 
+const UNAVAILABLE_REASONS = new Set([
+  null,
+  'shipping_profile_missing',
+  'out_of_stock',
+  'notice',
+])
+
+function validUnavailableReason(value) {
+  return UNAVAILABLE_REASONS.has(value)
+}
+
 function validImage(image) {
   return (
     image === null
@@ -86,6 +97,9 @@ function validKitSummary(listing) {
     && validPrice(listing.base_price_from)
     && validPrice(listing.discount_percent)
     && typeof listing.sold_out === 'boolean'
+    && typeof listing.available === 'boolean'
+    && Object.hasOwn(listing, 'unavailable_reason')
+    && validUnavailableReason(listing.unavailable_reason)
     && Array.isArray(listing.items)
     && listing.items.every(validKitItem),
   )
@@ -104,6 +118,9 @@ export function validPublicSummary(listing) {
     && Number.isInteger(listing.sort_order)
     && listing.sort_order >= 0
     && typeof listing.sold_out === 'boolean'
+    && typeof listing.available === 'boolean'
+    && Object.hasOwn(listing, 'unavailable_reason')
+    && validUnavailableReason(listing.unavailable_reason)
     && validPrice(listing.price_from)
     && validPrice(listing.base_price_from)
     && validPrice(listing.discount_percent)
@@ -134,6 +151,8 @@ function validVariant(item) {
     && validPrice(item.discount_percent)
     && typeof item.available === 'boolean'
     && typeof item.sold_out === 'boolean'
+    && Object.hasOwn(item, 'unavailable_reason')
+    && validUnavailableReason(item.unavailable_reason)
     && (
       item.purchase_limit === null
       || (Number.isInteger(item.purchase_limit) && item.purchase_limit >= 1)

@@ -22,6 +22,7 @@ from products.services import (
     create_product,
     create_variant,
     update_product,
+    update_variant,
 )
 
 
@@ -123,6 +124,16 @@ class PublicListingAPITests(TestCase):
             ]
         )
         Variant.objects.filter(pk=self.second.pk).update(stock_quantity=4)
+        update_variant(
+            self.product.pk,
+            self.second.pk,
+            {
+                "shipping_weight_kg": "1.250",
+                "shipping_length_cm": "32.50",
+                "shipping_width_cm": "12.40",
+                "shipping_height_cm": "5.30",
+            },
+        )
 
         _, data = self.get_json("/api/listings/")
         self.assertEqual(data["count"], 1)
@@ -390,8 +401,8 @@ class PublicListingAPITests(TestCase):
             "product", "id", "image", "images", "url", "width", "height", "max_length",
             "name", "description", "category", "path", "variants", "label",
             "attributes", "base_price", "offer_price", "effective_price",
-            "available", "purchase_limit", "options", "kind", "required",
-            "choices",
+            "available", "unavailable_reason", "purchase_limit", "options",
+            "kind", "required", "choices",
         }
         found = set(keys(data["listing"]))
         self.assertTrue(found <= allowed, found - allowed)
@@ -750,6 +761,63 @@ class PublicListingAPITests(TestCase):
         self.assertEqual(data["listing"]["variants"], [])
         self.assertEqual(data["listing"]["options"], [])
         self.assertNotIn("Descrição nova", response.content.decode())
+
+    def test_missing_shipping_profile_keeps_listing_visible_but_unavailable(self):
+        listing = self.campaign()
+        Variant.objects.filter(pk=self.variant.pk).update(stock_quantity=3)
+
+        response, data = self.get_json("/api/listings/")
+        self.assertEqual(response.status_code, 200)
+        summary = next(
+            item for item in data["results"] if item["slug"] == listing.slug
+        )
+        self.assertFalse(summary["sold_out"])
+        self.assertFalse(summary["available"])
+        self.assertEqual(
+            summary["unavailable_reason"],
+            "shipping_profile_missing",
+        )
+
+        detail = self.get_json(f"/api/listings/{listing.slug}/")[1]["listing"]
+        variant = detail["variants"][0]
+        self.assertFalse(variant["available"])
+        self.assertFalse(variant["sold_out"])
+        self.assertEqual(
+            variant["unavailable_reason"],
+            "shipping_profile_missing",
+        )
+        self.assertFalse(detail["available"])
+        self.assertEqual(
+            detail["unavailable_reason"],
+            "shipping_profile_missing",
+        )
+
+        update_variant(
+            self.product.pk,
+            self.variant.pk,
+            {
+                "shipping_weight_kg": "1.250",
+                "shipping_length_cm": "32.50",
+                "shipping_width_cm": "12.40",
+                "shipping_height_cm": "5.30",
+            },
+        )
+        detail = self.get_json(f"/api/listings/{listing.slug}/")[1]["listing"]
+        variant = detail["variants"][0]
+        self.assertTrue(variant["available"])
+        self.assertFalse(variant["sold_out"])
+        self.assertIsNone(variant["unavailable_reason"])
+        self.assertTrue(detail["available"])
+        self.assertIsNone(detail["unavailable_reason"])
+
+        Variant.objects.filter(pk=self.variant.pk).update(stock_quantity=0)
+        detail = self.get_json(f"/api/listings/{listing.slug}/")[1]["listing"]
+        variant = detail["variants"][0]
+        self.assertTrue(variant["sold_out"])
+        self.assertFalse(variant["available"])
+        self.assertEqual(variant["unavailable_reason"], "out_of_stock")
+        self.assertTrue(detail["sold_out"])
+        self.assertEqual(detail["unavailable_reason"], "out_of_stock")
 
     def test_real_backend_responses_pass_the_client_validator(self):
         node = shutil.which("node")

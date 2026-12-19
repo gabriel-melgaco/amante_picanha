@@ -3,6 +3,10 @@ import {
   ensureCsrfToken,
   requestJson,
 } from './accounts.js'
+import {
+  SHIPPING_FIELD_NAMES,
+  validShippingValue,
+} from '../lib/shippingProfile.js'
 
 export const ENDPOINTS = {
   products: '/api/management/products/',
@@ -224,6 +228,10 @@ function validVariant(variant) {
     && typeof variant.attributes === 'object'
     && !Array.isArray(variant.attributes)
     && validBasePrice(variant.base_price)
+    && SHIPPING_FIELD_NAMES.every(field => (
+      Object.hasOwn(variant, field)
+      && validShippingValue(field, variant[field])
+    ))
     && typeof variant.is_active === 'boolean'
     && Number.isInteger(variant.stock_quantity)
     && variant.stock_quantity >= 0

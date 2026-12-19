@@ -3,6 +3,10 @@ import {
   ensureCsrfToken,
   requestJson,
 } from './accounts.js'
+import {
+  SHIPPING_FIELD_NAMES,
+  validShippingValue,
+} from '../lib/shippingProfile.js'
 
 export const ENDPOINTS = {
   kits: '/api/management/listings/kits/',
@@ -104,6 +108,10 @@ export function validKitListing(listing) {
     && typeof listing.description === 'string'
     && validCategory(listing.category)
     && validKitPrice(listing.price)
+    && SHIPPING_FIELD_NAMES.every(field => (
+      Object.hasOwn(listing, field)
+      && validShippingValue(field, listing[field])
+    ))
     && (listing.starts_at === null || typeof listing.starts_at === 'string')
     && (listing.ends_at === null || typeof listing.ends_at === 'string')
     && typeof listing.featured === 'boolean'

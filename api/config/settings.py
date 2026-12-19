@@ -3,6 +3,7 @@ Django settings.
 Everything is driven by environment variables (compose env_file / CI).
 """
 import os
+import sys
 from pathlib import Path
 
 from accounts.email import (
@@ -21,6 +22,7 @@ INSTALLED_APPS = [
     'categories',
     'products',
     'listings',
+    'shipping',
     'accounts',
     'clients',
     'django.contrib.admin',
@@ -30,6 +32,7 @@ INSTALLED_APPS = [
     'django.contrib.messages',
     'django.contrib.staticfiles',
     'django.contrib.sites',
+    'django_celery_beat',
     'allauth',
     'allauth.account',
     'allauth.headless',
@@ -96,6 +99,10 @@ PRODUCTS_API_MAX_BODY_BYTES = int(
 # Administrative listing JSON writes.
 LISTINGS_API_MAX_BODY_BYTES = int(
     os.environ.get('LISTINGS_API_MAX_BODY_BYTES', '16384')
+)
+# Administrative shipping JSON writes.
+SHIPPING_API_MAX_BODY_BYTES = int(
+    os.environ.get('SHIPPING_API_MAX_BODY_BYTES', '16384')
 )
 # Product/variant image uploads are decoded by Pillow before being stored.
 PRODUCTS_IMAGE_MAX_BYTES = int(
@@ -300,6 +307,29 @@ LANGUAGE_CODE = 'pt-br'
 TIME_ZONE = 'America/Sao_Paulo'
 USE_I18N = True
 USE_TZ = True
+
+CELERY_TESTING = (
+    'test' in sys.argv
+    or os.environ.get('DJANGO_TESTING', '').lower() == 'true'
+)
+# Worker/beat validate this at startup via config.celery.require_broker_url.
+# Management commands such as check and collectstatic must still import
+# settings without a broker, so no runtime default exists outside tests.
+CELERY_BROKER_URL = os.environ.get('CELERY_BROKER_URL', '').strip()
+if not CELERY_BROKER_URL and CELERY_TESTING:
+    CELERY_BROKER_URL = 'memory://'
+CELERY_BROKER_TRANSPORT_OPTIONS = {
+    'global_keyprefix': 'amante_picanha:celery:',
+}
+CELERY_RESULT_BACKEND = None
+CELERY_TASK_IGNORE_RESULT = True
+CELERY_ACCEPT_CONTENT = ['json']
+CELERY_TASK_SERIALIZER = 'json'
+CELERY_RESULT_SERIALIZER = 'json'
+CELERY_TIMEZONE = TIME_ZONE
+CELERY_ENABLE_UTC = True
+CELERY_BEAT_SCHEDULER = 'django_celery_beat.schedulers:DatabaseScheduler'
+CELERY_BEAT_SCHEDULE = {}
 
 STATIC_URL = '/static/'
 STATIC_ROOT = BASE_DIR / 'staticfiles'

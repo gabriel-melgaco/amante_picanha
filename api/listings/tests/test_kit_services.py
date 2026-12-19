@@ -924,6 +924,82 @@ class KitServiceTests(TestCase):
         self.assertEqual(republished.state, Listing.State.SCHEDULED)
         self.assertEqual(republished.starts_at, start)
 
+    def test_kit_shipping_profile_create_update_clear_and_preserve(self):
+        operation_id = str(uuid.uuid4())
+        kit = self.draft(
+            operation_id=operation_id,
+            shipping_weight_kg="2.500",
+            shipping_length_cm="40.00",
+            shipping_width_cm="20.00",
+            shipping_height_cm="10.00",
+        )
+        kit.refresh_from_db()
+        self.assertEqual(kit.shipping_weight_kg, Decimal("2.500"))
+        self.assertEqual(kit.shipping_length_cm, Decimal("40.00"))
+        self.assertEqual(kit.shipping_width_cm, Decimal("20.00"))
+        self.assertEqual(kit.shipping_height_cm, Decimal("10.00"))
+        self.assertIsNotNone(kit.shipping_profile_updated_at)
+        self.assertEqual(kit.kit_price, Decimal("199.90"))
+        self.assertEqual(kit.kit_items.count(), 2)
+        self.assertEqual(kit.state, Listing.State.DRAFT)
+        self.assertEqual(
+            create_kit_draft(
+                title="Kit Churrasco",
+                description="Faca e tábua",
+                category_id=self.category.pk,
+                price="199.90",
+                items=[
+                    {"variant": self.variant.pk, "quantity": 2},
+                    {"variant": self.other_variant.pk, "quantity": 1},
+                ],
+                operation_id=operation_id,
+                shipping_weight_kg="2.500",
+                shipping_length_cm="40.00",
+                shipping_width_cm="20.00",
+                shipping_height_cm="10.00",
+            ).pk,
+            kit.pk,
+        )
+        with self.assertRaises(ListingConflict):
+            create_kit_draft(
+                title="Kit Churrasco",
+                description="Faca e tábua",
+                category_id=self.category.pk,
+                price="199.90",
+                items=[
+                    {"variant": self.variant.pk, "quantity": 2},
+                    {"variant": self.other_variant.pk, "quantity": 1},
+                ],
+                operation_id=operation_id,
+                shipping_weight_kg="3.000",
+                shipping_length_cm="40.00",
+                shipping_width_cm="20.00",
+                shipping_height_cm="10.00",
+            )
+
+        updated = self.patch(
+            kit,
+            {"shipping_width_cm": "21.00", "shipping_height_cm": None},
+        )
+        self.assertEqual(updated.shipping_weight_kg, Decimal("2.500"))
+        self.assertEqual(updated.shipping_width_cm, Decimal("21.00"))
+        self.assertIsNone(updated.shipping_height_cm)
+        self.assertEqual(updated.kit_price, Decimal("199.90"))
+        self.assertEqual(updated.kit_items.count(), 2)
+        self.assertEqual(updated.state, Listing.State.DRAFT)
+
+        incomplete = self.draft(
+            title="Kit parcial",
+            shipping_weight_kg="1.250",
+        )
+        self.assertEqual(incomplete.shipping_weight_kg, Decimal("1.250"))
+        self.assertIsNone(incomplete.shipping_length_cm)
+
+        for invalid in ("1,250", "1.2", True, 1.25, "0.000"):
+            with self.assertRaises(ListingValidationError) as caught:
+                self.patch(kit, {"shipping_weight_kg": invalid})
+            self.assertIn("shipping_weight_kg", caught.exception.fields)
+
     def test_publish_and_resume_kit_validate_photo_after_removal(self):
         kit = self.draft()
         self.attach_photo(kit)

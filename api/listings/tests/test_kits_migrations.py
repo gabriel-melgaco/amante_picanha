@@ -20,8 +20,16 @@ MIGRATION_0005 = ("listings", "0005_listing_kit_fields")
 MIGRATION_0006 = ("listings", "0006_listing_kit_integrity")
 MIGRATION_0007 = ("listings", "0007_listing_kit_child_locking")
 MIGRATION_0008 = ("listings", "0008_kit_publication")
+LISTING_SHIPPING_MIGRATION = (
+    "listings",
+    "0009_listing_shipping_height_cm_and_more",
+)
 PRODUCT_KIT_MIGRATION = ("products", "0003_imageasset_kit")
 IMAGE_POSITION_MIGRATION = ("products", "0004_imageasset_position")
+PRODUCT_SHIPPING_MIGRATION = (
+    "products",
+    "0005_variant_shipping_height_cm_and_more",
+)
 
 
 class KitFieldsMigrationTests(TransactionTestCase):
@@ -63,7 +71,7 @@ class KitFieldsMigrationTests(TransactionTestCase):
             )
 
             forward = MigrationExecutor(connection)
-            forward.migrate([MIGRATION_0008, PRODUCT_KIT_MIGRATION])
+            forward.migrate([LISTING_SHIPPING_MIGRATION, PRODUCT_SHIPPING_MIGRATION])
 
             migrated = Listing.objects.get(pk=listing.pk)
             self.assertEqual(migrated.kind, Listing.Kind.SINGLE)
@@ -86,7 +94,92 @@ class KitFieldsMigrationTests(TransactionTestCase):
             self.assertEqual(copied.resulting_version, 3)
         finally:
             restore = MigrationExecutor(connection)
-            restore.migrate([MIGRATION_0008, PRODUCT_KIT_MIGRATION, IMAGE_POSITION_MIGRATION])
+            restore.migrate([LISTING_SHIPPING_MIGRATION, PRODUCT_SHIPPING_MIGRATION])
+
+
+class KitShippingProfileMigrationTests(TransactionTestCase):
+    def test_existing_listings_keep_state_and_get_null_shipping_profile(self):
+        executor = MigrationExecutor(connection)
+        try:
+            executor.migrate([
+                MIGRATION_0008,
+                IMAGE_POSITION_MIGRATION,
+                PRODUCT_KIT_MIGRATION,
+            ])
+            old_apps = executor.loader.project_state([
+                MIGRATION_0008,
+                IMAGE_POSITION_MIGRATION,
+                PRODUCT_KIT_MIGRATION,
+            ]).apps
+            OldCategory = old_apps.get_model("categories", "Category")
+            OldProduct = old_apps.get_model("products", "Product")
+            OldVariant = old_apps.get_model("products", "Variant")
+            OldListing = old_apps.get_model("listings", "Listing")
+            OldKitItem = old_apps.get_model("listings", "ListingKitItem")
+
+            category = OldCategory.objects.create(
+                name="Facas", slug="facas-migracao-frete-kit"
+            )
+            product = OldProduct.objects.create(
+                name="Faca Kit Frete", category=category
+            )
+            variant = OldVariant.objects.create(
+                product=product,
+                sku="KIT-FRETE-1",
+                label="9 polegadas",
+                base_price=Decimal("100.00"),
+            )
+            single = OldListing.objects.create(
+                product=product,
+                slug="single-frete-migracao",
+                state="published",
+                starts_at="2026-12-15T12:00:00+00:00",
+            )
+            kit = OldListing.objects.create(
+                kind="kit",
+                product=None,
+                slug="kit-frete-migracao",
+                kit_title="Kit Frete",
+                kit_description="Base",
+                kit_category=category,
+                kit_price=Decimal("199.90"),
+                state="draft",
+            )
+            item = OldKitItem.objects.create(
+                listing=kit, variant=variant, quantity=2
+            )
+
+            forward = MigrationExecutor(connection)
+            forward.migrate([
+                LISTING_SHIPPING_MIGRATION,
+                PRODUCT_SHIPPING_MIGRATION,
+            ])
+
+            migrated_single = Listing.objects.get(pk=single.pk)
+            migrated_kit = Listing.objects.get(pk=kit.pk)
+            self.assertEqual(
+                migrated_single.state,
+                Listing.State.PUBLISHED,
+            )
+            self.assertEqual(migrated_kit.state, Listing.State.DRAFT)
+            self.assertIsNone(migrated_single.shipping_weight_kg)
+            self.assertIsNone(migrated_single.shipping_length_cm)
+            self.assertIsNone(migrated_single.shipping_width_cm)
+            self.assertIsNone(migrated_single.shipping_height_cm)
+            self.assertIsNone(migrated_kit.shipping_weight_kg)
+            self.assertIsNone(migrated_kit.shipping_length_cm)
+            self.assertIsNone(migrated_kit.shipping_width_cm)
+            self.assertIsNone(migrated_kit.shipping_height_cm)
+            self.assertEqual(
+                ListingKitItem.objects.get(pk=item.pk).quantity,
+                2,
+            )
+        finally:
+            restore = MigrationExecutor(connection)
+            restore.migrate([
+                LISTING_SHIPPING_MIGRATION,
+                PRODUCT_SHIPPING_MIGRATION,
+            ])
 
 
 class KitChildLockingMigrationTests(TransactionTestCase):
@@ -177,7 +270,7 @@ class KitChildLockingMigrationTests(TransactionTestCase):
                     "('single-mig-limpo', 'kit-mig-limpo')"
                 )
             restore = MigrationExecutor(connection)
-            restore.migrate([MIGRATION_0008, PRODUCT_KIT_MIGRATION, IMAGE_POSITION_MIGRATION])
+            restore.migrate([LISTING_SHIPPING_MIGRATION, PRODUCT_SHIPPING_MIGRATION])
 
     def test_incompatible_existing_children_abort_without_changing_data(self):
         executor = MigrationExecutor(connection)
@@ -274,4 +367,4 @@ class KitChildLockingMigrationTests(TransactionTestCase):
                     [list(slugs)],
                 )
             restore = MigrationExecutor(connection)
-            restore.migrate([MIGRATION_0008, PRODUCT_KIT_MIGRATION, IMAGE_POSITION_MIGRATION])
+            restore.migrate([LISTING_SHIPPING_MIGRATION, PRODUCT_SHIPPING_MIGRATION])

@@ -119,7 +119,11 @@ export default function ProductCard({ product, position, inert, collectionSlug, 
           </div>
           {isListing ? (
             <>
-              {product.soldOut && (
+              {product.unavailableReason === 'shipping_profile_missing' ? (
+                <span className="product-unavailable">
+                  Indisponível para entrega
+                </span>
+              ) : product.soldOut && (
                 <span className="product-soldout">Esgotado</span>
               )}
               {(!product.soldOut || isKit) && (

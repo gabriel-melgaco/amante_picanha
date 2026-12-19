@@ -23,4 +23,8 @@ urlpatterns = [
         'api/management/listings/',
         include('listings.management_urls'),
     ),
+    path(
+        'api/management/shipping/',
+        include('shipping.management_urls'),
+    ),
 ]

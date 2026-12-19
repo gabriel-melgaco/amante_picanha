@@ -1061,6 +1061,58 @@ class ManagementKitAPITests(ListingsAPITestCase):
         ]
         self.assertEqual(detail["price"], "199.90")
 
+    def test_kit_shipping_profile_create_patch_clear_and_serialize(self):
+        kit = self.create_kit(
+            shipping_weight_kg="2.500",
+            shipping_length_cm="40.00",
+            shipping_width_cm="20.00",
+            shipping_height_cm="10.00",
+        )
+        self.assertEqual(kit["shipping_weight_kg"], "2.500")
+        self.assertEqual(kit["shipping_length_cm"], "40.00")
+        self.assertEqual(kit["shipping_width_cm"], "20.00")
+        self.assertEqual(kit["shipping_height_cm"], "10.00")
+
+        updated = self.patch_kit(
+            kit["id"],
+            {
+                "expected_version": 0,
+                "shipping_width_cm": "21.00",
+                "shipping_height_cm": None,
+            },
+        )
+        self.assertEqual(updated.status_code, 200, updated.content)
+        data = updated.json()["listing"]
+        self.assertEqual(data["shipping_weight_kg"], "2.500")
+        self.assertEqual(data["shipping_width_cm"], "21.00")
+        self.assertIsNone(data["shipping_height_cm"])
+        self.assertEqual(data["price"], "199.90")
+        self.assertEqual(data["state"], "draft")
+        self.assertEqual(len(data["items"]), 2)
+
+        draft = self.create_kit(
+            title="Kit sem perfil",
+            shipping_weight_kg=None,
+        )
+        self.assertIsNone(draft["shipping_weight_kg"])
+        self.assertIsNone(draft["shipping_length_cm"])
+        self.assertIsNone(draft["shipping_width_cm"])
+        self.assertIsNone(draft["shipping_height_cm"])
+
+        invalid = self.patch_kit(
+            kit["id"],
+            {"expected_version": 1, "shipping_weight_kg": "2,500"},
+        )
+        self.assertEqual(invalid.status_code, 400)
+        self.assertIn("shipping_weight_kg", invalid.json()["fields"])
+
+        unknown = self.patch_kit(
+            kit["id"],
+            {"expected_version": 1, "shipping_volume_cm3": "10.00"},
+        )
+        self.assertEqual(unknown.status_code, 400)
+        self.assertIn("non_field_errors", unknown.json()["fields"])
+
     def test_legacy_publication_actions_reject_kits_without_state_change(self):
         kit = self.create_kit()
         for action in ("publish", "pause", "resume", "republish", "end"):

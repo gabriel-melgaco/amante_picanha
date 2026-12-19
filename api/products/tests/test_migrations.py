@@ -1,4 +1,5 @@
 import uuid
+from decimal import Decimal
 
 from django.db import connection
 from django.db.migrations.executor import MigrationExecutor
@@ -10,6 +11,10 @@ INITIAL = ("products", "0001_initial")
 BASE_PRICE = ("products", "0002_variant_base_price")
 PRODUCT_KIT = ("products", "0003_imageasset_kit")
 IMAGE_POSITION_MIGRATION = ("products", "0004_imageasset_position")
+SHIPPING_PROFILE_MIGRATION = (
+    "products",
+    "0005_variant_shipping_height_cm_and_more",
+)
 
 
 class ProductMigrationTests(TestCase):
@@ -106,7 +111,7 @@ class VariantBasePriceMigrationTests(TransactionTestCase):
             )
 
             forward = MigrationExecutor(connection)
-            forward.migrate([BASE_PRICE])
+            forward.migrate([SHIPPING_PROFILE_MIGRATION])
 
             self.assertEqual(Product.objects.count(), 1)
             migrated_product = Product.objects.get(pk=product.pk)
@@ -142,7 +147,52 @@ class VariantBasePriceMigrationTests(TransactionTestCase):
             )
         finally:
             restore = MigrationExecutor(connection)
-            restore.migrate([PRODUCT_KIT, IMAGE_POSITION_MIGRATION])
+            restore.migrate([SHIPPING_PROFILE_MIGRATION])
+
+
+class VariantShippingProfileMigrationTests(TransactionTestCase):
+    def test_existing_variants_keep_data_and_get_null_shipping_profile(self):
+        executor = MigrationExecutor(connection)
+        try:
+            executor.migrate([IMAGE_POSITION_MIGRATION])
+            old_apps = executor.loader.project_state(
+                [IMAGE_POSITION_MIGRATION]
+            ).apps
+            Category = old_apps.get_model("categories", "Category")
+            OldProduct = old_apps.get_model("products", "Product")
+            OldVariant = old_apps.get_model("products", "Variant")
+
+            category = Category.objects.create(
+                name="Facas", slug="facas-migracao-frete"
+            )
+            product = OldProduct.objects.create(
+                name="Faca Frete", category=category
+            )
+            variant = OldVariant.objects.create(
+                product=product,
+                sku="FRETE-1",
+                label="9 polegadas",
+                attributes={"aco": "carbono"},
+                base_price="189.90",
+                stock_quantity=7,
+            )
+
+            forward = MigrationExecutor(connection)
+            forward.migrate([SHIPPING_PROFILE_MIGRATION])
+
+            migrated = Variant.objects.get(pk=variant.pk)
+            self.assertEqual(migrated.base_price, Decimal("189.90"))
+            self.assertEqual(migrated.stock_quantity, 7)
+            self.assertEqual(migrated.attributes, {"aco": "carbono"})
+            self.assertEqual(migrated.image_id, variant.image_id)
+            self.assertIsNone(migrated.shipping_weight_kg)
+            self.assertIsNone(migrated.shipping_length_cm)
+            self.assertIsNone(migrated.shipping_width_cm)
+            self.assertIsNone(migrated.shipping_height_cm)
+            self.assertIsNone(migrated.shipping_profile_updated_at)
+        finally:
+            restore = MigrationExecutor(connection)
+            restore.migrate([SHIPPING_PROFILE_MIGRATION])
 
 
 class GalleryPositionMigrationTests(TransactionTestCase):

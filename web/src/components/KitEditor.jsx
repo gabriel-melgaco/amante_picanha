@@ -28,6 +28,12 @@ import {
 import AuthAlert from './AuthAlert.jsx'
 import FormField from './FormField.jsx'
 import { adminErrorMessage, fieldText } from './managementMessages.js'
+import {
+  SHIPPING_FIELD_NAMES,
+  SHIPPING_PROFILE_FIELDS,
+  parseShippingInput,
+  shippingValueToInput,
+} from '../lib/shippingProfile.js'
 
 const ACTION_MESSAGES = {
   publish: 'Kit publicado.',
@@ -43,6 +49,10 @@ function emptyForm() {
     description: '',
     category: '',
     price: '',
+    shipping_weight_kg: '',
+    shipping_length_cm: '',
+    shipping_width_cm: '',
+    shipping_height_cm: '',
     starts_at: '',
     ends_at: '',
     featured: false,
@@ -57,6 +67,12 @@ function formFromKit(kit) {
     description: kit.description ?? '',
     category: kit.category?.id ?? '',
     price: kit.price ?? '',
+    ...Object.fromEntries(
+      SHIPPING_FIELD_NAMES.map(field => [
+        field,
+        shippingValueToInput(kit[field]),
+      ]),
+    ),
     starts_at: toDateTimeLocal(kit.starts_at),
     ends_at: toDateTimeLocal(kit.ends_at),
     featured: Boolean(kit.featured),
@@ -374,6 +390,15 @@ export default function KitEditor({
     if (price !== null && !validKitPrice(price)) {
       errors.price = 'Preço inválido.'
     }
+    const shipping = {}
+    for (const field of SHIPPING_FIELD_NAMES) {
+      try {
+        shipping[field] = parseShippingInput(field, form[field])
+      } catch (error) {
+        errors[field] = error.message
+        shipping[field] = null
+      }
+    }
     const startsAt = form.starts_at
       ? fromDateTimeLocal(form.starts_at)
       : null
@@ -407,6 +432,7 @@ export default function KitEditor({
       description,
       category,
       price,
+      ...shipping,
       items,
       starts_at: startsAt,
       ends_at: endsAt,
@@ -1024,6 +1050,35 @@ export default function KitEditor({
         disabled={!editable || blocked}
         placeholder="199,90"
       />
+      <section className="kit-editor__section" aria-labelledby="kit-shipping-title">
+        <h3 id="kit-shipping-title">Expedição</h3>
+        <p className="field-hint">
+          Informe peso e dimensões do kit montado e já protegido para envio.
+          Não são medidas da faca nua. Preencha os quatro campos para liberar
+          a compra.
+        </p>
+        {[
+          ['shipping_weight_kg', 'shipping_length_cm'],
+          ['shipping_width_cm', 'shipping_height_cm'],
+        ].map((pair, index) => (
+          <div className="field-row" key={index}>
+            {pair.map(field => (
+              <FormField
+                key={field}
+                id={`kit-${field}`}
+                label={SHIPPING_PROFILE_FIELDS[field].label}
+                inputMode="decimal"
+                value={form[field] ?? ''}
+                onChange={event => update(field, event.target.value)}
+                error={fieldText(fieldErrors[field])}
+                maxLength="20"
+                disabled={!editable || blocked}
+                autoComplete="off"
+              />
+            ))}
+          </div>
+        ))}
+      </section>
       <div className="field-row">
         <FormField
           id="kit-starts-at"

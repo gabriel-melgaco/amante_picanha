@@ -12,6 +12,10 @@ pública no host.
   `/static/` para `api:8000`.
 - `api`: Django com `accounts` e `clients`; o entrypoint executa `migrate`
   antes de iniciar o servidor.
+- `redis`: broker do Celery, sem porta publicada no host.
+- `celery-worker` e `celery-beat`: usam a mesma imagem/env da API; o beat usa
+  `django_celery_beat.schedulers:DatabaseScheduler` (agenda persistida no
+  PostgreSQL) e não há tarefas de negócio nesta fase.
 - `db`: PostgreSQL 17 com o volume `pgdata`.
 - `minio` e `minio-init`: storage S3 das imagens/objetos.
 - `cloudflared`: opcional, no profile `tunnel`, conecta o hostname público ao
@@ -82,6 +86,9 @@ Valores principais:
 - `ACCOUNTS_API_ENABLED=true`: libera auth e clientes. Com `false`, as rotas
   privadas respondem 503 JSON (esperado); não ative a flag só para fazer um
   teste passar.
+- `CELERY_BROKER_URL=redis://redis:6379/0`: broker do worker e do beat; sem
+  essa variável os serviços Celery falham fechado ao iniciar. O cache Django
+  continua em LocMem e não usa Redis.
 - `TUNNEL_TOKEN=`: preencha apenas para o tunnel nomeado.
 
 As variáveis `VITE_*` são gravadas no build. O deploy automático reconstrói
@@ -190,7 +197,7 @@ painel React nesta fase.
 
 ```bash
 docker compose ps
-docker compose logs -f web api
+docker compose logs -f web api celery-worker celery-beat redis
 docker compose logs -f cloudflared
 docker inspect --format '{{.State.Health.Status}}' "$(docker compose ps -q web)"
 ```

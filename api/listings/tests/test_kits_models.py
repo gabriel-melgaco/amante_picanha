@@ -124,6 +124,54 @@ class ListingKitModelTests(TestCase):
             with transaction.atomic():
                 self.make_kit(slug="kit-titulo-vazio", kit_title="")
 
+    def test_kit_shipping_profile_is_own_optional_and_forbidden_on_single(self):
+        expected = {
+            "shipping_weight_kg": (8, 3),
+            "shipping_length_cm": (8, 2),
+            "shipping_width_cm": (8, 2),
+            "shipping_height_cm": (8, 2),
+        }
+        for field_name, dimensions in expected.items():
+            field = Listing._meta.get_field(field_name)
+            self.assertTrue(field.null)
+            self.assertTrue(field.blank)
+            self.assertEqual(
+                (field.max_digits, field.decimal_places),
+                dimensions,
+            )
+
+        kit = self.make_kit(
+            slug="kit-com-perfil",
+            shipping_weight_kg=Decimal("2.500"),
+            shipping_length_cm=Decimal("40.00"),
+            shipping_width_cm=Decimal("20.00"),
+            shipping_height_cm=Decimal("10.00"),
+        )
+        kit.refresh_from_db()
+        self.assertEqual(kit.shipping_weight_kg, Decimal("2.500"))
+        self.assertEqual(kit.shipping_height_cm, Decimal("10.00"))
+
+        draft = self.make_kit(slug="kit-sem-perfil")
+        self.assertIsNone(draft.shipping_weight_kg)
+
+        for field_name, _dimensions in expected.items():
+            for invalid in (Decimal("0"), Decimal("-0.01")):
+                with self.subTest(field=field_name, invalid=invalid):
+                    with self.assertRaises(IntegrityError):
+                        with transaction.atomic():
+                            self.make_kit(
+                                slug=f"kit-bad-{field_name}-{invalid}",
+                                **{field_name: invalid},
+                            )
+
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                Listing.objects.create(
+                    product=self.product,
+                    slug="single-com-perfil",
+                    shipping_weight_kg=Decimal("1.000"),
+                )
+
     def test_unknown_kind_is_rejected_by_database(self):
         with self.assertRaises(IntegrityError):
             with transaction.atomic():

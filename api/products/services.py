@@ -8,6 +8,11 @@ from django.db.models import Q
 from django.utils import timezone
 
 from categories.selectors import category_node
+from shipping.physical import (
+    PHYSICAL_FIELDS,
+    PhysicalProfileValidation,
+    normalize_physical_profile,
+)
 
 from .models import Product, StockMovement, Variant
 
@@ -23,7 +28,14 @@ BASE_PRICE_MAX = Decimal("9999999999.99")
 
 PRODUCT_FIELDS = frozenset({"name", "description", "category", "is_active"})
 VARIANT_FIELDS = frozenset(
-    {"sku", "label", "attributes", "is_active", "base_price"}
+    {
+        "sku",
+        "label",
+        "attributes",
+        "is_active",
+        "base_price",
+        *PHYSICAL_FIELDS,
+    }
 )
 MOVEMENT_FIELDS = frozenset(
     {"type", "quantity", "target_balance", "reason", "operation_id"}
@@ -349,12 +361,31 @@ def create_variant(
     attributes=None,
     is_active=True,
     base_price=None,
+    shipping_weight_kg=None,
+    shipping_length_cm=None,
+    shipping_width_cm=None,
+    shipping_height_cm=None,
 ):
     sku = normalize_sku(sku)
     label = _text(label, "label", maximum=LABEL_MAX_LENGTH, required=True)
     attributes = _attributes(attributes)
     is_active = _boolean(is_active, "is_active")
     base_price = normalize_base_price(base_price)
+    physical_payload = {
+        "shipping_weight_kg": shipping_weight_kg,
+        "shipping_length_cm": shipping_length_cm,
+        "shipping_width_cm": shipping_width_cm,
+        "shipping_height_cm": shipping_height_cm,
+    }
+    try:
+        physical = normalize_physical_profile(
+            physical_payload, partial=True
+        )
+    except PhysicalProfileValidation as exc:
+        raise ProductValidationError(exc.fields) from exc
+    has_physical = any(
+        value is not None for value in physical_payload.values()
+    )
 
     with transaction.atomic():
         product = _locked_product(product_id)
@@ -371,6 +402,13 @@ def create_variant(
                     attributes=attributes,
                     base_price=base_price,
                     is_active=is_active,
+                    shipping_weight_kg=physical.weight_kg,
+                    shipping_length_cm=physical.length_cm,
+                    shipping_width_cm=physical.width_cm,
+                    shipping_height_cm=physical.height_cm,
+                    shipping_profile_updated_at=(
+                        timezone.now() if has_physical else None
+                    ),
                 )
         except IntegrityError as exc:
             if Variant.objects.filter(sku=sku).exists():
@@ -461,6 +499,26 @@ def update_variant(product_id, variant_id, changes):
             variant.base_price = new_base_price
         if "is_active" in changes:
             variant.is_active = _boolean(changes["is_active"], "is_active")
+        physical_fields = [
+            field for field in PHYSICAL_FIELDS if field in changes
+        ]
+        if physical_fields:
+            try:
+                physical = normalize_physical_profile(
+                    {field: changes[field] for field in physical_fields},
+                    partial=True,
+                )
+            except PhysicalProfileValidation as exc:
+                raise ProductValidationError(exc.fields) from exc
+            if "shipping_weight_kg" in changes:
+                variant.shipping_weight_kg = physical.weight_kg
+            if "shipping_length_cm" in changes:
+                variant.shipping_length_cm = physical.length_cm
+            if "shipping_width_cm" in changes:
+                variant.shipping_width_cm = physical.width_cm
+            if "shipping_height_cm" in changes:
+                variant.shipping_height_cm = physical.height_cm
+            variant.shipping_profile_updated_at = timezone.now()
         try:
             with transaction.atomic():
                 variant.save()

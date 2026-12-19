@@ -110,6 +110,12 @@ describe('App routes', () => {
     expect(await screen.findByRole('heading', { name: 'Entrar' })).toBeInTheDocument()
   })
 
+  it('redirects an anonymous /management/shipping visit to the existing login', async () => {
+    renderApp('/management/shipping')
+
+    expect(await screen.findByRole('heading', { name: 'Entrar' })).toBeInTheDocument()
+  })
+
   it('renders the customer data route directly with a login offer when anonymous', async () => {
     renderApp('/account/customer')
 

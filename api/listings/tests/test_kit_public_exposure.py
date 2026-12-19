@@ -670,6 +670,52 @@ class KitPublicExposureTests(TestCase):
             kit.refresh_from_db()
             self.assertIsNone(kit.exposed_at)
 
+    def test_kit_without_own_shipping_profile_is_visible_but_unavailable(self):
+        self.publish_kit_with_photo(self.kit)
+
+        response = self.client.get("/api/listings/")
+        item = next(
+            row for row in response.json()["results"]
+            if row["slug"] == self.kit.slug
+        )
+        self.assertFalse(item["sold_out"])
+        self.assertFalse(item["available"])
+        self.assertEqual(
+            item["unavailable_reason"],
+            "shipping_profile_missing",
+        )
+
+        detail = self.client.get(
+            f"/api/listings/{self.kit.slug}/"
+        ).json()["listing"]
+        self.assertFalse(detail["sold_out"])
+        self.assertFalse(detail["available"])
+        self.assertEqual(
+            detail["unavailable_reason"],
+            "shipping_profile_missing",
+        )
+
+        Listing.objects.filter(pk=self.kit.pk).update(
+            shipping_weight_kg="3.000",
+            shipping_length_cm="45.00",
+            shipping_width_cm="25.00",
+            shipping_height_cm="12.00",
+        )
+        detail = self.client.get(
+            f"/api/listings/{self.kit.slug}/"
+        ).json()["listing"]
+        self.assertTrue(detail["available"])
+        self.assertFalse(detail["sold_out"])
+        self.assertIsNone(detail["unavailable_reason"])
+
+        Variant.objects.filter(pk=self.variant.pk).update(stock_quantity=1)
+        detail = self.client.get(
+            f"/api/listings/{self.kit.slug}/"
+        ).json()["listing"]
+        self.assertTrue(detail["sold_out"])
+        self.assertFalse(detail["available"])
+        self.assertEqual(detail["unavailable_reason"], "out_of_stock")
+
     def test_single_listing_payload_is_unchanged_when_kit_exists(self):
         self.publish_kit_with_photo(self.kit)
         response = self.client.get(f"/api/listings/{self.single.slug}/")

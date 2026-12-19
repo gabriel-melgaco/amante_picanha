@@ -47,6 +47,8 @@ const singleSummary = {
   },
   variant_count: 1,
   sold_out: false,
+  available: true,
+  unavailable_reason: null,
   price_from: '329.90',
   base_price_from: '329.90',
   discount_percent: null,
@@ -68,6 +70,8 @@ const kitSummary = {
   base_price_from: '280.00',
   discount_percent: '28.61',
   sold_out: false,
+  available: true,
+  unavailable_reason: null,
   items: [
     {
       product: { id: 1, name: 'Faca' },

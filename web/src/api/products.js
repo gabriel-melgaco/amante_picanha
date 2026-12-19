@@ -24,6 +24,8 @@ export function listingToProduct(listing) {
       featured: listing.featured,
       sortOrder: listing.sort_order,
       soldOut: listing.sold_out,
+      available: listing.available,
+      unavailableReason: listing.unavailable_reason,
       variantCount: count,
     }
   }
@@ -44,6 +46,8 @@ export function listingToProduct(listing) {
     featured: listing.featured,
     sortOrder: listing.sort_order,
     soldOut: listing.sold_out,
+    available: listing.available,
+    unavailableReason: listing.unavailable_reason,
     variantCount: listing.variant_count,
   }
 }

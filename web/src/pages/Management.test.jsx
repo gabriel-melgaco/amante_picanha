@@ -35,9 +35,24 @@ vi.mock('../api/managementProducts.js', () => ({
   newOperationId: vi.fn(() => '11111111-1111-4111-8111-111111111111'),
 }))
 
+vi.mock('../api/managementShipping.js', () => ({
+  fetchShippingSettings: vi.fn(),
+  updateShippingSettings: vi.fn(),
+  fetchShippingOrigin: vi.fn(),
+  saveShippingOrigin: vi.fn(),
+  fetchDispatchBoxes: vi.fn(),
+  createDispatchBox: vi.fn(),
+  updateDispatchBox: vi.fn(),
+}))
+
 import { fetchAdminAccess } from '../api/accounts.js'
 import { fetchManagedCategories } from '../api/categories.js'
 import { fetchProducts } from '../api/managementProducts.js'
+import {
+  fetchDispatchBoxes,
+  fetchShippingOrigin,
+  fetchShippingSettings,
+} from '../api/managementShipping.js'
 
 function page(path = '/management') {
   return (
@@ -46,6 +61,8 @@ function page(path = '/management') {
         <Route path="/management" element={<Management />} />
         <Route path="/management/categories" element={<Management />} />
         <Route path="/management/products" element={<Management />} />
+        <Route path="/management/listings" element={<Management />} />
+        <Route path="/management/shipping" element={<Management />} />
         <Route path="/account/login" element={<p>Login</p>} />
         <Route path="/account" element={<p>Conta</p>} />
         <Route path="/account/verify-email" element={<p>Verificação</p>} />
@@ -112,6 +129,21 @@ beforeEach(() => {
     page: 1,
     pages: 0,
   })
+  fetchShippingSettings.mockResolvedValue({
+    kind: 'ok',
+    status: 200,
+    settings: {
+      id: 1,
+      reservation_minutes: 30,
+      quote_ttl_minutes: 15,
+      packing_algorithm_version: 'v1',
+      version: 0,
+      created_at: '2026-12-19T12:00:00+00:00',
+      updated_at: '2026-12-19T12:00:00+00:00',
+    },
+  })
+  fetchShippingOrigin.mockResolvedValue({ kind: 'ok', status: 200, origin: null })
+  fetchDispatchBoxes.mockResolvedValue({ kind: 'ok', status: 200, boxes: [] })
 })
 
 describe('Management', () => {
@@ -208,6 +240,23 @@ describe('Management', () => {
     expect(await screen.findByText('Login')).toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: 'Categorias' })).not.toBeInTheDocument()
     expect(fetchAdminAccess).not.toHaveBeenCalled()
+  })
+
+  it('keeps the access gate on the shipping route and renders the Frete menu entry', async () => {
+    renderPage('/management/shipping')
+
+    expect(await screen.findByText('user@example.com')).toBeInTheDocument()
+    const link = screen.getByRole('link', { name: 'Frete' })
+    expect(link).toHaveAttribute('href', '/management/shipping')
+    expect(link).toHaveAttribute('aria-current', 'page')
+    expect(
+      await screen.findByRole('heading', { name: 'Origem' }),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Caixas' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Política' })).toBeInTheDocument()
+    expect(fetchShippingSettings).toHaveBeenCalledTimes(1)
+    expect(fetchShippingOrigin).toHaveBeenCalledTimes(1)
+    expect(fetchDispatchBoxes).toHaveBeenCalledTimes(1)
   })
 
   it('keeps the access gate on the products route and drops the draft on identity change', async () => {

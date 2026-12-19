@@ -1,3 +1,14 @@
+x-api-common: &api-common
+  build:
+    context: .
+    dockerfile: api/Dockerfile
+    args:
+      GIT_SHA: ${GIT_SHA:-unknown}
+  image: amante-picanha-api:local
+  restart: unless-stopped
+  env_file:
+    - ${API_ENV_FILE:-.env}
+
 services:
   web:
     build:
@@ -27,6 +38,15 @@ services:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-amante} -d ${POSTGRES_DB:-amante_picanha}"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
       interval: 5s
       timeout: 3s
       retries: 12
@@ -64,15 +84,7 @@ services:
       "
 
   api:
-    build:
-      context: .
-      dockerfile: api/Dockerfile
-      args:
-        GIT_SHA: ${GIT_SHA:-unknown}
-    image: amante-picanha-api:local
-    restart: unless-stopped
-    env_file:
-      - ${API_ENV_FILE:-.env}
+    <<: *api-common
     command: python manage.py runserver 0.0.0.0:8000
     ports:
       - "${API_BIND:-127.0.0.1:8000}:8000"
@@ -84,6 +96,42 @@ services:
       interval: 30s
       timeout: 10s
       retries: 3
+
+  celery-worker:
+    <<: *api-common
+    entrypoint: ["celery"]
+    command: ["-A", "config", "worker", "--loglevel=info"]
+    depends_on:
+      db:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A config inspect ping -d celery@$$HOSTNAME --timeout 5 >/dev/null 2>&1 || exit 1"]
+      interval: 30s
+      timeout: 15s
+      retries: 3
+      start_period: 15s
+
+  celery-beat:
+    <<: *api-common
+    entrypoint: ["celery"]
+    command: ["-A", "config", "beat", "--loglevel=info", "--scheduler", "django_celery_beat.schedulers:DatabaseScheduler", "--schedule", "/tmp/celerybeat-schedule", "--pidfile", "/tmp/celerybeat.pid"]
+    depends_on:
+      db:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "kill -0 $$(cat /tmp/celerybeat.pid 2>/dev/null) 2>/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
 
   cloudflared:
     image: cloudflare/cloudflared:latest

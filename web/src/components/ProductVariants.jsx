@@ -9,6 +9,27 @@ import ProductImageField from './ProductImageField.jsx'
 import StockMovementDialog from './StockMovementDialog.jsx'
 import { adminErrorMessage, fieldText } from './managementMessages.js'
 import { imageRecoveryKey } from '../lib/adminRecovery.js'
+import {
+  SHIPPING_FIELD_NAMES,
+  SHIPPING_PROFILE_FIELDS,
+  parseShippingInput,
+  shippingValueToInput,
+} from '../lib/shippingProfile.js'
+
+function shippingOriginals(variant) {
+  return Object.fromEntries(
+    SHIPPING_FIELD_NAMES.map(field => [field, variant?.[field] ?? null]),
+  )
+}
+
+function shippingFormValues(variant) {
+  return Object.fromEntries(
+    SHIPPING_FIELD_NAMES.map(field => [
+      field,
+      shippingValueToInput(variant?.[field]),
+    ]),
+  )
+}
 
 const BASE_PRICE_MAX = '9999999999.99'
 
@@ -130,6 +151,11 @@ function matchesPersistedVariant(variant, payload) {
   ) {
     return false
   }
+  for (const field of SHIPPING_FIELD_NAMES) {
+    if (payload[field] !== undefined && variant[field] !== payload[field]) {
+      return false
+    }
+  }
   return true
 }
 
@@ -214,6 +240,8 @@ export default function ProductVariants({
       attributes: '',
       base_price: '',
       base_price_original: null,
+      ...shippingFormValues(null),
+      shipping_original: shippingOriginals(null),
       is_active: true,
       image: null,
     })
@@ -233,6 +261,8 @@ export default function ProductVariants({
       attributes: attributesToText(variant.attributes),
       base_price: basePriceToInput(variant.base_price),
       base_price_original: variant.base_price ?? null,
+      ...shippingFormValues(variant),
+      shipping_original: shippingOriginals(variant),
       is_active: variant.is_active,
       image: variant.image,
     })
@@ -348,6 +378,21 @@ export default function ProductVariants({
     } catch (error) {
       errors.base_price = error.message
     }
+    const shippingPayload = {}
+    for (const field of SHIPPING_FIELD_NAMES) {
+      try {
+        const parsed = parseShippingInput(field, form[field])
+        if (form.id) {
+          if (parsed !== (form.shipping_original?.[field] ?? null)) {
+            shippingPayload[field] = parsed
+          }
+        } else if (parsed !== null) {
+          shippingPayload[field] = parsed
+        }
+      } catch (error) {
+        errors[field] = error.message
+      }
+    }
     if (Object.keys(errors).length) {
       focusErrors.current = true
       setFormErrors(errors)
@@ -367,6 +412,7 @@ export default function ProductVariants({
     } else if (basePrice !== null) {
       payload.base_price = basePrice
     }
+    Object.assign(payload, shippingPayload)
 
     const token = form.token
     const action = form.id ? 'update' : 'create'
@@ -570,6 +616,35 @@ export default function ProductVariants({
               Limpar preço
             </button>
           )}
+          <fieldset className="listing-shipping-profile">
+            <legend>Expedição</legend>
+            <p className="field-hint">
+              Informe peso e dimensões da unidade já protegida para envio.
+              Não são medidas da faca nua. Preencha os quatro campos para
+              liberar a compra.
+            </p>
+            {[
+              ['shipping_weight_kg', 'shipping_length_cm'],
+              ['shipping_width_cm', 'shipping_height_cm'],
+            ].map((pair, index) => (
+              <div className="field-row" key={index}>
+                {pair.map(field => (
+                  <FormField
+                    key={field}
+                    id={`variant-${field}`}
+                    label={SHIPPING_PROFILE_FIELDS[field].label}
+                    inputMode="decimal"
+                    value={form[field] ?? ''}
+                    onChange={event => updateField(field, event.target.value)}
+                    error={fieldText(formErrors[field])}
+                    maxLength="20"
+                    disabled={formBusy}
+                    autoComplete="off"
+                  />
+                ))}
+              </div>
+            ))}
+          </fieldset>
           <FormField
             id="variant-attributes"
             label="Atributos"

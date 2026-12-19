@@ -6,6 +6,12 @@ from django.core.exceptions import RequestDataTooBig
 from django.urls import reverse
 
 from accounts.views import private_json
+from shipping.physical import (
+    PHYSICAL_FIELDS,
+    PhysicalProfileValidation,
+    normalize_physical_profile,
+    serialize_physical_profile,
+)
 
 from .gallery import active_gallery_assets
 from .selectors import product_category_node
@@ -16,7 +22,14 @@ PRODUCT_CREATE_FIELDS = frozenset(
 )
 PRODUCT_PATCH_FIELDS = PRODUCT_CREATE_FIELDS
 VARIANT_CREATE_FIELDS = frozenset(
-    {"sku", "label", "attributes", "is_active", "base_price"}
+    {
+        "sku",
+        "label",
+        "attributes",
+        "is_active",
+        "base_price",
+        *PHYSICAL_FIELDS,
+    }
 )
 VARIANT_PATCH_FIELDS = VARIANT_CREATE_FIELDS
 MOVEMENT_FIELDS = frozenset(
@@ -32,6 +45,7 @@ KNOWN_ERROR_FIELDS = frozenset(
         "label",
         "attributes",
         "base_price",
+        *PHYSICAL_FIELDS,
         "type",
         "quantity",
         "target_balance",
@@ -209,6 +223,14 @@ def validate_variant_payload(data, *, create):
             normalize_base_price(data["base_price"])
         except ProductValidationError as exc:
             errors.update(exc.fields)
+    physical_data = {
+        field: data[field] for field in PHYSICAL_FIELDS if field in data
+    }
+    if physical_data:
+        try:
+            normalize_physical_profile(physical_data, partial=True)
+        except PhysicalProfileValidation as exc:
+            errors.update(exc.fields)
     if "is_active" in data and not isinstance(data["is_active"], bool):
         errors["is_active"] = ["Deve ser verdadeiro ou falso."]
     return errors
@@ -380,6 +402,7 @@ def serialize_variant(variant):
             if variant.base_price is not None
             else None
         ),
+        **serialize_physical_profile(variant),
         "is_active": variant.is_active,
         "stock_quantity": variant.stock_quantity,
         "image": image_payload(

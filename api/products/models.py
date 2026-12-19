@@ -65,6 +65,32 @@ class Variant(models.Model):
         on_delete=models.PROTECT,
         related_name="+",
     )
+    # Protected shipping profile for one sellable unit (not the bare knife).
+    shipping_weight_kg = models.DecimalField(
+        max_digits=8,
+        decimal_places=3,
+        null=True,
+        blank=True,
+    )
+    shipping_length_cm = models.DecimalField(
+        max_digits=8,
+        decimal_places=2,
+        null=True,
+        blank=True,
+    )
+    shipping_width_cm = models.DecimalField(
+        max_digits=8,
+        decimal_places=2,
+        null=True,
+        blank=True,
+    )
+    shipping_height_cm = models.DecimalField(
+        max_digits=8,
+        decimal_places=2,
+        null=True,
+        blank=True,
+    )
+    shipping_profile_updated_at = models.DateTimeField(null=True, blank=True)
     is_active = models.BooleanField(default=True)
     stock_quantity = models.PositiveIntegerField(default=0)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -83,6 +109,34 @@ class Variant(models.Model):
                     | models.Q(base_price__gt=0)
                 ),
                 name="products_variant_base_price_positive",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(shipping_weight_kg__isnull=True)
+                    | models.Q(shipping_weight_kg__gt=0)
+                ),
+                name="products_variant_shipping_weight_positive",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(shipping_length_cm__isnull=True)
+                    | models.Q(shipping_length_cm__gt=0)
+                ),
+                name="products_variant_shipping_length_positive",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(shipping_width_cm__isnull=True)
+                    | models.Q(shipping_width_cm__gt=0)
+                ),
+                name="products_variant_shipping_width_positive",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(shipping_height_cm__isnull=True)
+                    | models.Q(shipping_height_cm__gt=0)
+                ),
+                name="products_variant_shipping_height_positive",
             ),
         ]
         indexes = [

@@ -51,6 +51,10 @@ const variant = {
   label: '9 polegadas',
   attributes: { aco: 'carbono' },
   base_price: null,
+  shipping_weight_kg: null,
+  shipping_length_cm: null,
+  shipping_width_cm: null,
+  shipping_height_cm: null,
   is_active: true,
   stock_quantity: 5,
   image: null,
@@ -512,5 +516,61 @@ describe('product gallery API', () => {
     await expect(
       addProductImage(1, file, '11111111-1111-4111-8111-111111111111'),
     ).resolves.toEqual({ kind: 'invalid_response', status: 200 })
+  })
+})
+
+describe('variant shipping profile contract', () => {
+  it('accepts canonical nullable shipping fields and serialized values', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({
+      count: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+      results: [{
+        ...product,
+        variants: [{
+          ...variant,
+          shipping_weight_kg: '1.250',
+          shipping_length_cm: '32.50',
+          shipping_width_cm: '12.40',
+          shipping_height_cm: '5.30',
+        }],
+      }],
+    }))
+
+    const result = await fetchProducts()
+
+    expect(result.kind).toBe('ok')
+    expect(result.products[0].variants[0].shipping_weight_kg).toBe('1.250')
+    expect(result.products[0].variants[0].shipping_length_cm).toBe('32.50')
+  })
+
+  it('rejects malformed or missing shipping fields', async () => {
+    const invalidValues = [
+      '1,250',
+      '1.2',
+      '0.000',
+      '-1.000',
+      '100000.000',
+      1.25,
+      true,
+      undefined,
+    ]
+    for (const shipping_weight_kg of invalidValues) {
+      fetchMock.mockResolvedValueOnce(jsonResponse({
+        count: 1,
+        page: 1,
+        page_size: 20,
+        pages: 1,
+        results: [{
+          ...product,
+          variants: [{ ...variant, shipping_weight_kg }],
+        }],
+      }))
+      await expect(fetchProducts()).resolves.toEqual({
+        kind: 'invalid_response',
+        status: 200,
+      })
+    }
   })
 })

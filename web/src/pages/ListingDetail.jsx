@@ -138,8 +138,14 @@ export default function ListingDetail() {
   const title = isKit ? listing.title : listing.product.name
   const description = isKit ? listing.description : listing.product.description
   const blocked = Boolean(listing.notice)
+  const deliveryUnavailable = !blocked && (
+    isKit
+      ? listing.unavailable_reason === 'shipping_profile_missing'
+      : variant?.unavailable_reason === 'shipping_profile_missing'
+  )
   const purchasable = !isKit && (
     !blocked
+    && !deliveryUnavailable
     && Boolean(variant)
     && variant.available
     && !variant.sold_out
@@ -170,9 +176,12 @@ export default function ListingDetail() {
   const quantityToAdd = Number.isSafeInteger(parsedQuantity) && parsedQuantity >= 1
     ? (maxQuantity === null ? parsedQuantity : Math.min(parsedQuantity, maxQuantity))
     : 1
-  const canAddKit = !blocked && !listing.sold_out
+  const canAddKit = !blocked && !deliveryUnavailable
+    && listing.available !== false
+    && !listing.sold_out
     && listing.price_from !== null && listing.price_from !== undefined
   const canAddSingle = !blocked
+    && !deliveryUnavailable
     && !listing.sold_out
     && Boolean(variant)
     && variant.available
@@ -482,13 +491,19 @@ export default function ListingDetail() {
                 )}
               </div>
               <span className={
-                blocked
+                blocked || deliveryUnavailable
                   ? 'listing-status listing-status--unavailable'
                   : purchasable
                     ? 'listing-status listing-status--available'
                     : 'listing-status listing-status--soldout'
               }>
-                {blocked ? 'Indisponível' : purchasable ? 'Disponível' : 'Esgotado'}
+                {blocked
+                  ? 'Indisponível'
+                  : deliveryUnavailable
+                    ? 'Indisponível para entrega'
+                    : purchasable
+                      ? 'Disponível'
+                      : 'Esgotado'}
               </span>
             </div>
           )}
@@ -516,13 +531,19 @@ export default function ListingDetail() {
                   )}
                 </div>
                 <span className={
-                  blocked
+                  blocked || deliveryUnavailable
                     ? 'listing-status listing-status--unavailable'
                     : listing.sold_out
                       ? 'listing-status listing-status--soldout'
                       : 'listing-status listing-status--available'
                 }>
-                  {blocked ? 'Indisponível' : listing.sold_out ? 'Esgotado' : 'Disponível'}
+                  {blocked
+                    ? 'Indisponível'
+                    : deliveryUnavailable
+                      ? 'Indisponível para entrega'
+                      : listing.sold_out
+                        ? 'Esgotado'
+                        : 'Disponível'}
                 </span>
               </div>
               {cartAction}

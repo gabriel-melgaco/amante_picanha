@@ -75,6 +75,10 @@ const variant9 = {
   label: '9 polegadas',
   attributes: { aco: 'carbono' },
   base_price: null,
+  shipping_weight_kg: null,
+  shipping_length_cm: null,
+  shipping_width_cm: null,
+  shipping_height_cm: null,
   is_active: true,
   stock_quantity: 5,
   image: null,
@@ -857,6 +861,81 @@ describe('ManagementProducts', () => {
 
     await waitFor(() => expect(updateVariant).toHaveBeenCalledTimes(1))
     expect(updateVariant.mock.calls[0][2]).not.toHaveProperty('base_price')
+  })
+
+  it('edits shipping fields in pt-BR and sends canonical partial profile', async () => {
+    const user = userEvent.setup()
+    renderPage()
+    await openDetail(user)
+    const variants = screen.getByRole('region', { name: 'Variantes' })
+
+    await user.click(within(variants).getAllByRole('button', { name: 'Editar' })[1])
+    expect(screen.getByText('Expedição')).toBeInTheDocument()
+    expect(
+      screen.getByText(/não são medidas da faca nua/i),
+    ).toBeInTheDocument()
+    await user.type(screen.getByLabelText('Peso protegido (kg)'), '1,25')
+    await user.type(screen.getByLabelText('Comprimento protegido (cm)'), '32,5')
+    await user.type(screen.getByLabelText('Largura protegida (cm)'), '12,40')
+    await user.type(screen.getByLabelText('Altura protegida (cm)'), '5,3')
+    await user.click(screen.getByRole('button', { name: 'Salvar variante' }))
+
+    await waitFor(() => {
+      expect(updateVariant).toHaveBeenCalledWith(
+        1,
+        12,
+        expect.objectContaining({
+          shipping_weight_kg: '1.250',
+          shipping_length_cm: '32.50',
+          shipping_width_cm: '12.40',
+          shipping_height_cm: '5.30',
+        }),
+      )
+    })
+    const payload = updateVariant.mock.calls[0][2]
+    expect(payload).not.toHaveProperty('stock_quantity')
+    expect(payload).not.toHaveProperty('image')
+  })
+
+  it('clears shipping fields and rejects malformed decimals before saving', async () => {
+    updateVariant.mockClear()
+    fetchProduct.mockResolvedValue({
+      kind: 'ok',
+      product: {
+        ...detail,
+        variants: [{
+          ...variant9,
+          shipping_weight_kg: '1.250',
+          shipping_length_cm: '32.50',
+        }, variant10],
+      },
+    })
+    const user = userEvent.setup()
+    renderPage()
+    await openDetail(user)
+    const variants = screen.getByRole('region', { name: 'Variantes' })
+    await user.click(within(variants).getAllByRole('button', { name: 'Editar' })[0])
+
+    const weight = screen.getByLabelText('Peso protegido (kg)')
+    expect(weight).toHaveValue('1,250')
+    await user.clear(weight)
+    await user.click(screen.getByRole('button', { name: 'Salvar variante' }))
+    await waitFor(() => {
+      expect(updateVariant).toHaveBeenCalledWith(
+        1,
+        11,
+        expect.objectContaining({ shipping_weight_kg: null }),
+      )
+    })
+
+    updateVariant.mockClear()
+    await user.click(within(variants).getAllByRole('button', { name: 'Editar' })[0])
+    const invalid = screen.getByLabelText('Peso protegido (kg)')
+    await user.clear(invalid)
+    await user.type(invalid, '1,2345')
+    await user.click(screen.getByRole('button', { name: 'Salvar variante' }))
+    expect(await screen.findByText(/3 casas decimais/)).toBeInTheDocument()
+    expect(updateVariant).not.toHaveBeenCalled()
   })
 
   it('clears a base price explicitly to return to draft', async () => {
