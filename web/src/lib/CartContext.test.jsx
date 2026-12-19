@@ -84,6 +84,15 @@ function ListingCartProbe() {
       </button>
       <button
         type="button"
+        onClick={() => cart.addListing(
+          { kind: 'single', slug: 'faca', variantId: 3 },
+          3,
+        )}
+      >
+        add-single-three
+      </button>
+      <button
+        type="button"
         onClick={() => cart.addListing({ kind: 'kit', slug: 'kit-churrasco' })}
       >
         add-kit
@@ -219,6 +228,27 @@ describe('CartProvider real listing cart', () => {
     expect(screen.getByTestId('status')).toHaveTextContent('idle')
     expect(screen.getByTestId('lines')).toHaveTextContent('[]')
     expect(screen.getByTestId('totals')).toHaveTextContent('4|20000')
+  })
+
+  it('adds the requested quantity in one call', async () => {
+    const user = userEvent.setup()
+    fetchPublicListing.mockResolvedValue({ kind: 'ok', listing: SINGLE })
+    renderListingCart()
+
+    await user.click(screen.getByRole('button', { name: 'add-single-three' }))
+
+    expect(JSON.parse(screen.getByTestId('items').textContent)).toEqual([
+      {
+        key: 'single:faca:3',
+        kind: 'single',
+        slug: 'faca',
+        variantId: 3,
+        quantity: 3,
+      },
+    ])
+    expect(JSON.parse(localStorage.getItem(CART_LISTINGS_KEY))).toEqual([
+      { kind: 'single', slug: 'faca', variantId: 3, quantity: 3 },
+    ])
   })
 
   it('fetches each listing slug once and resolves variant and kit lines with subtotal', async () => {

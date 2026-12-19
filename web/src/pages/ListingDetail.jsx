@@ -35,7 +35,7 @@ export default function ListingDetail() {
   const [failedThumbs, setFailedThumbs] = useState({})
   const [selectedMedia, setSelectedMedia] = useState(null)
   const { addListing, listingItems = [] } = useCart()
-  const [addedKey, setAddedKey] = useState(null)
+  const [addQuantity, setAddQuantity] = useState('1')
 
   useEffect(() => {
     const updateHeader = () => {
@@ -64,6 +64,7 @@ export default function ListingDetail() {
         if (result.kind === 'ok') {
           setState({ status: 'ready', listing: result.listing, error: null })
           setSelectedMedia(null)
+          setAddQuantity('1')
           setSelected(current => {
             if (
               result.listing.kind === 'kit'
@@ -153,10 +154,22 @@ export default function ListingDetail() {
   const selectedQuantity = cartKey
     ? (listingItems.find(item => item.key === cartKey)?.quantity ?? 0)
     : 0
-  const limitReached = !isKit
+  const purchaseLimit = !isKit
     && variant?.purchase_limit !== null
     && variant?.purchase_limit !== undefined
-    && selectedQuantity >= variant.purchase_limit
+    ? variant.purchase_limit
+    : null
+  const remainingQuantity = purchaseLimit === null
+    ? null
+    : Math.max(purchaseLimit - selectedQuantity, 0)
+  const limitReached = remainingQuantity === 0
+  const maxQuantity = remainingQuantity !== null && remainingQuantity > 0
+    ? remainingQuantity
+    : null
+  const parsedQuantity = Number(addQuantity)
+  const quantityToAdd = Number.isSafeInteger(parsedQuantity) && parsedQuantity >= 1
+    ? (maxQuantity === null ? parsedQuantity : Math.min(parsedQuantity, maxQuantity))
+    : 1
   const canAddKit = !blocked && !listing.sold_out
     && listing.price_from !== null && listing.price_from !== undefined
   const canAddSingle = !blocked
@@ -168,12 +181,25 @@ export default function ListingDetail() {
     && variant.effective_price !== undefined
     && !limitReached
   const canAdd = isKit ? canAddKit : canAddSingle
-  const added = cartKey !== null && addedKey === cartKey
 
   function handleAddToCart() {
     if (!canAdd || !cartRef) return
-    addListing(cartRef)
-    setAddedKey(cartKey)
+    addListing(cartRef, quantityToAdd)
+  }
+
+  function handleQuantityChange(event) {
+    const raw = event.target.value
+    if (raw === '') {
+      setAddQuantity('')
+      return
+    }
+    const next = Number(raw)
+    if (!Number.isSafeInteger(next) || next < 1) return
+    setAddQuantity(String(maxQuantity === null ? next : Math.min(next, maxQuantity)))
+  }
+
+  function handleQuantityBlur() {
+    setAddQuantity(String(quantityToAdd))
   }
   const listingImages = Array.isArray(listing.images)
     ? listing.images
@@ -214,30 +240,38 @@ export default function ListingDetail() {
 
   const cartAction = (
     <div className="listing-cart-action">
-      <button
-        type="button"
-        className="account-submit"
-        disabled={!canAdd}
-        aria-describedby={limitReached ? 'listing-cart-limit' : undefined}
-        onClick={handleAddToCart}
-      >
-        Adicionar ao carrinho
-      </button>
+      <div className="listing-cart-row">
+        <label className="listing-cart-quantity">
+          <span>Quantidade</span>
+          <input
+            type="number"
+            min="1"
+            step="1"
+            max={maxQuantity ?? undefined}
+            value={addQuantity === '' ? '' : String(quantityToAdd)}
+            disabled={!canAdd}
+            onChange={handleQuantityChange}
+            onBlur={handleQuantityBlur}
+          />
+        </label>
+        <button
+          type="button"
+          className="account-submit listing-cart-submit"
+          disabled={!canAdd}
+          aria-describedby={limitReached ? 'listing-cart-limit' : undefined}
+          onClick={handleAddToCart}
+        >
+          <svg aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M2 4h3l2.4 11h11.3L21 7H6" />
+            <circle cx="9" cy="19" r="1.2" />
+            <circle cx="18" cy="19" r="1.2" />
+          </svg>
+          Adicionar ao carrinho
+        </button>
+      </div>
       {limitReached && (
         <p id="listing-cart-limit" className="field-hint">
           Limite de {variant.purchase_limit} unidade(s) no carrinho atingido.
-        </p>
-      )}
-      {added && (
-        <p className="listing-cart-status" role="status">
-          Adicionado ao carrinho.{' '}
-          <button
-            type="button"
-            className="account-inline"
-            onClick={() => document.getElementById('cart')?.showModal()}
-          >
-            Abrir carrinho
-          </button>
         </p>
       )}
     </div>
@@ -381,6 +415,7 @@ export default function ListingDetail() {
                       onClick={() => {
                         setSelected(item.id)
                         setSelectedMedia(null)
+                        setAddQuantity('1')
                       }}
                     >
                       <span className="listing-variant-main">

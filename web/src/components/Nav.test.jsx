@@ -5,13 +5,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import Nav from './Nav.jsx'
 
 let authState
+let cartUnits
 
 vi.mock('../auth/useAuth.js', () => ({
   useAuth: () => authState,
 }))
 
 vi.mock('../lib/CartContext.jsx', () => ({
-  useCart: () => ({ units: 2 }),
+  useCart: () => ({ units: cartUnits }),
 }))
 
 const categories = [
@@ -21,8 +22,8 @@ const categories = [
   { id: 4, slug: 'caca', name: 'Caça', path: 'Facas / Caça', parent_id: 1 },
 ]
 
-function renderNav(overrides = {}) {
-  return render(
+function navTree(overrides = {}) {
+  return (
     <MemoryRouter>
       <Nav
         onSearch={() => {}}
@@ -31,12 +32,17 @@ function renderNav(overrides = {}) {
         categoriesStatus="success"
         {...overrides}
       />
-    </MemoryRouter>,
+    </MemoryRouter>
   )
+}
+
+function renderNav(overrides = {}) {
+  return render(navTree(overrides))
 }
 
 beforeEach(() => {
   authState = { status: 'anonymous' }
+  cartUnits = 2
 })
 
 describe('Nav', () => {
@@ -79,5 +85,17 @@ describe('Nav', () => {
     expect(screen.queryByRole('link', { name: 'Facas' })).not.toBeInTheDocument()
     expect(screen.queryByRole('link', { name: 'Tábuas' })).not.toBeInTheDocument()
     expect(screen.queryByRole('link', { name: 'Diversos' })).not.toBeInTheDocument()
+  })
+
+  it('zooms the cart button when added units increase its count', () => {
+    const { rerender } = renderNav()
+    const button = screen.getByRole('button', { name: 'Abrir carrinho, 2 itens' })
+    expect(button).not.toHaveClass('cart-zoom')
+
+    cartUnits = 5
+    rerender(navTree())
+
+    expect(screen.getByRole('button', { name: 'Abrir carrinho, 5 itens' }))
+      .toHaveClass('cart-zoom')
   })
 })

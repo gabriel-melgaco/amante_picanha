@@ -238,10 +238,12 @@ describe('ListingDetail', () => {
     expect(screen.getAllByText('R$ 329,90').length).toBeGreaterThan(0)
     expect(screen.getByText('Disponível')).toBeInTheDocument()
     expect(screen.getByText(/Limite comercial de 2 unidade/)).toBeInTheDocument()
+    expect(screen.getByLabelText('Quantidade')).toHaveValue(1)
     expect(screen.getByRole('button', { name: 'Adicionar ao carrinho' })).toBeEnabled()
 
     await user.click(screen.getByRole('button', { name: /10 polegadas/ }))
     expect(screen.getAllByText('Esgotado').length).toBeGreaterThan(0)
+    expect(screen.getByLabelText('Quantidade')).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Adicionar ao carrinho' })).toBeDisabled()
 
     expect(screen.getByText(/Tamanho/)).toBeInTheDocument()
@@ -948,21 +950,19 @@ describe('ListingDetail gallery', () => {
     )
   })
 
-  it('adds the selected variant, shows status and respects the purchase limit', async () => {
+  it('adds one unit with the cart icon button, hides added status and respects the purchase limit', async () => {
     const user = userEvent.setup()
     renderPage()
     await screen.findByRole('heading', { name: 'Faca Heineken' })
 
     const add = screen.getByRole('button', { name: 'Adicionar ao carrinho' })
     expect(add).toBeEnabled()
+    expect(add.querySelector('svg')).not.toBeNull()
 
     await user.click(add)
 
-    expect(screen.getByRole('status')).toHaveTextContent('Adicionado ao carrinho.')
-    expect(screen.getByRole('button', { name: 'Abrir carrinho' })).toBeInTheDocument()
-    expect(styles).toMatch(
-      /\.listing-cart-status \.account-inline\{[^}]*min-height:44px/,
-    )
+    expect(screen.queryByText('Adicionado ao carrinho.')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Abrir carrinho' })).not.toBeInTheDocument()
     await waitFor(() => {
       expect(JSON.parse(localStorage.getItem(CART_LISTINGS_KEY))).toEqual([
         { kind: 'single', slug: 'faca-heineken', variantId: 3, quantity: 1 },
@@ -977,6 +977,7 @@ describe('ListingDetail gallery', () => {
     })
 
     expect(screen.getByRole('button', { name: 'Adicionar ao carrinho' })).toBeDisabled()
+    expect(screen.getByLabelText('Quantidade')).toBeDisabled()
     expect(add).toHaveAttribute('aria-describedby', 'listing-cart-limit')
     expect(document.getElementById('listing-cart-limit')).toHaveTextContent(
       'Limite de 2 unidade(s) no carrinho atingido.',
@@ -988,16 +989,42 @@ describe('ListingDetail gallery', () => {
     ])
   })
 
-  it('switches variants without carrying the added status', async () => {
+  it('adds the chosen quantity to the cart in one click', async () => {
     const user = userEvent.setup()
     renderPage()
     await screen.findByRole('heading', { name: 'Faca Heineken' })
 
+    const quantity = screen.getByLabelText('Quantidade')
+    expect(quantity).toHaveValue(1)
+    expect(quantity).toHaveAttribute('min', '1')
+    expect(quantity).toHaveAttribute('max', '2')
+
+    await user.clear(quantity)
+    await user.type(quantity, '2')
     await user.click(screen.getByRole('button', { name: 'Adicionar ao carrinho' }))
-    expect(screen.getByRole('status')).toHaveTextContent('Adicionado ao carrinho.')
+
+    await waitFor(() => {
+      expect(JSON.parse(localStorage.getItem(CART_LISTINGS_KEY))).toEqual([
+        { kind: 'single', slug: 'faca-heineken', variantId: 3, quantity: 2 },
+      ])
+    })
+    expect(screen.getByRole('button', { name: 'Adicionar ao carrinho' })).toBeDisabled()
+  })
+
+  it('resets the chosen quantity when switching variants and never shows added status', async () => {
+    const user = userEvent.setup()
+    renderPage()
+    await screen.findByRole('heading', { name: 'Faca Heineken' })
+
+    const quantity = screen.getByLabelText('Quantidade')
+    await user.clear(quantity)
+    await user.type(quantity, '2')
+    expect(quantity).toHaveValue(2)
 
     await user.click(screen.getByRole('button', { name: /10 polegadas/ }))
 
+    expect(screen.getByLabelText('Quantidade')).toHaveValue(1)
+    expect(screen.getByLabelText('Quantidade')).toBeDisabled()
     expect(screen.queryByText('Adicionado ao carrinho.')).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Abrir carrinho' })).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Adicionar ao carrinho' })).toBeDisabled()
@@ -1011,11 +1038,17 @@ describe('ListingDetail gallery', () => {
 
     const add = screen.getByRole('button', { name: 'Adicionar ao carrinho' })
     expect(add).toBeEnabled()
+    expect(add.querySelector('svg')).not.toBeNull()
+    const quantity = screen.getByLabelText('Quantidade')
+    expect(quantity).toHaveValue(1)
+    expect(quantity).not.toHaveAttribute('max')
+    await user.clear(quantity)
+    await user.type(quantity, '3')
     await user.click(add)
-    expect(screen.getByRole('status')).toHaveTextContent('Adicionado ao carrinho.')
+    expect(screen.queryByText('Adicionado ao carrinho.')).not.toBeInTheDocument()
     await waitFor(() => {
       expect(JSON.parse(localStorage.getItem(CART_LISTINGS_KEY))).toEqual([
-        { kind: 'kit', slug: 'kit-churrasco', quantity: 1 },
+        { kind: 'kit', slug: 'kit-churrasco', quantity: 3 },
       ])
     })
     first.unmount()
@@ -1051,6 +1084,7 @@ describe('ListingDetail gallery', () => {
 
     const add = screen.getByRole('button', { name: 'Adicionar ao carrinho' })
     expect(add).toBeDisabled()
+    expect(screen.getByLabelText('Quantidade')).toBeDisabled()
     expect(add).toHaveAttribute('aria-describedby', 'listing-cart-limit')
     expect(document.getElementById('listing-cart-limit')).toHaveTextContent(
       'Limite de 2 unidade(s) no carrinho atingido.',

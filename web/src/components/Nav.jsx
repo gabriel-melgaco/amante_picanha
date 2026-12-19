@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react'
 import { Link } from 'react-router-dom'
 import logo from '../../../assets/logo.png'
 import { useAuth } from '../auth/useAuth.js'
@@ -34,6 +35,20 @@ export default function Nav({
   const categoryLinks = categoriesStatus === 'success'
     ? categories.filter(category => category.parent_id === null)
     : []
+  const cartButtonRef = useRef(null)
+  const previousUnits = useRef(units)
+
+  useEffect(() => {
+    const increased = units > previousUnits.current
+    previousUnits.current = units
+    if (!increased) return
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches) return
+    const button = cartButtonRef.current
+    if (!button) return
+    button.classList.remove('cart-zoom')
+    void button.offsetWidth
+    button.classList.add('cart-zoom')
+  }, [units])
 
   function handleSubmit(event) {
     event.preventDefault()
@@ -70,7 +85,16 @@ export default function Nav({
           <span aria-hidden="true" className="nav-auth-short">Entrar</span>
         </Link>
       )}
-      <button id="cart-open" type="button" aria-label={`Abrir carrinho, ${units} ${units === 1 ? 'item' : 'itens'}`} aria-haspopup="dialog" aria-controls="cart" onClick={() => document.getElementById('cart')?.showModal()}>
+      <button
+        ref={cartButtonRef}
+        id="cart-open"
+        type="button"
+        aria-label={`Abrir carrinho, ${units} ${units === 1 ? 'item' : 'itens'}`}
+        aria-haspopup="dialog"
+        aria-controls="cart"
+        onClick={() => document.getElementById('cart')?.showModal()}
+        onAnimationEnd={event => event.currentTarget.classList.remove('cart-zoom')}
+      >
         <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
           <path d="M2 4h3l2.4 11h11.3L21 7H6" /><circle cx="9" cy="19" r="1.2" /><circle cx="18" cy="19" r="1.2" />
         </svg><span id="cart-count" aria-live="polite">{units}</span>

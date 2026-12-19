@@ -167,11 +167,13 @@ describe('storefront kit navigation', () => {
     expect(screen.queryByRole('link', { name: /checkout|comprar/i }))
       .not.toBeInTheDocument()
     await user.click(add)
-    expect(screen.getByRole('status')).toHaveTextContent('Adicionado ao carrinho.')
+    expect(screen.queryByText('Adicionado ao carrinho.')).not.toBeInTheDocument()
     await waitFor(() => {
       expect(document.getElementById('cart-count')).toHaveTextContent('1')
     })
-    await user.click(screen.getByRole('button', { name: 'Abrir carrinho' }))
+    const cartButton = screen.getByRole('button', { name: 'Abrir carrinho, 1 item' })
+    expect(cartButton).toHaveClass('cart-zoom')
+    await user.click(cartButton)
 
     const dialog = document.getElementById('cart')
     expect(await within(dialog).findByText('Kit Churrasco')).toBeInTheDocument()

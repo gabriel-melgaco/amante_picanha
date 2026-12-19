@@ -303,15 +303,15 @@ export function CartProvider({ products, productsLoaded, children }) {
         return next
       })
     },
-    addListing(entry) {
+    addListing(entry, amount = 1) {
       const ref = normalizeListingRef(entry)
-      if (!ref) return
+      if (!ref || !Number.isSafeInteger(amount) || amount <= 0) return
       setListingItems(current => {
         const index = current.findIndex(item => item.key === ref.key)
         if (index === -1) {
-          return [...current, { ...ref, quantity: 1 }]
+          return [...current, { ...ref, quantity: amount }]
         }
-        const quantity = current[index].quantity + 1
+        const quantity = current[index].quantity + amount
         if (!Number.isSafeInteger(quantity)) return current
         return current.map((item, itemIndex) => (
           itemIndex === index ? { ...item, quantity } : item
@@ -343,7 +343,7 @@ export function CartProvider({ products, productsLoaded, children }) {
   return <CartContext.Provider value={value}>{children}</CartContext.Provider>
 }
 
-/** @returns {{ productBySlug: Map<string, Product>, quantities: Record<string, number>, purchasable: Array<{slug: string, count: number, product: Product}>, legacy: Array<{slug: string, count: number, product: Product|null, collision: boolean}>, blocked: boolean, units: number, subtotalCents: number, listingItems: Array<{key: string, kind: 'single'|'kit', slug: string, variantId: number|null, quantity: number}>, listingLines: Array<Record<string, unknown>>, listingStatus: 'idle'|'loading'|'error'|'ready', add: (product: Product) => void, change: (slug: string, delta: number) => void, remove: (slug: string) => void, addListing: (item: {kind: 'single'|'kit', slug: string, variantId?: number}) => void, changeListing: (key: string, delta: number) => void, removeListing: (key: string) => void, retryListingItems: () => void }} */
+/** @returns {{ productBySlug: Map<string, Product>, quantities: Record<string, number>, purchasable: Array<{slug: string, count: number, product: Product}>, legacy: Array<{slug: string, count: number, product: Product|null, collision: boolean}>, blocked: boolean, units: number, subtotalCents: number, listingItems: Array<{key: string, kind: 'single'|'kit', slug: string, variantId: number|null, quantity: number}>, listingLines: Array<Record<string, unknown>>, listingStatus: 'idle'|'loading'|'error'|'ready', add: (product: Product) => void, change: (slug: string, delta: number) => void, remove: (slug: string) => void, addListing: (item: {kind: 'single'|'kit', slug: string, variantId?: number}, amount?: number) => void, changeListing: (key: string, delta: number) => void, removeListing: (key: string) => void, retryListingItems: () => void }} */
 export function useCart() {
   const context = useContext(CartContext)
   if (!context) throw new Error('useCart must be used within CartProvider')
