@@ -15,6 +15,14 @@ export default function ProductCard({ product, position, inert, collectionSlug, 
   const src = product.image ?? null
   const loaded = Boolean(src) && loadedSrc === src
   const failed = Boolean(src) && failedSrc === src
+  const hasDiscount = Boolean(
+    product.basePrice
+    && product.discountPercent
+    && product.basePrice !== product.price,
+  )
+  const showFromPrice = isListing
+    && !isKit
+    && Number(product.variantCount) > 1
   const detailState = collectionSlug
     ? { catalogHit: { slug: collectionSlug, productSlug: product.slug } }
     : undefined
@@ -76,12 +84,39 @@ export default function ProductCard({ product, position, inert, collectionSlug, 
           </ul>
         )}
         <div className="product-action">
-          <strong>
-            {product.price ? formatBRL(product.price) : 'Preço indisponível'}
-          </strong>
-          {product.discountPercent && (
-            <span className="product-discount">-{product.discountPercent}%</span>
-          )}
+          <div className="product-pricing">
+            <div className="product-price-line">
+              {showFromPrice && (
+                <span className="product-price-from">A partir de</span>
+              )}
+              {hasDiscount && (
+                <span
+                  className="product-base-price"
+                  title={
+                    isKit
+                      ? 'Soma dos preços normais dos produtos individuais'
+                      : 'Preço base'
+                  }
+                >
+                  {formatBRL(product.basePrice)}
+                </span>
+              )}
+              <strong
+                className={
+                  hasDiscount
+                    ? 'product-price product-price--highlight'
+                    : 'product-price'
+                }
+              >
+                {product.price ? formatBRL(product.price) : 'Preço indisponível'}
+              </strong>
+              {product.discountPercent && (
+                <span className="product-discount">
+                  -{product.discountPercent}%
+                </span>
+              )}
+            </div>
+          </div>
           {isListing ? (
             <>
               {product.soldOut && (

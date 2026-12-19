@@ -397,11 +397,21 @@ export default function ListingDetail() {
             <>
               <div className="listing-price" aria-live="polite">
                 <div className="listing-price-values">
+                  {listing.base_price_from && listing.discount_percent && (
+                    <span className="listing-base">
+                      {formatBRL(listing.base_price_from)}
+                    </span>
+                  )}
                   <strong>
                     {listing.price_from
                       ? formatBRL(listing.price_from)
                       : 'Preço indisponível'}
                   </strong>
+                  {listing.discount_percent && (
+                    <span className="product-discount">
+                      -{listing.discount_percent}%
+                    </span>
+                  )}
                 </div>
                 <span className={
                   blocked

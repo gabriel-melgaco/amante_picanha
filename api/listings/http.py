@@ -1,5 +1,5 @@
 import json
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 
 from django.conf import settings
 from django.core.exceptions import RequestDataTooBig
@@ -459,6 +459,8 @@ def _public_kit_items(listing):
     items = list(listing.kit_items.all())
     payload_items = []
     sold_out = not items
+    normal_total = Decimal("0")
+    normal_complete = bool(items)
     for item in items:
         variant = item.variant
         product = variant.product
@@ -468,6 +470,10 @@ def _public_kit_items(listing):
             or variant.stock_quantity < item.quantity
         ):
             sold_out = True
+        if variant.base_price is None or variant.base_price <= 0:
+            normal_complete = False
+        elif normal_complete:
+            normal_total += variant.base_price * item.quantity
         payload_items.append(
             {
                 "product": {"id": product.pk, "name": product.name},
@@ -479,11 +485,33 @@ def _public_kit_items(listing):
                 "quantity": item.quantity,
             }
         )
-    return payload_items, sold_out
+    return (
+        payload_items,
+        sold_out,
+        normal_total if normal_complete else None,
+    )
+
+
+def _kit_summary_prices(listing, normal_total):
+    kit_price = listing.kit_price
+    if (
+        kit_price is None
+        or kit_price <= 0
+        or normal_total is None
+        or normal_total <= kit_price
+    ):
+        return _money(kit_price), None, None
+    percent = (
+        (normal_total - kit_price) * Decimal("100") / normal_total
+    ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    return _money(kit_price), _money(normal_total), _percent(percent)
 
 
 def serialize_public_kit_summary(listing, *, category_nodes=None):
-    items, sold_out = _public_kit_items(listing)
+    items, sold_out, normal_total = _public_kit_items(listing)
+    price_from, base_from, percent = _kit_summary_prices(
+        listing, normal_total
+    )
     payload = _base_payload(listing)
     payload.update(
         {
@@ -501,9 +529,9 @@ def serialize_public_kit_summary(listing, *, category_nodes=None):
             ),
             "images": _public_gallery(listing, listing),
             "product": None,
-            "price_from": _money(listing.kit_price),
-            "base_price_from": None,
-            "discount_percent": None,
+            "price_from": price_from,
+            "base_price_from": base_from,
+            "discount_percent": percent,
             "sold_out": sold_out,
             "items": items,
         }

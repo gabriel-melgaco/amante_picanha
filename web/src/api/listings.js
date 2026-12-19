@@ -83,8 +83,8 @@ function validKitSummary(listing) {
     && validImage(listing.image)
     && (listing.product === null || listing.product === undefined)
     && validPrice(listing.price_from)
-    && listing.base_price_from === null
-    && listing.discount_percent === null
+    && validPrice(listing.base_price_from)
+    && validPrice(listing.discount_percent)
     && typeof listing.sold_out === 'boolean'
     && Array.isArray(listing.items)
     && listing.items.every(validKitItem),

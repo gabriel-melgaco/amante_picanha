@@ -156,8 +156,8 @@ class KitPublicExposureTests(TestCase):
             f"/api/listings/{self.kit.slug}/image/", item["image"]["url"]
         )
         self.assertEqual(item["price_from"], "199.90")
-        self.assertIsNone(item["base_price_from"])
-        self.assertIsNone(item["discount_percent"])
+        self.assertEqual(item["base_price_from"], "280.00")
+        self.assertEqual(item["discount_percent"], "28.61")
         self.assertFalse(item["sold_out"])
         self.assertEqual(
             item["items"],
@@ -195,8 +195,8 @@ class KitPublicExposureTests(TestCase):
         self.assertEqual(detail["kind"], "kit")
         self.assertIsNone(detail["notice"])
         self.assertEqual(detail["price_from"], "199.90")
-        self.assertIsNone(detail["base_price_from"])
-        self.assertIsNone(detail["discount_percent"])
+        self.assertEqual(detail["base_price_from"], "280.00")
+        self.assertEqual(detail["discount_percent"], "28.61")
         self.assertEqual(detail["items"], item["items"])
         for forbidden in (
             "stock_quantity",
@@ -217,6 +217,25 @@ class KitPublicExposureTests(TestCase):
         self.assertEqual(
             b"".join(served.streaming_content), b"public-kit-image"
         )
+
+    def test_kit_without_savings_does_not_show_false_discount(self):
+        kit = create_kit_draft(
+            title="Kit Sem Desconto",
+            description="Custo igual",
+            category_id=self.kit_category.pk,
+            price="300.00",
+            items=[
+                {"variant": self.variant.pk, "quantity": 2},
+                {"variant": self.other_variant.pk, "quantity": 1},
+            ],
+        )
+        self.publish_kit_with_photo(kit)
+        payload = self.client.get(
+            f"/api/listings/{kit.slug}/"
+        ).json()["listing"]
+        self.assertEqual(payload["price_from"], "300.00")
+        self.assertIsNone(payload["base_price_from"])
+        self.assertIsNone(payload["discount_percent"])
 
     def test_category_search_featured_and_kind_discrimination(self):
         self.publish_kit_with_photo(self.kit)

@@ -71,7 +71,7 @@ describe('public listing contract', () => {
     expect(validPublicDetail(minimalUnavailable)).toBe(true)
   })
 
-  it('accepts kit summary and detail without product and rejects false discount', () => {
+  it('accepts kit summary and detail including kit savings over the normal sum', () => {
     expect(validPublicSummary(kitSummary)).toBe(true)
     expect(validPublicDetail({ ...kitSummary, notice: null })).toBe(true)
     expect(validPublicDetail({ ...kitSummary, notice: 'paused' })).toBe(true)
@@ -83,15 +83,24 @@ describe('public listing contract', () => {
     expect(validPublicDetail(kitMinimalUnavailable)).toBe(true)
     expect(validPublicSummary({
       ...kitSummary,
-      discount_percent: '9.09',
+      base_price_from: '280.00',
+      discount_percent: '28.61',
+    })).toBe(true)
+    expect(validPublicSummary({
+      ...kitSummary,
+      base_price_from: [],
     })).toBe(false)
     expect(validPublicSummary({
       ...kitSummary,
-      base_price_from: '229.90',
+      discount_percent: {},
     })).toBe(false)
     expect(validPublicSummary({
       ...kitSummary,
       items: [{ product: { id: 1, name: 'Faca' } }],
+    })).toBe(false)
+    expect(validPublicDetail({
+      ...kitMinimalUnavailable,
+      discount_percent: '28.61',
     })).toBe(false)
     expect(validPublicDetail({
       ...kitMinimalUnavailable,

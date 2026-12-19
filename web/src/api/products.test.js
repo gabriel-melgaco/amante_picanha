@@ -207,3 +207,15 @@ it('throws on an invalid payload', async () => {
   ))
   await expect(listProducts()).rejects.toThrow('Falha ao carregar produtos')
 })
+
+it('maps kit normal items sum and kit discount from the public contract', () => {
+  const product = listingToProduct({
+    ...kitListing,
+    price_from: '199.90',
+    base_price_from: '280.00',
+    discount_percent: '28.61',
+  })
+  expect(product.basePrice).toBe('280.00')
+  expect(product.discountPercent).toBe('28.61')
+  expect(product.price).toBe('199.90')
+})

@@ -65,8 +65,8 @@ const kitSummary = {
   image: { url: '/api/listings/kit-churrasco/image/?v=7', width: 10, height: 10 },
   product: null,
   price_from: '199.90',
-  base_price_from: null,
-  discount_percent: null,
+  base_price_from: '280.00',
+  discount_percent: '28.61',
   sold_out: false,
   items: [
     {
@@ -141,6 +141,14 @@ describe('storefront kit navigation', () => {
     expect(kitArticle).not.toBeNull()
     expect(within(kitArticle).getByText(/2× Faca/)).toBeInTheDocument()
     expect(within(kitArticle).getByText(/1× Tábua/)).toBeInTheDocument()
+    expect(within(kitArticle).getByText(/^R\$\s*280,00$/)).toHaveClass(
+      'product-base-price',
+    )
+    expect(within(kitArticle).getByText(/^R\$\s*199,90$/)).toHaveClass(
+      'product-price--highlight',
+    )
+    expect(within(kitArticle).getByText('-28.61%')).toBeInTheDocument()
+    expect(within(kitArticle).queryByText('A partir de')).not.toBeInTheDocument()
     expect(
       within(kitArticle).queryByRole('button', { name: /Adicionar ao carrinho/i }),
     ).not.toBeInTheDocument()

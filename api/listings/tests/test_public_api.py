@@ -163,6 +163,20 @@ class PublicListingAPITests(TestCase):
         self.assertEqual(variant["effective_price"], "299.90")
         self.assertEqual(variant["discount_percent"], "9.09")
 
+    def test_price_from_uses_the_cheapest_variant_effective_price(self):
+        self.campaign(
+            variants=[
+                {"variant": self.variant.pk, "offer_price": "299.90"},
+                {"variant": self.second.pk, "offer_price": "289.90"},
+            ]
+        )
+        _, data = self.get_json("/api/listings/")
+        item = data["results"][0]
+        self.assertEqual(item["variant_count"], 2)
+        self.assertEqual(item["price_from"], "289.90")
+        self.assertEqual(item["base_price_from"], "399.90")
+        self.assertEqual(item["discount_percent"], "27.51")
+
     def test_without_offer_the_base_price_is_effective(self):
         self.campaign()
         _, data = self.get_json("/api/listings/")

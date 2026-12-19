@@ -173,6 +173,22 @@ describe('ListingDetail', () => {
     )
   })
 
+  it('shows kit normal sum crossed with kit discount highlighted', async () => {
+    fetchPublicListing.mockResolvedValue({
+      kind: 'ok',
+      listing: kitListing({
+        base_price_from: '280.00',
+        discount_percent: '28.61',
+      }),
+    })
+    const { container } = renderPage()
+    await screen.findByRole('heading', { name: 'Kit Churrasco' })
+    const prices = container.querySelector('.listing-price-values')
+    expect(within(prices).getByText(/^R\$\s*280,00$/)).toHaveClass('listing-base')
+    expect(within(prices).getByText(/^R\$\s*199,90$/)).toBeInTheDocument()
+    expect(within(prices).getByText('-28.61%')).toBeInTheDocument()
+  })
+
   it('shows sold out kit and minimal historical kit without leaks', async () => {
     fetchPublicListing.mockResolvedValue({
       kind: 'ok',

@@ -110,6 +110,56 @@ describe('listing catalog', () => {
     ).not.toBeInTheDocument()
   })
 
+  it('shows A partir de, crossed base price and highlighted price for multiple variants', () => {
+    renderCollection([listingProduct()])
+
+    expect(screen.getByText('A partir de')).toBeInTheDocument()
+    const oldPrice = screen.getByText(/^R\$\s*329,90$/)
+    expect(oldPrice).toHaveClass('product-base-price')
+    const newPrice = screen.getByText(/^R\$\s*299,90$/)
+    expect(newPrice).toHaveClass('product-price--highlight')
+    expect(screen.getByText('-9.09%')).toBeInTheDocument()
+    expect(styles).toMatch(
+      /\.product-base-price\{[^}]*text-decoration:line-through/,
+    )
+    expect(styles).toMatch(
+      /\.card--listing \.product-action strong\.product-price--highlight\{[^}]*color:#0e5f8e/,
+    )
+  })
+
+  it('does not show A partir de for a single variant and keeps the plain price', () => {
+    renderCollection([
+      listingProduct({
+        variantCount: 1,
+        price: '100.00',
+        basePrice: null,
+        discountPercent: null,
+      }),
+    ])
+
+    expect(screen.queryByText('A partir de')).not.toBeInTheDocument()
+    expect(screen.queryByText(/R\$\s*329,90/)).not.toBeInTheDocument()
+    expect(screen.getByText(/^R\$\s*100,00$/)).toBeInTheDocument()
+  })
+
+  it('shows kit item sum crossed and kit price highlighted with discount', () => {
+    renderCollection([
+      kitProduct({
+        soldOut: false,
+        price: '199.90',
+        basePrice: '280.00',
+        discountPercent: '28.61',
+      }),
+    ])
+
+    expect(screen.queryByText('A partir de')).not.toBeInTheDocument()
+    expect(screen.getByText(/^R\$\s*280,00$/)).toHaveClass('product-base-price')
+    expect(screen.getByText(/^R\$\s*199,90$/)).toHaveClass(
+      'product-price--highlight',
+    )
+    expect(screen.getByText('-28.61%')).toBeInTheDocument()
+  })
+
   it('renders one card per listing with two variants and no mock purchase', () => {
     renderCollection([listingProduct()])
 
