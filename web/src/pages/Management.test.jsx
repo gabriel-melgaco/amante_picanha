@@ -35,6 +35,16 @@ vi.mock('../api/managementProducts.js', () => ({
   newOperationId: vi.fn(() => '11111111-1111-4111-8111-111111111111'),
 }))
 
+vi.mock('../api/orders.js', () => ({
+  fetchManagedOrders: vi.fn(),
+  fetchManagedOrder: vi.fn(),
+  cancelManagedOrder: vi.fn(),
+  fetchOrders: vi.fn(),
+  fetchOrder: vi.fn(),
+  createOrder: vi.fn(),
+  cancelOrder: vi.fn(),
+}))
+
 vi.mock('../api/managementShipping.js', () => ({
   fetchShippingSettings: vi.fn(),
   updateShippingSettings: vi.fn(),
@@ -54,6 +64,7 @@ vi.mock('../api/managementShipping.js', () => ({
 import { fetchAdminAccess } from '../api/accounts.js'
 import { fetchManagedCategories } from '../api/categories.js'
 import { fetchProducts } from '../api/managementProducts.js'
+import { fetchManagedOrders } from '../api/orders.js'
 import {
   fetchDispatchBoxes,
   fetchMelhorEnvioConnection,
@@ -71,6 +82,7 @@ function page(path = '/management') {
         <Route path="/management/products" element={<Management />} />
         <Route path="/management/listings" element={<Management />} />
         <Route path="/management/shipping" element={<Management />} />
+        <Route path="/management/orders" element={<Management />} />
         <Route path="/account/login" element={<p>Login</p>} />
         <Route path="/account" element={<p>Conta</p>} />
         <Route path="/account/verify-email" element={<p>Verificação</p>} />
@@ -174,6 +186,15 @@ beforeEach(() => {
     },
   })
   fetchMelhorEnvioServices.mockResolvedValue({ kind: 'ok', status: 200, services: [] })
+  fetchManagedOrders.mockResolvedValue({
+    kind: 'ok',
+    status: 200,
+    count: 0,
+    page: 1,
+    pageSize: 20,
+    pages: 0,
+    results: [],
+  })
 })
 
 describe('Management', () => {
@@ -558,5 +579,44 @@ describe('Management', () => {
 
     expect(screen.getByRole('alert')).toHaveTextContent(/indisponível/i)
     expect(fetchAdminAccess).not.toHaveBeenCalled()
+  })
+
+  it('renders order management inside the existing admin layout with active navigation', async () => {
+    fetchManagedOrders.mockResolvedValue({
+      kind: 'ok',
+      status: 200,
+      count: 1,
+      page: 1,
+      pageSize: 20,
+      pages: 1,
+      results: [{
+        order_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        status: 'awaiting_payment',
+        status_label: 'Aguardando pagamento',
+        fulfillment_method: 'carrier_delivery',
+        subtotal: '100.00',
+        shipping_amount: '20.00',
+        total: '120.00',
+        item_count: 1,
+        created_at: '2026-12-21T22:00:00+00:00',
+        reservation_expires_at: '2026-12-21T22:30:00+00:00',
+      }],
+    })
+    renderPage('/management/orders')
+
+    expect(await screen.findByRole('heading', { name: 'Pedidos' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Pedidos' })).toHaveAttribute(
+      'href',
+      '/management/orders',
+    )
+    expect(screen.getByRole('link', { name: 'Pedidos' })).toHaveAttribute(
+      'aria-current',
+      'page',
+    )
+    expect(await screen.findByRole('button', {
+      name: 'Ver detalhe do pedido aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+    })).toBeInTheDocument()
+    expect(screen.getAllByText('Aguardando pagamento').length).toBeGreaterThan(0)
+    expect(screen.queryByText('52998224725')).not.toBeInTheDocument()
   })
 })

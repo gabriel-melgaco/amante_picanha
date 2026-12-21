@@ -94,7 +94,7 @@ class KitFieldsMigrationTests(TransactionTestCase):
             self.assertEqual(copied.resulting_version, 3)
         finally:
             restore = MigrationExecutor(connection)
-            restore.migrate([LISTING_SHIPPING_MIGRATION, PRODUCT_SHIPPING_MIGRATION])
+            restore.migrate(restore.loader.graph.leaf_nodes())
 
 
 class KitShippingProfileMigrationTests(TransactionTestCase):
@@ -176,10 +176,7 @@ class KitShippingProfileMigrationTests(TransactionTestCase):
             )
         finally:
             restore = MigrationExecutor(connection)
-            restore.migrate([
-                LISTING_SHIPPING_MIGRATION,
-                PRODUCT_SHIPPING_MIGRATION,
-            ])
+            restore.migrate(restore.loader.graph.leaf_nodes())
 
 
 class KitChildLockingMigrationTests(TransactionTestCase):
@@ -270,7 +267,7 @@ class KitChildLockingMigrationTests(TransactionTestCase):
                     "('single-mig-limpo', 'kit-mig-limpo')"
                 )
             restore = MigrationExecutor(connection)
-            restore.migrate([LISTING_SHIPPING_MIGRATION, PRODUCT_SHIPPING_MIGRATION])
+            restore.migrate(restore.loader.graph.leaf_nodes())
 
     def test_incompatible_existing_children_abort_without_changing_data(self):
         executor = MigrationExecutor(connection)
@@ -367,4 +364,4 @@ class KitChildLockingMigrationTests(TransactionTestCase):
                     [list(slugs)],
                 )
             restore = MigrationExecutor(connection)
-            restore.migrate([LISTING_SHIPPING_MIGRATION, PRODUCT_SHIPPING_MIGRATION])
+            restore.migrate(restore.loader.graph.leaf_nodes())

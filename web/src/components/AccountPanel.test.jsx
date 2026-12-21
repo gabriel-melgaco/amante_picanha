@@ -88,8 +88,8 @@ describe('AccountPanel', () => {
     expect(screen.getByTestId('path')).toHaveTextContent('/')
     expect(within(dialog).getByRole('button', { name: 'Informações pessoais' })).toBeInTheDocument()
     expect(within(dialog).getByRole('button', { name: 'Meus endereços' })).toBeInTheDocument()
-    expect(within(dialog).getByRole('button', { name: /Meus pedidos/ })).toBeDisabled()
-    expect(within(dialog).getByText('Em breve')).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Meus pedidos' })).toBeEnabled()
+    expect(within(dialog).queryByText('Em breve')).not.toBeInTheDocument()
     expect(within(dialog).getByRole('button', { name: 'Sair' })).toBeInTheDocument()
   })
 
@@ -134,6 +134,16 @@ describe('AccountPanel', () => {
 
     expect(await screen.findByRole('alert')).toHaveTextContent(/não foi possível conectar/i)
     expect(screen.getByRole('button', { name: 'Informações pessoais' })).toBeInTheDocument()
+  })
+
+  it('navigates to Meus pedidos from the panel', async () => {
+    render(<Harness />)
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'abrir conta' }))
+    await user.click(screen.getByRole('button', { name: 'Meus pedidos' }))
+
+    await waitFor(() => expect(screen.getByTestId('path')).toHaveTextContent('/account/orders'))
+    expect(document.getElementById('account-panel').open).toBe(false)
   })
 
   it('closes when the session stops being authenticated', async () => {

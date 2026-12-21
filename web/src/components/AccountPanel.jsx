@@ -128,6 +128,13 @@ export default function AccountPanel({ open, onClose }) {
     navigate('/management')
   }
 
+  function handleOrders() {
+    if (pending) return
+    setAlert('')
+    dialogRef.current?.close()
+    navigate('/account/orders')
+  }
+
   function handleDialogClick(event) {
     if (pending) return
     const dialog = dialogRef.current
@@ -235,7 +242,12 @@ export default function AccountPanel({ open, onClose }) {
                       </span>
                     </button>
                   )}
-                  <button type="button" className="account-panel-option" disabled>
+                  <button
+                    type="button"
+                    className="account-panel-option"
+                    onClick={handleOrders}
+                    disabled={pending}
+                  >
                     <span className="account-panel-option-label">
                       <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
                         <path d="M6 3h12v18l-3-2-3 2-3-2-3 2V3Z" />
@@ -243,7 +255,6 @@ export default function AccountPanel({ open, onClose }) {
                       </svg>
                       Meus pedidos
                     </span>
-                    <span className="account-panel-badge">Em breve</span>
                   </button>
                 </div>
                 <div className="account-actions">

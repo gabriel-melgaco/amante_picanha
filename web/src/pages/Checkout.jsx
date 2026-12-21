@@ -3,6 +3,13 @@ import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom'
 import useClientPage from '../hooks/useClientPage.js'
 import { fetchAddress, reviewCheckout } from '../api/clients.js'
 import { calculateShippingQuote } from '../api/shippingQuotes.js'
+import { createOrder } from '../api/orders.js'
+import {
+  clearOrderIntent,
+  newOrderOperationId,
+  readOrderIntent,
+  saveOrderIntent,
+} from '../lib/orderIntent.js'
 import { useCart } from '../lib/CartContext.jsx'
 import { cartLineUnavailableMessage, formatBRL } from '../lib/cart.js'
 import { CLIENTS_CHANGED_EVENT } from '../lib/clientEvents.js'
@@ -169,6 +176,74 @@ function quoteErrorMessage(result) {
   }
 }
 
+function orderErrorMessage(result) {
+  switch (result?.kind) {
+    case 'quote_changed':
+      return 'Os dados do frete mudaram. Escolha novamente uma opção e confirme o pedido.'
+    case 'quote_expired':
+      return 'A cotação expirou. Calcule o frete novamente.'
+    case 'item_unavailable':
+      return 'Um ou mais itens do carrinho ficaram indisponíveis. Revise o carrinho e calcule o frete novamente.'
+    case 'packing_unavailable':
+      return 'Não foi possível montar os volumes do carrinho para envio.'
+    case 'no_options':
+      return 'Nenhuma opção de frete está disponível para este endereço.'
+    case 'option_unavailable':
+      return 'A opção de frete escolhida não está mais disponível. Calcule o frete novamente.'
+    case 'origin_unavailable':
+      return 'A origem de envio ainda não está configurada.'
+    case 'operation_conflict':
+      return 'Esta confirmação já foi usada com outros dados. Calcule o frete e tente novamente.'
+    case 'operation_in_progress':
+      return 'A confirmação deste pedido ainda está em andamento. Tente novamente em instantes.'
+    case 'reauthorization_required':
+      return 'A conexão com o Melhor Envio precisa ser reautorizada pelo administrador.'
+    case 'disabled':
+    case 'not_configured':
+    case 'not_connected':
+      return 'A confirmação de frete não está disponível no momento.'
+    case 'provider_timeout':
+      return 'O Melhor Envio demorou para responder. Tente confirmar novamente.'
+    case 'provider_unavailable':
+      return 'O serviço de frete está indisponível no momento. Tente novamente.'
+    case 'rate_limited':
+      return 'Muitas tentativas em pouco tempo. Aguarde antes de tentar novamente.'
+    case 'profile_required':
+    case 'profile_incomplete':
+    case 'address_incomplete':
+      return 'Revise o cadastro e o endereço antes de confirmar o pedido.'
+    case 'timeout':
+    case 'network':
+    case 'server':
+    case 'invalid_response':
+      return 'Não foi possível confirmar se o pedido foi criado. Tente confirmar novamente; o carrinho foi mantido.'
+    case 'csrf':
+      return 'Sua sessão de segurança expirou. Tente confirmar novamente.'
+    case 'anonymous':
+    case 'inactive':
+    case 'verification_required':
+      return 'Sua sessão mudou. Entre novamente para confirmar o pedido.'
+    case 'amount_unavailable':
+      return 'O valor deste pedido excede o limite permitido.'
+    case 'conflict':
+    case 'validation':
+    case 'invalid':
+    case 'too_large':
+    default:
+      return 'Não foi possível confirmar o pedido agora. O carrinho foi mantido.'
+  }
+}
+
+function isUncertainOrderFailure(result) {
+  return [
+    'timeout',
+    'network',
+    'server',
+    'invalid_response',
+    'operation_in_progress',
+  ].includes(result?.kind)
+}
+
 function toQuoteItem(item) {
   const payload = {
     listing_id: item.listingId,
@@ -197,6 +272,9 @@ function ReviewedData({
   onEditProfile,
   onEditAddress,
   onBackToCart,
+  onConfirmOrder,
+  canConfirmOrder,
+  orderSubmission,
 }) {
   const names = profile.person_type === 'PF'
     ? [['Nome', profile.full_name]]
@@ -215,9 +293,9 @@ function ReviewedData({
     >
       <h2 id="checkout-reviewed-title" tabIndex={-1}>Dados revisados</h2>
       <p className="account-pending">
-        <strong>A compra ainda não foi realizada.</strong>{' '}
-        Esta etapa confere os dados e calcula fretes estimados; pedido e
-        pagamento ainda não estão disponíveis.
+        <strong>A compra ainda não foi paga.</strong>{' '}
+        Confira os dados, calcule o frete e confirme o pedido. O pagamento
+        ainda não está disponível.
       </p>
 
       <div className="customer-identity">
@@ -343,6 +421,7 @@ function ReviewedData({
                       name="shipping-quote-option"
                       value={option.service_id}
                       checked={checked}
+                      disabled={orderSubmission.phase === 'submitting'}
                       onChange={() => onSelectService(option.service_id)}
                     />
                     <span className="checkout-quote-option-body">
@@ -373,8 +452,8 @@ function ReviewedData({
                   <strong>{formatBRL(selectedOption.total_estimated)}</strong>
                 </p>
                 <p className="account-pending">
-                  Estimativa sujeita a nova confirmação na Fase 4. Nenhum
-                  pedido foi criado ou pago.
+                  O frete será recotado ao confirmar. O pedido será criado
+                  como Aguardando pagamento, ainda não pago.
                 </p>
               </div>
             ) : (
@@ -383,8 +462,8 @@ function ReviewedData({
               </p>
             )}
             <p className="field-hint">
-              O total é apenas uma estimativa sujeita a nova confirmação na
-              Fase 4. Nenhum pedido foi criado ou pago.
+              O total é recotado antes de confirmar. O pedido será criado
+              como Aguardando pagamento, ainda não pago.
             </p>
           </div>
         )}
@@ -396,28 +475,52 @@ function ReviewedData({
       </div>
 
       <div className="checkout-finalize">
+        {(orderSubmission.phase === 'error' || orderSubmission.phase === 'uncertain') && orderSubmission.message && (
+          <p className="field-error" role="alert">{orderSubmission.message}</p>
+        )}
         <button
           className="account-submit"
           type="button"
-          disabled
+          disabled={!canConfirmOrder}
+          onClick={onConfirmOrder}
           aria-describedby="checkout-finalize-note"
         >
-          Finalizar compra
+          {orderSubmission.phase === 'submitting'
+            ? 'Confirmando pedido…'
+            : orderSubmission.phase === 'uncertain'
+              ? 'Tentar confirmar novamente'
+              : 'Confirmar pedido'}
         </button>
         <p id="checkout-finalize-note" className="account-pending">
-          Cotação apenas: pedidos e pagamento ainda indisponíveis. Nenhum
-          pedido foi criado nem cobrado.
+          {canConfirmOrder
+            ? 'O pedido será criado como Aguardando pagamento. O pagamento ainda não está disponível e nenhum valor será cobrado agora.'
+            : 'Calcule o frete e escolha um serviço para confirmar o pedido. O pagamento ainda não está disponível.'}
         </p>
       </div>
 
       <div className="account-actions">
-        <button className="account-secondary" type="button" onClick={onEditProfile}>
+        <button
+          className="account-secondary"
+          type="button"
+          onClick={onEditProfile}
+          disabled={orderSubmission.phase === 'submitting'}
+        >
           Editar dados
         </button>
-        <button className="account-secondary" type="button" onClick={onEditAddress}>
+        <button
+          className="account-secondary"
+          type="button"
+          onClick={onEditAddress}
+          disabled={orderSubmission.phase === 'submitting'}
+        >
           Editar endereço
         </button>
-        <button className="account-secondary" type="button" onClick={onBackToCart}>
+        <button
+          className="account-secondary"
+          type="button"
+          onClick={onBackToCart}
+          disabled={orderSubmission.phase === 'submitting'}
+        >
           Voltar ao carrinho
         </button>
       </div>
@@ -456,6 +559,12 @@ export default function Checkout({ catalogStatus, onRetryCatalog }) {
     message: '',
   })
   const [selectedServiceId, setSelectedServiceId] = useState(null)
+  const [orderSubmission, setOrderSubmission] = useState({
+    phase: 'idle',
+    kind: null,
+    message: '',
+  })
+  const [pendingOperation, setPendingOperation] = useState(null)
   const ownerId = client.user?.id ?? null
   const ownerIdRef = useRef(ownerId)
   const previousOwner = useRef(ownerId)
@@ -468,6 +577,9 @@ export default function Checkout({ catalogStatus, onRetryCatalog }) {
   const quoteController = useRef(null)
   const quoteTimer = useRef(null)
   const quoteContextRef = useRef(null)
+  const submittingOrder = useRef(false)
+  const orderEpoch = useRef(0)
+  const orderController = useRef(null)
   const cartItems = Array.isArray(cart.items)
     ? cart.items
     : (cart.listingItems ?? [])
@@ -513,6 +625,37 @@ export default function Checkout({ catalogStatus, onRetryCatalog }) {
     setSelectedServiceId(null)
     setQuote({ phase, quote: null, kind: null, code: null, message })
   }, [clearQuoteTimer])
+
+  const applyReadyQuote = useCallback((nextQuote) => {
+    clearQuoteTimer()
+    setSelectedServiceId(null)
+    const expiresMs = Date.parse(nextQuote.expires_at)
+    const delay = expiresMs - Date.now()
+    if (!Number.isFinite(expiresMs) || delay <= 0) {
+      setQuote({
+        phase: 'expired',
+        quote: null,
+        kind: null,
+        code: null,
+        message: 'A cotação expirou. Calcule o frete novamente.',
+      })
+      return
+    }
+    setQuote({
+      phase: 'ready',
+      quote: nextQuote,
+      kind: null,
+      code: null,
+      message: '',
+    })
+    quoteTimer.current = setTimeout(() => {
+      if (!mounted.current) return
+      invalidateQuote(
+        'A cotação expirou. Calcule o frete novamente.',
+        'expired',
+      )
+    }, Math.min(delay, 2147483647))
+  }, [clearQuoteTimer, invalidateQuote])
 
   const invalidateReview = useCallback((message = '') => {
     reviewEpoch.current += 1
@@ -560,6 +703,9 @@ export default function Checkout({ catalogStatus, onRetryCatalog }) {
       reviewController.current?.abort()
       quoteEpoch.current += 1
       quoteController.current?.abort()
+      orderEpoch.current += 1
+      orderController.current?.abort()
+      submittingOrder.current = false
       clearQuoteTimer()
     }
   }, [clearQuoteTimer])
@@ -591,8 +737,18 @@ export default function Checkout({ catalogStatus, onRetryCatalog }) {
     setProfileWriteUncertain(false)
     setEditingAddress(false)
     setEditRequest(null)
+    setOrderSubmission({ phase: 'idle', kind: null, message: '' })
     invalidateReview('')
   }, [ownerId, invalidateReview])
+
+  useEffect(() => {
+    orderEpoch.current += 1
+    orderController.current?.abort()
+    orderController.current = null
+    setPendingOperation(ownerId ? readOrderIntent(ownerId) : null)
+    setOrderSubmission({ phase: 'idle', kind: null, message: '' })
+    submittingOrder.current = false
+  }, [ownerId])
 
   useEffect(() => {
     if (client.view === 'ready') {
@@ -894,33 +1050,7 @@ export default function Checkout({ catalogStatus, onRetryCatalog }) {
       return
     }
     if (result.kind === 'ok') {
-      setQuote({
-        phase: 'ready',
-        quote: result.quote,
-        kind: null,
-        code: null,
-        message: '',
-      })
-      const expiresMs = Date.parse(result.quote.expires_at)
-      const delay = expiresMs - Date.now()
-      if (!Number.isFinite(expiresMs) || delay <= 0) {
-        setSelectedServiceId(null)
-        setQuote({
-          phase: 'expired',
-          quote: null,
-          kind: null,
-          code: null,
-          message: 'A cotação expirou. Calcule o frete novamente.',
-        })
-        return
-      }
-      quoteTimer.current = setTimeout(() => {
-        if (!mounted.current) return
-        invalidateQuote(
-          'A cotação expirou. Calcule o frete novamente.',
-          'expired',
-        )
-      }, Math.min(delay, 2147483647))
+      applyReadyQuote(result.quote)
       return
     }
     const message = quoteErrorMessage(result)
@@ -941,6 +1071,187 @@ export default function Checkout({ catalogStatus, onRetryCatalog }) {
     if (!quote.quote.options.some(option => option.service_id === serviceId)) return
     setSelectedServiceId(serviceId)
   }
+
+  async function submitOrderIntent(intent, { recovery = false } = {}) {
+    if (submittingOrder.current) return
+    submittingOrder.current = true
+    const version = ++orderEpoch.current
+    orderController.current?.abort()
+    const controller = new AbortController()
+    orderController.current = controller
+    setOrderSubmission({
+      phase: 'submitting',
+      kind: null,
+      message: '',
+      recovery,
+    })
+    let result
+    try {
+      result = await createOrder({
+        quote_id: intent.quote_id,
+        service_id: intent.service_id,
+        operation_id: intent.operation_id,
+      }, { signal: controller.signal })
+    } catch {
+      result = { kind: 'network', status: 0 }
+    }
+    if (!mounted.current || version !== orderEpoch.current) {
+      submittingOrder.current = false
+      return
+    }
+    orderController.current = null
+    submittingOrder.current = false
+    if (result.kind === 'aborted') {
+      setOrderSubmission({ phase: 'idle', kind: null, message: '' })
+      return
+    }
+    if (result.kind === 'ok') {
+      orderEpoch.current += 1
+      clearOrderIntent()
+      setPendingOperation(null)
+      setOrderSubmission({ phase: 'success', kind: null, message: '' })
+      cart.clearListingCart?.()
+      navigate(`/account/orders/${result.order.order_id}`, { replace: true })
+      return
+    }
+    if (result.kind === 'quote_changed') {
+      clearOrderIntent()
+      setPendingOperation(null)
+      quoteEpoch.current += 1
+      quoteController.current?.abort()
+      quoteController.current = null
+      applyReadyQuote(result.quote)
+      setOrderSubmission({
+        phase: 'error',
+        kind: 'quote_changed',
+        message: orderErrorMessage(result),
+      })
+      return
+    }
+    if (result.kind === 'quote_expired') {
+      clearOrderIntent()
+      setPendingOperation(null)
+      invalidateQuote(
+        'A cotação expirou. Calcule o frete novamente.',
+        'expired',
+      )
+      setOrderSubmission({
+        phase: 'error',
+        kind: 'quote_expired',
+        message: orderErrorMessage(result),
+      })
+      return
+    }
+    const uncertain = isUncertainOrderFailure(result)
+    if (!uncertain) {
+      clearOrderIntent()
+      setPendingOperation(null)
+    } else {
+      setPendingOperation(intent)
+    }
+    setOrderSubmission({
+      phase: uncertain ? 'uncertain' : 'error',
+      kind: result.kind ?? null,
+      message: orderErrorMessage(result),
+    })
+    if (['anonymous', 'inactive', 'verification_required'].includes(result.kind)) {
+      await client.reload()
+    }
+  }
+
+  async function confirmOrder() {
+    if (
+      quote.phase === 'ready'
+      && quote.quote
+      && Date.parse(quote.quote.expires_at) <= Date.now()
+    ) {
+      invalidateQuote(
+        'A cotação expirou. Calcule o frete novamente.',
+        'expired',
+      )
+      return
+    }
+    if (
+      submittingOrder.current
+      || !ownerId
+      || !selected
+      || selected.ownerId !== ownerId
+      || review.phase !== 'ready'
+      || review.address?.id !== selected.address.id
+      || quote.phase !== 'ready'
+      || !quote.quote
+      || !quote.quote.options.some(option => option.service_id === selectedServiceId)
+      || Date.parse(quote.quote.expires_at) <= Date.now()
+      || profileWriteUncertain
+      || profileSync.phase !== 'idle'
+      || editingProfile
+      || editingAddress
+      || cart.blocked
+      || !cartReady
+      || cartItems.length === 0
+    ) {
+      return
+    }
+    const quoteId = quote.quote.quote_id
+    const matchesPending = (
+      pendingOperation
+      && pendingOperation.userId === ownerId
+      && pendingOperation.quote_id === quoteId
+      && pendingOperation.service_id === selectedServiceId
+    )
+    const operationId = matchesPending
+      ? pendingOperation.operation_id
+      : newOrderOperationId()
+    const fallbackIntent = {
+      version: 1,
+      userId: ownerId,
+      quote_id: quoteId,
+      service_id: selectedServiceId,
+      operation_id: operationId,
+    }
+    const intent = saveOrderIntent({
+      userId: ownerId,
+      quoteId,
+      serviceId: selectedServiceId,
+      operationId,
+    }) ?? fallbackIntent
+    setPendingOperation(intent)
+    await submitOrderIntent(intent)
+  }
+
+  async function resumePendingOrder() {
+    if (submittingOrder.current || !ownerId) return
+    const intent = readOrderIntent(ownerId)
+    if (!intent) {
+      setPendingOperation(null)
+      return
+    }
+    setPendingOperation(intent)
+    await submitOrderIntent(intent, { recovery: true })
+  }
+
+  function canConfirmCurrentOrder() {
+    return Boolean(
+      orderSubmission.phase !== 'submitting'
+      && ownerId
+      && selected
+      && selected.ownerId === ownerId
+      && review.phase === 'ready'
+      && review.address?.id === selected.address.id
+      && quote.phase === 'ready'
+      && quote.quote
+      && quote.quote.options.some(option => option.service_id === selectedServiceId)
+      && !profileWriteUncertain
+      && profileSync.phase === 'idle'
+      && !editingProfile
+      && !editingAddress
+      && !cart.blocked
+      && cartReady
+      && cartItems.length > 0
+    )
+  }
+
+  const canConfirmOrder = canConfirmCurrentOrder()
 
   function editProfileFromReview() {
     invalidateReview('Revise os dados depois da edição.')
@@ -1094,6 +1405,27 @@ export default function Checkout({ catalogStatus, onRetryCatalog }) {
     body = (
       <>
         {notice && <AuthAlert tone={notice.tone ?? 'success'} autoFocus>{notice.message}</AuthAlert>}
+        {pendingOperation && (
+          <section className="checkout-recovery" aria-labelledby="checkout-recovery-title">
+            <h2 id="checkout-recovery-title">Pedido pendente de confirmação</h2>
+            <p className="account-pending">
+              Há uma tentativa de pedido salva neste navegador. O carrinho foi
+              mantido; verifique a confirmação antes de tentar novamente.
+            </p>
+            <div className="account-actions">
+              <button
+                className="account-secondary"
+                type="button"
+                onClick={resumePendingOrder}
+                disabled={orderSubmission.phase === 'submitting'}
+              >
+                {orderSubmission.phase === 'submitting' && orderSubmission.recovery
+                  ? 'Verificando…'
+                  : 'Verificar pedido pendente'}
+              </button>
+            </div>
+          </section>
+        )}
         {client.profile === null ? (
           <ConfirmProfile
             key={client.user?.id}
@@ -1114,6 +1446,9 @@ export default function Checkout({ catalogStatus, onRetryCatalog }) {
             onEditProfile={editProfileFromReview}
             onEditAddress={editAddressFromReview}
             onBackToCart={backToCart}
+            onConfirmOrder={confirmOrder}
+            canConfirmOrder={canConfirmOrder}
+            orderSubmission={orderSubmission}
           />
         ) : (
           <>
@@ -1268,7 +1603,7 @@ export default function Checkout({ catalogStatus, onRetryCatalog }) {
   return (
     <ClientPageLayout
       title="Checkout"
-      intro="Confira os dados, os itens e calcule o frete estimado. Pedido e pagamento ainda não estão disponíveis."
+      intro="Confira os dados, os itens e calcule o frete. A confirmação cria um pedido local Aguardando pagamento; o pagamento ainda não está disponível."
       view={view}
       error={client.error}
       onRetry={client.retry}

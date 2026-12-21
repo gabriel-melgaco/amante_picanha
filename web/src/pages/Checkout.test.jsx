@@ -1,7 +1,7 @@
 import { StrictMode, useState } from 'react'
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
+import { MemoryRouter, Route, Routes, useLocation, useParams } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import AccountPanel from '../components/AccountPanel.jsx'
 import Checkout, { CheckoutRedirect } from './Checkout.jsx'
@@ -39,6 +39,16 @@ vi.mock('../api/shippingQuotes.js', () => ({
   fetchShippingQuote: vi.fn(),
 }))
 
+vi.mock('../api/orders.js', () => ({
+  createOrder: vi.fn(),
+  fetchOrders: vi.fn(),
+  fetchOrder: vi.fn(),
+  cancelOrder: vi.fn(),
+  fetchManagedOrders: vi.fn(),
+  fetchManagedOrder: vi.fn(),
+  cancelManagedOrder: vi.fn(),
+}))
+
 import {
   createAddress,
   fetchAddress,
@@ -51,7 +61,9 @@ import {
   updateClientProfile,
 } from '../api/clients.js'
 import { calculateShippingQuote } from '../api/shippingQuotes.js'
+import { createOrder } from '../api/orders.js'
 import { CLIENTS_CHANGED_EVENT } from '../lib/clientEvents.js'
+import { ORDER_INTENT_KEY, saveOrderIntent } from '../lib/orderIntent.js'
 
 const PRODUCT = {
   id: 1,
@@ -156,6 +168,7 @@ function makeCart(quantities = { [PRODUCT.slug]: 2 }, overrides = {}) {
     addListing: vi.fn(),
     changeListing: vi.fn(),
     removeListing: vi.fn(),
+    clearListingCart: vi.fn(),
     removeLegacyMock: vi.fn(),
     removeLegacyListing: vi.fn(),
     retryListingItems: vi.fn(),
@@ -225,6 +238,17 @@ function listResponse(results, page = 1, hasMore = false) {
   }
 }
 
+function OrderDetailProbe() {
+  const { orderId } = useParams()
+  const location = useLocation()
+  return (
+    <p>
+      Detalhe do pedido {orderId}
+      <span data-testid="order-detail-path">{location.pathname}</span>
+    </p>
+  )
+}
+
 function pageTree(props, onRetryCatalog) {
   return (
     <MemoryRouter initialEntries={['/checkout']}>
@@ -244,6 +268,7 @@ function pageTree(props, onRetryCatalog) {
         <Route path="/account/login" element={<p>Tela de entrar</p>} />
         <Route path="/account/signup" element={<p>Criar conta</p>} />
         <Route path="/account/verify-email" element={<p>Confirmar e-mail</p>} />
+        <Route path="/account/orders/:orderId" element={<OrderDetailProbe />} />
       </Routes>
     </MemoryRouter>
   )
@@ -338,6 +363,7 @@ beforeEach(() => {
   vi.resetAllMocks()
   clearCheckoutIntent()
   sessionStorage.clear()
+  localStorage.removeItem(ORDER_INTENT_KEY)
   auth = {
     status: 'authenticated',
     user: {
@@ -393,6 +419,14 @@ beforeEach(() => {
         custom_delivery_time: 4,
         total_estimated: '220.00',
       }],
+    },
+  })
+  createOrder.mockResolvedValue({
+    kind: 'ok',
+    status: 201,
+    replayed: false,
+    order: {
+      order_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
     },
   })
 })
@@ -601,13 +635,13 @@ describe('Checkout review', () => {
     expect(screen.getByText(/Avenida Exemplo/)).toBeInTheDocument()
     expect(screen.getByText(/Faca Teste/)).toBeInTheDocument()
     expect(screen.getByText('2 un.')).toBeInTheDocument()
-    expect(screen.getByText('A compra ainda não foi realizada.')).toBeInTheDocument()
+    expect(screen.getByText('A compra ainda não foi paga.')).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'Frete' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Calcular frete' })).toBeEnabled()
     expect(screen.getByRole('button', { name: 'Editar dados' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Editar endereço' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Voltar ao carrinho' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Finalizar compra' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Confirmar pedido' })).toBeDisabled()
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Dados revisados' })).toHaveFocus())
   })
 
@@ -1090,11 +1124,11 @@ describe('Checkout review', () => {
       screen.getByText('Em breve: o pagamento será processado pelo Mercado Pago.'),
     ).toBeInTheDocument()
 
-    const finalize = screen.getByRole('button', { name: 'Finalizar compra' })
+    const finalize = screen.getByRole('button', { name: 'Confirmar pedido' })
     expect(finalize).toBeDisabled()
     expect(finalize).toHaveAttribute('aria-describedby', 'checkout-finalize-note')
     expect(document.getElementById('checkout-finalize-note')).toHaveTextContent(
-      'Cotação apenas: pedidos e pagamento ainda indisponíveis. Nenhum pedido foi criado nem cobrado.',
+      'Calcule o frete e escolha um serviço para confirmar o pedido. O pagamento ainda não está disponível.',
     )
 
     const requests = [
@@ -1710,14 +1744,14 @@ describe('Checkout shipping quote', () => {
     expect(radios[1]).not.toBeChecked()
     expect(screen.getByText('Total estimado').parentElement).toHaveTextContent('R$ 220,00')
     expect(screen.getByText(/Frete \(Correios — PAC\)/).parentElement).toHaveTextContent('R$ 20,00')
-    expect(screen.getByText(/Estimativa sujeita a nova confirmação na Fase 4/)).toBeInTheDocument()
+    expect(screen.getByText(/O frete será recotado ao confirmar/)).toBeInTheDocument()
 
-    const finalize = screen.getByRole('button', { name: 'Finalizar compra' })
-    expect(finalize).toBeDisabled()
+    const finalize = screen.getByRole('button', { name: 'Confirmar pedido' })
+    expect(finalize).toBeEnabled()
     expect(document.getElementById('checkout-finalize-note')).toHaveTextContent(
-      'Cotação apenas: pedidos e pagamento ainda indisponíveis. Nenhum pedido foi criado nem cobrado.',
+      'O pedido será criado como Aguardando pagamento.',
     )
-    await user.click(finalize)
+    expect(createOrder).not.toHaveBeenCalled()
     expect(calculateShippingQuote).toHaveBeenCalledTimes(1)
 
     await user.click(radios[1])
@@ -1802,7 +1836,7 @@ describe('Checkout shipping quote', () => {
     })
     expect(await screen.findByRole('alert')).toHaveTextContent(/reautorizada/)
     expect(screen.getByText(/Faca Teste/)).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Finalizar compra' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Confirmar pedido' })).toBeDisabled()
     expect(screen.queryByRole('radio')).not.toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: 'Tentar calcular novamente' }))
@@ -1913,7 +1947,7 @@ describe('Checkout shipping quote', () => {
     )
     expect(screen.queryByRole('radio')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Calcular frete novamente' })).toBeEnabled()
-    expect(screen.getByRole('button', { name: 'Finalizar compra' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Confirmar pedido' })).toBeDisabled()
   })
 
   it('blocks legacy mock and v1 carts from quoting', async () => {
@@ -1922,5 +1956,234 @@ describe('Checkout shipping quote', () => {
     expect(await screen.findByRole('heading', { name: 'Há itens antigos no carrinho' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Calcular frete' })).not.toBeInTheDocument()
     expect(calculateShippingQuote).not.toHaveBeenCalled()
+  })
+})
+
+describe('Checkout order confirmation', () => {
+  const CONFIRM_QUOTE_ID = '123e4567-e89b-12d3-a456-426614174000'
+  const ORDER_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+
+  async function prepareConfirmableCart(user) {
+    fetchAddresses.mockResolvedValue(listResponse([HOME]))
+    renderPage()
+    await screen.findByRole('button', { name: 'Selecionar endereço Casa' })
+    await selectAddress(user)
+    await requestReview(user)
+    await screen.findByRole('heading', { name: 'Dados revisados' })
+    expect(screen.getByRole('button', { name: 'Confirmar pedido' })).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: 'Calcular frete' }))
+    await screen.findByText(/Correios — PAC/)
+    expect(screen.getByRole('button', { name: 'Confirmar pedido' })).toBeDisabled()
+    await user.click(screen.getAllByRole('radio')[0])
+    expect(screen.getByRole('button', { name: 'Confirmar pedido' })).toBeEnabled()
+  }
+
+  function changedQuote() {
+    return {
+      quote_id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      expires_at: '2099-01-01T12:00:00+00:00',
+      subtotal: '200.00',
+      options: [{
+        service_id: 20,
+        company_name: 'Jadlog',
+        service_name: '.Package',
+        custom_price: '25.00',
+        custom_delivery_time: 6,
+        total_estimated: '225.00',
+      }],
+    }
+  }
+
+  it('persists intent before POST, confirms once, clears only v2 cart and navigates to own detail', async () => {
+    const user = userEvent.setup()
+    let storedBeforePost = null
+    createOrder.mockImplementationOnce(async () => {
+      storedBeforePost = JSON.parse(localStorage.getItem(ORDER_INTENT_KEY))
+      return {
+        kind: 'ok',
+        status: 201,
+        replayed: false,
+        order: { order_id: ORDER_ID },
+      }
+    })
+    await prepareConfirmableCart(user)
+
+    await user.click(screen.getByRole('button', { name: 'Confirmar pedido' }))
+
+    expect(await screen.findByText(/Detalhe do pedido/)).toBeInTheDocument()
+    expect(screen.getByTestId('order-detail-path')).toHaveTextContent(
+      `/account/orders/${ORDER_ID}`,
+    )
+    expect(createOrder).toHaveBeenCalledTimes(1)
+    const payload = createOrder.mock.calls[0][0]
+    expect(payload.quote_id).toBe(CONFIRM_QUOTE_ID)
+    expect(payload.service_id).toBe(10)
+    expect(payload.operation_id).toMatch(/^[0-9a-f-]{36}$/i)
+    expect(Object.keys(payload).sort()).toEqual([
+      'operation_id',
+      'quote_id',
+      'service_id',
+    ])
+    expect(storedBeforePost).toEqual({
+      version: 1,
+      userId: 1,
+      quote_id: CONFIRM_QUOTE_ID,
+      service_id: 10,
+      operation_id: payload.operation_id,
+    })
+    expect(localStorage.getItem(ORDER_INTENT_KEY)).toBeNull()
+    expect(cart.clearListingCart).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('button', { name: /pagar/i })).not.toBeInTheDocument()
+  })
+
+  it('blocks double confirmation while the request is pending', async () => {
+    const user = userEvent.setup()
+    const pending = deferred()
+    createOrder.mockReturnValueOnce(pending.promise)
+    await prepareConfirmableCart(user)
+
+    const button = screen.getByRole('button', { name: 'Confirmar pedido' })
+    await user.click(button)
+    expect(createOrder).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('button', { name: 'Confirmando pedido…' })).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: 'Confirmando pedido…' }))
+    expect(createOrder).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      pending.resolve({
+        kind: 'ok',
+        status: 201,
+        replayed: false,
+        order: { order_id: ORDER_ID },
+      })
+      await pending.promise
+    })
+    expect(await screen.findByText(/Detalhe do pedido/)).toBeInTheDocument()
+    expect(cart.clearListingCart).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps cart and pending operation on an uncertain response and retries the same operation_id', async () => {
+    const user = userEvent.setup()
+    createOrder
+      .mockResolvedValueOnce({ kind: 'timeout', status: 0 })
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        status: 201,
+        replayed: false,
+        order: { order_id: ORDER_ID },
+      })
+    await prepareConfirmableCart(user)
+
+    await user.click(screen.getByRole('button', { name: 'Confirmar pedido' }))
+    const firstPayload = createOrder.mock.calls[0][0]
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      /Não foi possível confirmar se o pedido foi criado/,
+    )
+    expect(cart.clearListingCart).not.toHaveBeenCalled()
+    expect(screen.getByText(/Faca Teste/)).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Pedido pendente de confirmação' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Verificar pedido pendente' })).toBeEnabled()
+    expect(JSON.parse(localStorage.getItem(ORDER_INTENT_KEY)).operation_id).toBe(
+      firstPayload.operation_id,
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Tentar confirmar novamente' }))
+    expect(createOrder).toHaveBeenCalledTimes(2)
+    expect(createOrder.mock.calls[1][0]).toEqual(firstPayload)
+    expect(await screen.findByText(/Detalhe do pedido/)).toBeInTheDocument()
+    expect(cart.clearListingCart).toHaveBeenCalledTimes(1)
+    expect(localStorage.getItem(ORDER_INTENT_KEY)).toBeNull()
+  })
+
+  it('recovers a persisted pending intent after reload using the original operation_id', async () => {
+    const user = userEvent.setup()
+    const persisted = saveOrderIntent({
+      userId: 1,
+      quoteId: CONFIRM_QUOTE_ID,
+      serviceId: 10,
+      operationId: '11111111-1111-4111-8111-111111111111',
+    })
+    expect(persisted).not.toBeNull()
+    fetchAddresses.mockResolvedValue(listResponse([HOME]))
+    renderPage()
+
+    expect(await screen.findByRole('heading', { name: 'Pedido pendente de confirmação' })).toBeInTheDocument()
+    expect(cart.listingItems).toHaveLength(1)
+    expect(cart.clearListingCart).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('button', { name: 'Verificar pedido pendente' }))
+
+    expect(createOrder).toHaveBeenCalledWith({
+      quote_id: CONFIRM_QUOTE_ID,
+      service_id: 10,
+      operation_id: '11111111-1111-4111-8111-111111111111',
+    }, expect.anything())
+    expect(await screen.findByText(/Detalhe do pedido/)).toBeInTheDocument()
+    expect(cart.clearListingCart).toHaveBeenCalledTimes(1)
+    expect(localStorage.getItem(ORDER_INTENT_KEY)).toBeNull()
+  })
+
+  it('on shipping_quote_changed clears selection, shows the new quote and never auto-submits', async () => {
+    const user = userEvent.setup()
+    const newQuote = changedQuote()
+    createOrder
+      .mockResolvedValueOnce({
+        kind: 'quote_changed',
+        status: 409,
+        code: 'shipping_quote_changed',
+        detail: 'mudou',
+        quote: newQuote,
+      })
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        status: 201,
+        replayed: false,
+        order: { order_id: ORDER_ID },
+      })
+    await prepareConfirmableCart(user)
+    await user.click(screen.getByRole('button', { name: 'Confirmar pedido' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Os dados do frete mudaram. Escolha novamente uma opção e confirme o pedido.',
+    )
+    expect(createOrder).toHaveBeenCalledTimes(1)
+    const firstPayload = createOrder.mock.calls[0][0]
+    const radios = screen.getAllByRole('radio')
+    expect(radios).toHaveLength(1)
+    expect(radios[0]).not.toBeChecked()
+    expect(screen.getByText(/Jadlog — \.Package/)).toBeInTheDocument()
+    expect(screen.getByText(/R\$\s*25,00/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Confirmar pedido' })).toBeDisabled()
+    expect(cart.clearListingCart).not.toHaveBeenCalled()
+    expect(localStorage.getItem(ORDER_INTENT_KEY)).toBeNull()
+    expect(createOrder).toHaveBeenCalledTimes(1)
+
+    await user.click(screen.getAllByRole('radio')[0])
+    expect(screen.getByRole('button', { name: 'Confirmar pedido' })).toBeEnabled()
+    await user.click(screen.getByRole('button', { name: 'Confirmar pedido' }))
+    expect(createOrder).toHaveBeenCalledTimes(2)
+    const secondPayload = createOrder.mock.calls[1][0]
+    expect(secondPayload.quote_id).toBe(newQuote.quote_id)
+    expect(secondPayload.service_id).toBe(20)
+    expect(secondPayload.operation_id).not.toBe(firstPayload.operation_id)
+    expect(await screen.findByText(/Detalhe do pedido/)).toBeInTheDocument()
+  })
+
+  it('keeps the v2 cart on a definitive failure and shows a safe message', async () => {
+    const user = userEvent.setup()
+    createOrder.mockResolvedValueOnce({
+      kind: 'item_unavailable',
+      status: 409,
+      code: 'shipping_quote_item_unavailable',
+    })
+    await prepareConfirmableCart(user)
+    await user.click(screen.getByRole('button', { name: 'Confirmar pedido' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      /itens do carrinho ficaram indisponíveis/,
+    )
+    expect(cart.clearListingCart).not.toHaveBeenCalled()
+    expect(screen.getByText(/Faca Teste/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Confirmar pedido' })).toBeEnabled()
+    expect(localStorage.getItem(ORDER_INTENT_KEY)).toBeNull()
   })
 })

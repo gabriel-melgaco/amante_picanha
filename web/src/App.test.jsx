@@ -116,6 +116,21 @@ describe('App routes', () => {
     expect(await screen.findByRole('heading', { name: 'Entrar' })).toBeInTheDocument()
   })
 
+  it('redirects an anonymous /management/orders visit to the existing login', async () => {
+    renderApp('/management/orders')
+
+    expect(await screen.findByRole('heading', { name: 'Entrar' })).toBeInTheDocument()
+  })
+
+  it('renders the protected /account/orders login prompt without order data', async () => {
+    renderApp('/account/orders')
+
+    expect(await screen.findByRole('heading', { name: 'Meus pedidos' })).toBeInTheDocument()
+    expect(
+      within(screen.getByRole('main')).getByRole('link', { name: 'Entrar' }),
+    ).toHaveAttribute('href', '/account/login')
+  })
+
   it('renders the customer data route directly with a login offer when anonymous', async () => {
     renderApp('/account/customer')
 

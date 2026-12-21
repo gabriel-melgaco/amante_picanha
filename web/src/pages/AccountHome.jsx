@@ -126,6 +126,7 @@ export default function AccountHome() {
       <div className="account-links">
         <Link className="account-link" to="/account/customer">Dados para compra</Link>
         <Link className="account-link" to="/account/addresses">Meus endereços</Link>
+        <Link className="account-link" to="/account/orders">Meus pedidos</Link>
       </div>
       <GoogleLink />
       <div className="account-actions">

@@ -476,6 +476,9 @@ export function CartProvider({ products, productsLoaded, children }) {
         return current.filter(item => item.key !== key)
       })
     },
+    clearListingCart() {
+      setItems(current => (current.length === 0 ? current : []))
+    },
     removeLegacyMock(slug) {
       setQuantities(current => {
         if (!(slug in current)) return current

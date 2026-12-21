@@ -24,6 +24,8 @@ import Management from './pages/Management.jsx'
 import GoogleReturn from './pages/GoogleReturn.jsx'
 import Checkout, { CheckoutRedirect } from './pages/Checkout.jsx'
 import AccountPanel from './components/AccountPanel.jsx'
+import Orders from './pages/Orders.jsx'
+import OrderDetail from './pages/OrderDetail.jsx'
 
 export default function App() {
   const { products, status, retry } = useProducts()
@@ -103,6 +105,8 @@ export default function App() {
           <Route path="/account" element={<AccountHome />} />
           <Route path="/account/customer" element={<CustomerData />} />
           <Route path="/account/addresses" element={<Addresses />} />
+          <Route path="/account/orders" element={<Orders />} />
+          <Route path="/account/orders/:orderId" element={<OrderDetail />} />
           <Route
             path="/checkout"
             element={<Checkout catalogStatus={status} onRetryCatalog={retry} />}
@@ -113,6 +117,7 @@ export default function App() {
           <Route path="/management/products" element={<Management />} />
           <Route path="/management/listings" element={<Management />} />
           <Route path="/management/shipping" element={<Management />} />
+          <Route path="/management/orders" element={<Management />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
         <CartDialog status={status} onRetry={retry} />

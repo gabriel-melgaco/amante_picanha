@@ -891,3 +891,52 @@ body.dialog-open{overflow:hidden}
   .checkout-quote-option{padding:.65rem}
   .checkout-quote-summary p{justify-content:flex-start}
 }
+
+
+/* Phase 4: orders, recovery and admin order management */
+.checkout-recovery{margin:1rem 0;padding:1rem;border:1px solid var(--line);border-radius:.55rem;background:var(--surface)}
+.checkout-recovery h2{font-size:1rem;margin:0 0 .35rem}
+.checkout-recovery .account-actions{margin-top:.7rem}
+.orders-list{display:grid;gap:.85rem;margin:1rem 0 0;padding:0;list-style:none}
+.order-card{padding:.95rem;border:1px solid var(--line);border-radius:.6rem;background:rgba(21,34,46,.55)}
+.order-card-header,.order-detail-header{display:flex;flex-wrap:wrap;align-items:flex-start;justify-content:space-between;gap:.6rem}
+.order-card-header h2,.order-card-header h3,.order-detail-header h2{margin:0;font-size:1rem;overflow-wrap:anywhere}
+.order-status{display:inline-flex;align-items:center;min-height:28px;padding:.2rem .55rem;border:1px solid var(--line);border-radius:999px;font-size:.74rem;letter-spacing:.04em;color:var(--fg);white-space:nowrap}
+.order-status--awaiting_payment{border-color:rgba(134,189,232,.6);color:#b9dcf5}
+.order-status--cancelled,.order-status--expired{border-color:rgba(227,154,154,.55);color:#f6d2d2}
+.order-card-total{margin:.55rem 0 0}
+.order-card-meta,.order-detail-meta{color:var(--mut);font-size:.84rem;line-height:1.5}
+.order-card .account-link{display:inline-flex;align-items:center;min-height:44px}
+.orders-pagination{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.75rem;margin-top:1rem}
+.order-detail{display:grid;gap:1.1rem;margin-top:1rem;min-width:0}
+.order-detail-header h2{font-size:1.05rem}
+.order-detail-totals{display:grid;gap:.35rem;padding:.8rem;border:1px solid var(--line);border-radius:.55rem;background:var(--surface)}
+.order-detail-totals p{display:flex;justify-content:space-between;gap:.75rem;margin:0;color:var(--mut)}
+.order-detail-totals strong{color:var(--fg)}
+.order-detail-section{display:grid;gap:.5rem;min-width:0}
+.order-detail-section h3{margin:0;font-size:.95rem}
+.order-detail-items{display:grid;gap:.65rem;margin:0;padding:0;list-style:none}
+.order-detail-items>li{display:flex;flex-wrap:wrap;align-items:flex-start;justify-content:space-between;gap:.6rem;padding:.75rem;border:1px solid var(--line);border-radius:.5rem;background:rgba(21,34,46,.45)}
+.order-detail-items>li>div{display:grid;gap:.2rem;min-width:0}
+.order-detail-items small{display:block;color:var(--mut);font-size:.8rem;line-height:1.45;overflow-wrap:anywhere}
+.order-detail-components{display:grid;gap:.2rem;margin:.25rem 0 0;padding-left:1.1rem;color:var(--mut);font-size:.8rem;line-height:1.45}
+.order-detail-recipient{margin:0}
+.order-detail-address{display:grid;gap:.2rem;font-style:normal;color:var(--mut);line-height:1.5}
+.order-detail-address strong{color:var(--fg)}
+.order-timeline{display:grid;gap:.45rem;margin:0;padding:0;list-style:none}
+.order-timeline li{display:flex;flex-wrap:wrap;justify-content:space-between;gap:.5rem;padding-top:.4rem;border-top:1px solid var(--line);font-size:.86rem}
+.order-timeline span{color:var(--mut)}
+.order-admin-filters{display:flex;flex-wrap:wrap;align-items:flex-end;gap:.75rem;margin-top:1rem;padding:.9rem;border:1px solid var(--line);border-radius:.55rem;background:var(--surface)}
+.order-admin-filters>div{display:grid;gap:.3rem;min-width:0}
+.order-admin-filters label{font-size:.8rem;color:var(--mut)}
+.order-admin-filters input,.order-admin-filters select{min-height:44px;padding:.5rem .65rem;border:1px solid var(--line);border-radius:.45rem;background:#fff;color:var(--fg);font:inherit}
+.order-admin-filters .account-actions{margin-top:0}
+.order-admin-detail{display:grid;gap:1rem;margin-top:1rem;min-width:0}
+.order-admin-snapshots{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:.75rem}
+.order-admin-snapshots section{padding:.75rem;border:1px solid var(--line);border-radius:.5rem;background:var(--surface);min-width:0;overflow-wrap:anywhere}
+.order-admin-snapshots h4{margin:0 0 .4rem;font-size:.9rem}
+.order-admin-snapshots p,.order-admin-snapshots address{margin:.2rem 0;font-style:normal;line-height:1.5}
+@media(max-width:560px){
+  .order-detail-items>li{flex-direction:column}
+  .order-admin-filters{flex-direction:column;align-items:stretch}
+}

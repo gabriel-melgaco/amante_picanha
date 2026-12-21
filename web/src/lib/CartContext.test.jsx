@@ -177,6 +177,9 @@ function ListingCartProbe() {
       <button type="button" onClick={() => cart.retryListingItems()}>
         retry
       </button>
+      <button type="button" onClick={() => cart.clearListingCart()}>
+        clear-listing-cart
+      </button>
     </>
   )
 }
@@ -522,5 +525,29 @@ describe('CartProvider v2 cart', () => {
     })
     expect(screen.getByTestId('status')).toHaveTextContent('idle')
     expect(screen.getByTestId('lines')).toHaveTextContent('[]')
+  })
+
+  it('clears only confirmed v2 items and preserves legacy carts', async () => {
+    const user = userEvent.setup()
+    fetchPublicListingById.mockResolvedValue({ kind: 'ok', listing: SINGLE })
+    renderListingCart({
+      quantities: { 'old-slug': 1 },
+      legacyV1: [{
+        kind: 'single', slug: 'slug-v1', variantId: 2, quantity: 1,
+      }],
+      v2: [{ listingId: 10, kind: 'single', variantId: 3, quantity: 1, options: [] }],
+    })
+    await waitFor(() => expect(screen.getByTestId('status')).toHaveTextContent('ready'))
+
+    await user.click(screen.getByRole('button', { name: 'clear-listing-cart' }))
+
+    expect(screen.getByTestId('items')).toHaveTextContent('[]')
+    expect(screen.getByTestId('lines')).toHaveTextContent('[]')
+    expect(screen.getByTestId('legacy-quantities')).toHaveTextContent('old-slug')
+    expect(screen.getByTestId('legacy-v1')).toHaveTextContent('slug-v1')
+    expect(JSON.parse(localStorage.getItem(CART_V2_KEY))).toEqual({
+      version: 2,
+      items: [],
+    })
   })
 })

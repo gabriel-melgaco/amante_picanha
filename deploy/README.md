@@ -97,7 +97,7 @@ As variáveis `VITE_*` são gravadas no build. O deploy automático reconstrói
 `web` e `api` a partir do `.env` atual, sem copiar o arquivo para o contexto
 Docker (ele já está no `.dockerignore`).
 
-### Melhor Envio (Fases 2 e 3 — OAuth, catálogo e cotação)
+### Melhor Envio (Fases 2 a 4 — OAuth, catálogo, cotação e pedido local)
 
 A integração vem desligada por padrão (`MELHOR_ENVIO_ENABLED=false`): o
 projeto sobe normalmente e a tela `/management/shipping` mostra o card
@@ -150,11 +150,22 @@ desativado. Para habilitar:
 A Fase 3 expõe a cotação autenticada em `POST /api/shipping/quotes/` (com
 CSRF, limite de corpo, rate limit por usuário/IP e leitura proprietária em
 `GET /api/shipping/quotes/<id>/`) e mostra os serviços habilitados no
-pré-checkout. Ela ainda não cria pedidos nem reservas de estoque, não compra
-etiquetas e não implementa pagamento ou rastreamento. As variáveis opcionais
-`SHIPPING_QUOTE_API_MAX_BODY_BYTES`, `SHIPPING_QUOTE_RATE_LIMIT_USER`,
-`SHIPPING_QUOTE_RATE_LIMIT_IP` e `SHIPPING_QUOTE_RATE_WINDOW_SECONDS` ajustam
-os limites da cotação sem alterar os limites existentes.
+pré-checkout. As variáveis opcionais `SHIPPING_QUOTE_API_MAX_BODY_BYTES`,
+`SHIPPING_QUOTE_RATE_LIMIT_USER`, `SHIPPING_QUOTE_RATE_LIMIT_IP` e
+`SHIPPING_QUOTE_RATE_WINDOW_SECONDS` ajustam os limites da cotação sem alterar
+os limites existentes.
+
+A Fase 4 adiciona a confirmação explícita do pedido local em `POST /api/orders/`
+(somente `quote_id`, `service_id` e `operation_id`, com recontagem do frete e
+reserva temporária de estoque/limite comercial), leitura e cancelamento
+proprietários, e gestão administrativa em `/management/orders`. O pedido nasce
+como **Aguardando pagamento** e nunca é marcado como pago nesta fase; nenhum
+pagamento é cobrado, nenhuma etiqueta é comprada, nenhum movimento de saída de
+estoque é gravado e o carrinho do Melhor Envio não é usado. A tarefa periódica
+`orders.tasks.expire_pending_orders` (a cada 60 segundos, em lotes) expira
+reservas vencidas de forma idempotente. `ORDERS_API_MAX_BODY_BYTES`,
+`ORDERS_OPERATION_LEASE_SECONDS`, `ORDERS_OPERATION_WAIT_SECONDS` e
+`ORDERS_EXPIRY_BATCH_SIZE` são opcionais.
 
 ## Subir a aplicação (primeira instalação ou ensaio)
 

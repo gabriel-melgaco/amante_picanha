@@ -12,15 +12,17 @@ from shipping.tasks import (
 
 
 class TaskRegistrationTests(SimpleTestCase):
-    def test_only_phase_2_tasks_are_registered(self):
+    def test_approved_shipping_and_expiry_tasks_are_registered(self):
         self.assertIn("shipping.tasks.refresh_melhor_envio_token", app.tasks)
         self.assertIn("shipping.tasks.sync_melhor_envio_catalog", app.tasks)
+        self.assertIn("orders.tasks.expire_pending_orders", app.tasks)
         schedule = app.conf.beat_schedule
         self.assertEqual(
             {entry["task"] for entry in schedule.values()},
             {
                 "shipping.tasks.refresh_melhor_envio_token",
                 "shipping.tasks.sync_melhor_envio_catalog",
+                "orders.tasks.expire_pending_orders",
             },
         )
         for entry in schedule.values():

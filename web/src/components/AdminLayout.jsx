@@ -47,6 +47,15 @@ function ShippingIcon() {
   )
 }
 
+function OrdersIcon() {
+  return (
+    <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M6 3h12v18l-3-2-3 2-3-2-3 2V3Z" />
+      <path d="M9 8h6M9 12h6" />
+    </svg>
+  )
+}
+
 function MenuIcon() {
   return (
     <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
@@ -170,6 +179,15 @@ export default function AdminLayout({ user, section, children }) {
             >
               <ShippingIcon />
               Frete
+            </Link>
+            <p className="admin-nav-label">Operação</p>
+            <Link
+              to="/management/orders"
+              aria-current={section === 'orders' ? 'page' : undefined}
+              onClick={() => setMenuOpen(false)}
+            >
+              <OrdersIcon />
+              Pedidos
             </Link>
           </nav>
           <div className="admin-sidebar-footer">

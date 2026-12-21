@@ -5,9 +5,14 @@ from django.conf import settings
 from django.core.exceptions import RequestDataTooBig
 from django.http import JsonResponse
 from django.urls import reverse
+from django.utils import timezone
 
 from accounts.views import private_json
 from categories.selectors import category_node, path_label
+from orders.availability import (
+    reserved_commercial_by_listing_variant,
+    reserved_stock_by_variant,
+)
 from products.gallery import active_gallery_assets
 from products.http import image_payload, paginate
 from shipping.physical import (
@@ -332,15 +337,55 @@ def _public_gallery(owner, listing):
     ]
 
 
-def _public_variant(listing, entry):
+def reservation_maps_for_listings(listings, *, now=None):
+    now = now or timezone.now()
+    variant_ids = set()
+    listing_variant_ids = set()
+    for listing in listings:
+        for entry in listing.variants.all():
+            variant_ids.add(entry.variant_id)
+            listing_variant_ids.add(entry.pk)
+        for item in listing.kit_items.all():
+            variant_ids.add(item.variant_id)
+    return (
+        reserved_stock_by_variant(variant_ids, now=now),
+        reserved_commercial_by_listing_variant(
+            listing_variant_ids, now=now
+        ),
+    )
+
+
+def _public_variant(
+    listing,
+    entry,
+    *,
+    reserved_stock=None,
+    reserved_commercial=None,
+):
     variant = entry.variant
     if not variant.is_active or variant.base_price is None:
         return None
     base, offer, effective, percent = effective_pricing(
         variant.base_price, entry.offer_price
     )
-    limit_ok = entry.commercial_limit is None or entry.commercial_limit > 0
-    in_stock = variant.stock_quantity > 0 and limit_ok
+    if reserved_stock is None or reserved_commercial is None:
+        fallback_stock, fallback_commercial = reservation_maps_for_listings(
+            [listing]
+        )
+        if reserved_stock is None:
+            reserved_stock = fallback_stock
+        if reserved_commercial is None:
+            reserved_commercial = fallback_commercial
+    free_stock = variant.stock_quantity - reserved_stock.get(variant.pk, 0)
+    if entry.commercial_limit is None:
+        limit_ok = True
+    else:
+        limit_ok = (
+            entry.commercial_limit
+            - reserved_commercial.get(entry.pk, 0)
+            > 0
+        )
+    in_stock = free_stock > 0 and limit_ok
     profile_complete = has_complete_physical_profile(variant)
     sold_out = not in_stock
     available = in_stock and profile_complete
@@ -370,12 +415,29 @@ def _public_variant(listing, entry):
     }
 
 
-def public_variants(listing):
+def public_variants(
+    listing, *, reserved_stock=None, reserved_commercial=None
+):
+    if reserved_stock is None or reserved_commercial is None:
+        fallback_stock, fallback_commercial = reservation_maps_for_listings(
+            [listing]
+        )
+        if reserved_stock is None:
+            reserved_stock = fallback_stock
+        if reserved_commercial is None:
+            reserved_commercial = fallback_commercial
     entries = (entry for entry in listing.variants.all())
     return [
         payload
         for entry in entries
-        if (payload := _public_variant(listing, entry))
+        if (
+            payload := _public_variant(
+                listing,
+                entry,
+                reserved_stock=reserved_stock,
+                reserved_commercial=reserved_commercial,
+            )
+        )
     ]
 
 
@@ -458,13 +520,28 @@ def _public_product(listing, *, image=None, minimal=False, nodes=None):
 
 
 def serialize_public_summary(
-    listing, *, variants=None, category_nodes=None
+    listing,
+    *,
+    variants=None,
+    category_nodes=None,
+    reserved_stock=None,
+    reserved_commercial=None,
 ):
     if listing.kind == Listing.Kind.KIT:
         return serialize_public_kit_summary(
-            listing, category_nodes=category_nodes
+            listing,
+            category_nodes=category_nodes,
+            reserved_stock=reserved_stock,
         )
-    variants = variants if variants is not None else public_variants(listing)
+    variants = (
+        variants
+        if variants is not None
+        else public_variants(
+            listing,
+            reserved_stock=reserved_stock,
+            reserved_commercial=reserved_commercial,
+        )
+    )
     image = _listing_image(listing, variants)
     for item in variants:
         if item["image"] is None:
@@ -493,8 +570,12 @@ def serialize_public_summary(
     return payload
 
 
-def _public_kit_items(listing):
+def _public_kit_items(listing, *, reserved_stock=None):
     items = list(listing.kit_items.all())
+    if reserved_stock is None:
+        reserved_stock = reserved_stock_by_variant(
+            [item.variant_id for item in items]
+        )
     payload_items = []
     sold_out = not items
     normal_total = Decimal("0")
@@ -502,10 +583,13 @@ def _public_kit_items(listing):
     for item in items:
         variant = item.variant
         product = variant.product
+        free_stock = variant.stock_quantity - reserved_stock.get(
+            variant.pk, 0
+        )
         if (
             not variant.is_active
             or not product.is_active
-            or variant.stock_quantity < item.quantity
+            or free_stock < item.quantity
         ):
             sold_out = True
         if variant.base_price is None or variant.base_price <= 0:
@@ -545,8 +629,12 @@ def _kit_summary_prices(listing, normal_total):
     return _money(kit_price), _money(normal_total), _percent(percent)
 
 
-def serialize_public_kit_summary(listing, *, category_nodes=None):
-    items, sold_out, normal_total = _public_kit_items(listing)
+def serialize_public_kit_summary(
+    listing, *, category_nodes=None, reserved_stock=None
+):
+    items, sold_out, normal_total = _public_kit_items(
+        listing, reserved_stock=reserved_stock
+    )
     profile_complete = has_complete_physical_profile(listing)
     available = not sold_out and profile_complete
     unavailable_reason = None
@@ -587,10 +675,12 @@ def serialize_public_kit_summary(listing, *, category_nodes=None):
 
 
 def serialize_public_kit_detail(
-    listing, *, notice=None, category_nodes=None
+    listing, *, notice=None, category_nodes=None, reserved_stock=None
 ):
     payload = serialize_public_kit_summary(
-        listing, category_nodes=category_nodes
+        listing,
+        category_nodes=category_nodes,
+        reserved_stock=reserved_stock,
     )
     if notice is not None:
         payload["available"] = False
@@ -650,12 +740,26 @@ def serialize_public_historical(
     return payload
 
 
-def serialize_public_detail(listing, *, notice=None, category_nodes=None):
+def serialize_public_detail(
+    listing,
+    *,
+    notice=None,
+    category_nodes=None,
+    reserved_stock=None,
+    reserved_commercial=None,
+):
     if listing.kind == Listing.Kind.KIT:
         return serialize_public_kit_detail(
-            listing, notice=notice, category_nodes=category_nodes
+            listing,
+            notice=notice,
+            category_nodes=category_nodes,
+            reserved_stock=reserved_stock,
         )
-    variants = public_variants(listing)
+    variants = public_variants(
+        listing,
+        reserved_stock=reserved_stock,
+        reserved_commercial=reserved_commercial,
+    )
     if notice is not None:
         # A paused or historical campaign is never purchasable, even when
         # the physical stock is positive.
@@ -663,7 +767,11 @@ def serialize_public_detail(listing, *, notice=None, category_nodes=None):
             item["available"] = False
             item["unavailable_reason"] = "notice"
     payload = serialize_public_summary(
-        listing, variants=variants, category_nodes=category_nodes
+        listing,
+        variants=variants,
+        category_nodes=category_nodes,
+        reserved_stock=reserved_stock,
+        reserved_commercial=reserved_commercial,
     )
     payload["notice"] = notice
     payload["variants"] = variants
@@ -684,16 +792,32 @@ def serialize_public_detail(listing, *, notice=None, category_nodes=None):
     return payload
 
 
-def serialize_management_variant(entry):
+def serialize_management_variant(
+    entry, *, reserved_stock=None, reserved_commercial=None
+):
     variant = entry.variant
     base, offer, effective, percent = effective_pricing(
         variant.base_price, entry.offer_price
     )
-    limit_ok = entry.commercial_limit is None or entry.commercial_limit > 0
+    if reserved_stock is None:
+        reserved_stock = reserved_stock_by_variant([variant.pk])
+    if reserved_commercial is None:
+        reserved_commercial = reserved_commercial_by_listing_variant(
+            [entry.pk]
+        )
+    free_stock = variant.stock_quantity - reserved_stock.get(variant.pk, 0)
+    if entry.commercial_limit is None:
+        limit_ok = True
+    else:
+        limit_ok = (
+            entry.commercial_limit
+            - reserved_commercial.get(entry.pk, 0)
+            > 0
+        )
     available = (
         variant.is_active
         and variant.base_price is not None
-        and variant.stock_quantity > 0
+        and free_stock > 0
         and limit_ok
     )
     return {
@@ -715,8 +839,14 @@ def serialize_management_variant(entry):
     }
 
 
-def serialize_management_summary(listing):
-    variants = public_variants(listing)
+def serialize_management_summary(
+    listing, *, reserved_stock=None, reserved_commercial=None
+):
+    variants = public_variants(
+        listing,
+        reserved_stock=reserved_stock,
+        reserved_commercial=reserved_commercial,
+    )
     price_from, _, percent = _summary_prices(variants)
     return {
         "id": listing.pk,
@@ -747,9 +877,21 @@ def serialize_management_summary(listing):
 
 
 def serialize_management(listing):
-    payload = serialize_management_summary(listing)
+    reserved_stock, reserved_commercial = reservation_maps_for_listings(
+        [listing]
+    )
+    payload = serialize_management_summary(
+        listing,
+        reserved_stock=reserved_stock,
+        reserved_commercial=reserved_commercial,
+    )
     payload["variants"] = [
-        serialize_management_variant(entry) for entry in listing.variants.all()
+        serialize_management_variant(
+            entry,
+            reserved_stock=reserved_stock,
+            reserved_commercial=reserved_commercial,
+        )
+        for entry in listing.variants.all()
     ]
     payload["editable"] = listing.state == listing.State.DRAFT
     payload["operation_id"] = (

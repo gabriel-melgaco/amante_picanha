@@ -40,7 +40,7 @@ class CeleryConfigTests(SimpleTestCase):
         ):
             self.assertEqual(require_broker_url(), "redis://redis:6379/0")
 
-    def test_beat_schedule_contains_only_phase_2_melhor_envio_tasks(self):
+    def test_beat_schedule_contains_only_approved_maintenance_tasks(self):
         expected = {
             "melhor_envio_refresh_token": (
                 "shipping.tasks.refresh_melhor_envio_token",
@@ -49,6 +49,10 @@ class CeleryConfigTests(SimpleTestCase):
             "melhor_envio_sync_catalog": (
                 "shipping.tasks.sync_melhor_envio_catalog",
                 "melhor_envio_sync_catalog",
+            ),
+            "orders_expire_pending": (
+                "orders.tasks.expire_pending_orders",
+                "expire_pending_orders",
             ),
         }
         schedule = settings.CELERY_BEAT_SCHEDULE
@@ -74,22 +78,25 @@ class CeleryConfigTests(SimpleTestCase):
         self.assertEqual(scheduled_names, {
             "shipping.tasks.refresh_melhor_envio_token",
             "shipping.tasks.sync_melhor_envio_catalog",
+            "orders.tasks.expire_pending_orders",
         })
         for marker in (
             "quote",
             "calculate",
-            "order",
-            "reservation",
             "label",
             "tracking",
             "webhook",
             "checkout",
             "purchase",
+            "payment",
         ):
             self.assertFalse(
                 [name for name in registered if marker in name],
-                f"unexpected phase-3/4 task registered: {marker}",
+                f"unexpected out-of-scope task registered: {marker}",
             )
+        self.assertEqual(
+            schedule["orders_expire_pending"]["schedule"], 60.0
+        )
         # Refresh must happen every 6 hours; sync once a day.
         refresh_schedule = schedule["melhor_envio_refresh_token"]["schedule"]
         sync_schedule = schedule["melhor_envio_sync_catalog"]["schedule"]

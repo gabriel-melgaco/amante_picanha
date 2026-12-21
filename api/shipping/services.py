@@ -411,6 +411,7 @@ def list_dispatch_boxes(*, include_inactive=True):
 def create_dispatch_box(data):
     clean = _validate_box_changes(data, create=True)
     with transaction.atomic():
+        _lock_config()
         return DispatchBox.objects.create(**clean)
 
 
@@ -423,6 +424,7 @@ def update_dispatch_box(box_id, changes, expected_version):
             {"non_field_errors": ["Campo desconhecido."]}
         )
     with transaction.atomic():
+        _lock_config()
         box = DispatchBox.objects.select_for_update().filter(pk=box_id).first()
         if box is None:
             raise ShippingNotFound("shipping box not found")

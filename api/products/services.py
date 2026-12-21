@@ -611,12 +611,22 @@ def record_movement(
                 return existing, False
             raise OperationConflict("operation already used")
 
+        from orders.availability import reserved_stock_for_variant
+
         previous = variant.stock_quantity
+        reserved = reserved_stock_for_variant(
+            variant.pk, now=timezone.now()
+        )
+        available = max(previous - reserved, 0)
         if movement_type == StockMovement.Type.IN:
             delta = amount
         elif movement_type == StockMovement.Type.OUT:
+            if amount > available:
+                raise InsufficientStock(available)
             delta = -amount
         else:
+            if target < reserved:
+                raise InsufficientStock(available)
             delta = target - previous
 
         if delta == 0:
@@ -630,7 +640,7 @@ def record_movement(
             )
         resulting = previous + delta
         if resulting < 0:
-            raise InsufficientStock(previous)
+            raise InsufficientStock(available)
 
         try:
             with transaction.atomic():

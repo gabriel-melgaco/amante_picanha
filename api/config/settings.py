@@ -27,6 +27,7 @@ INSTALLED_APPS = [
     'shipping',
     'accounts',
     'clients',
+    'orders',
     'django.contrib.admin',
     'django.contrib.auth',
     'django.contrib.contenttypes',
@@ -118,6 +119,20 @@ SHIPPING_QUOTE_RATE_LIMIT_IP = int(
 )
 SHIPPING_QUOTE_RATE_WINDOW_SECONDS = int(
     os.environ.get('SHIPPING_QUOTE_RATE_WINDOW_SECONDS', '60')
+)
+# Local order creation API. Only quote_id, service_id and operation_id are
+# accepted; the limit is isolated from the other private JSON APIs.
+ORDERS_API_MAX_BODY_BYTES = int(
+    os.environ.get('ORDERS_API_MAX_BODY_BYTES', '16384')
+)
+ORDERS_OPERATION_LEASE_SECONDS = int(
+    os.environ.get('ORDERS_OPERATION_LEASE_SECONDS', '120')
+)
+ORDERS_OPERATION_WAIT_SECONDS = float(
+    os.environ.get('ORDERS_OPERATION_WAIT_SECONDS', '8')
+)
+ORDERS_EXPIRY_BATCH_SIZE = int(
+    os.environ.get('ORDERS_EXPIRY_BATCH_SIZE', '100')
 )
 # Product/variant image uploads are decoded by Pillow before being stored.
 PRODUCTS_IMAGE_MAX_BYTES = int(
@@ -369,6 +384,10 @@ CELERY_BEAT_SCHEDULE = {
     'melhor_envio_sync_catalog': {
         'task': 'shipping.tasks.sync_melhor_envio_catalog',
         'schedule': crontab(minute=15, hour=3),
+    },
+    'orders_expire_pending': {
+        'task': 'orders.tasks.expire_pending_orders',
+        'schedule': 60.0,
     },
 }
 

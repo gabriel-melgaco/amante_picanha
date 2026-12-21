@@ -14,6 +14,10 @@ from django.utils import timezone
 
 from categories.selectors import load_category_nodes
 from clients.services import review_checkout_selection
+from orders.availability import (
+    reserved_commercial_by_listing_variant,
+    reserved_stock_by_variant,
+)
 from listings.models import (
     Listing,
     ListingKitItem,
@@ -77,8 +81,64 @@ ITEM_FIELDS = frozenset(
 ITEM_ERRORS = {"items": ["Dados inválidos nos itens do carrinho."]}
 
 
+ADDRESS_SNAPSHOT_FIELDS = (
+    "label",
+    "postal_code",
+    "street",
+    "number",
+    "no_number",
+    "complement",
+    "district",
+    "city",
+    "state",
+)
+ORIGIN_SNAPSHOT_FIELDS = (
+    "sender_name",
+    "postal_code",
+    "street",
+    "number",
+    "complement",
+    "district",
+    "city",
+    "state",
+    "phone",
+    "email",
+)
+
+
 def _now():
     return timezone.now()
+
+
+def snapshot_address(address):
+    return {
+        field: getattr(address, field)
+        for field in ADDRESS_SNAPSHOT_FIELDS
+    }
+
+
+def snapshot_origin(origin):
+    return {
+        field: getattr(origin, field)
+        for field in ORIGIN_SNAPSHOT_FIELDS
+    }
+
+
+def snapshot_enabled_services(services):
+    return [
+        {
+            "service_id": service.external_id,
+            "company_id": service.company.external_id,
+            "service_name": sanitize_provider_text(service.name, 255)
+            or "Serviço",
+            "company_name": sanitize_provider_text(
+                service.company.name, 255
+            )
+            or "Transportadora",
+            "service_version": service.version,
+        }
+        for service in services
+    ]
 
 
 def _is_positive_int(value, *, maximum=2**31 - 1):
@@ -411,6 +471,12 @@ def _resolve_listing_line(line, listing, now, category_nodes):
             "entry": entry,
             "listing_variant": entry,
             "unit_price": effective.quantize(Decimal("0.01")),
+            "base_price": base.quantize(Decimal("0.01")),
+            "offer_price": (
+                offer.quantize(Decimal("0.01"))
+                if offer is not None
+                else None
+            ),
             "options": options,
             "physical_obj": physical_obj,
             "name": name,
@@ -650,6 +716,20 @@ def _composition_line(line):
             {"variant_id": item.variant_id, "quantity": item.quantity}
             for item in line["kit_items"]
         ]
+    else:
+        entry = line["listing_variant"]
+        payload.update(
+            {
+                "listing_variant_id": entry.pk,
+                "commercial_limit": entry.commercial_limit,
+                "base_price": format(line["base_price"], ".2f"),
+                "offer_price": (
+                    format(line["offer_price"], ".2f")
+                    if line["offer_price"] is not None
+                    else None
+                ),
+            }
+        )
     return payload
 
 
@@ -658,30 +738,35 @@ def _fingerprint(
     address_id,
     destination_postal_code,
     origin_postal_code,
+    address_snapshot,
+    origin_snapshot,
     composition,
     subtotal,
     local_boxes,
     packing_algorithm_version,
     packing_settings_version,
     quote_ttl_minutes,
+    enabled_services,
 ):
     payload = {
-        "version": 1,
+        "version": 2,
         "address_id": address_id,
         "destination_postal_code": destination_postal_code,
         "origin_postal_code": origin_postal_code,
+        "address_snapshot": address_snapshot,
+        "origin_snapshot": origin_snapshot,
         "composition": composition,
         "subtotal": format(subtotal, ".2f"),
         "local_boxes": local_boxes,
         "packing_algorithm_version": packing_algorithm_version,
         "packing_settings_version": packing_settings_version,
         "quote_ttl_minutes": quote_ttl_minutes,
+        "enabled_services": enabled_services,
     }
     encoded = json.dumps(
         payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False
     ).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
-
 
 def _resolve_items(lines, now):
     listings = {
@@ -704,12 +789,14 @@ def _resolve_items(lines, now):
             )
         )
     listing_variant_demand = {}
+    listing_variant_by_id = {}
     variant_demand = {}
     for line in resolved:
         if line["kind"] == "single":
-            key = (line["listing"].pk, line["variant"].pk)
-            listing_variant_demand[key] = (
-                listing_variant_demand.get(key, 0) + line["quantity"]
+            entry = line["listing_variant"]
+            listing_variant_by_id[entry.pk] = entry
+            listing_variant_demand[entry.pk] = (
+                listing_variant_demand.get(entry.pk, 0) + line["quantity"]
             )
             variant_demand[line["variant"].pk] = (
                 variant_demand.get(line["variant"].pk, 0) + line["quantity"]
@@ -720,14 +807,17 @@ def _resolve_items(lines, now):
                     variant_demand.get(item.variant_id, 0)
                     + line["quantity"] * item.quantity
                 )
-    for line in resolved:
-        if line["kind"] != "single":
+    reserved_commercial = reserved_commercial_by_listing_variant(
+        listing_variant_demand.keys(), now=now
+    )
+    for entry_id, demand in listing_variant_demand.items():
+        entry = listing_variant_by_id[entry_id]
+        if entry.commercial_limit is None:
             continue
-        entry = line["listing_variant"]
-        demand = listing_variant_demand[(line["listing"].pk, entry.variant_id)]
-        if entry.commercial_limit is not None and (
-            entry.commercial_limit <= 0 or demand > entry.commercial_limit
-        ):
+        free_limit = entry.commercial_limit - reserved_commercial.get(
+            entry_id, 0
+        )
+        if free_limit < demand:
             raise _item_unavailable()
     stocks = {
         row[0]: (row[1], row[2])
@@ -735,9 +825,15 @@ def _resolve_items(lines, now):
             "pk", "stock_quantity", "is_active"
         )
     }
+    reserved_stock = reserved_stock_by_variant(
+        variant_demand.keys(), now=now
+    )
     for variant_id, demand in variant_demand.items():
         stock = stocks.get(variant_id)
-        if stock is None or not stock[1] or stock[0] < demand:
+        if stock is None or not stock[1]:
+            raise _item_unavailable()
+        free_stock = stock[0] - reserved_stock.get(variant_id, 0)
+        if free_stock < demand:
             raise _item_unavailable()
     return resolved
 
@@ -779,11 +875,26 @@ def consume_quote_rate_limit(user_id, ip_address):
     _consume_rate_key(f"{RATE_IP_PREFIX}{ip_text}", ip_limit, window)
 
 
-def create_shipping_quote(user, data):
-    address_id, lines = parse_quote_payload(data)
+def build_packages_link(local_boxes, packages, subtotal):
+    provider_insured_total = sum(
+        (Decimal(item["insurance_value"]) for item in packages),
+        Decimal("0.00"),
+    ).quantize(Decimal("0.01"))
+    return {
+        "local_box_ids": [box["box_id"] for box in local_boxes],
+        "local_box_count": len(local_boxes),
+        "provider_package_count": len(packages),
+        "insured_total": format(subtotal, ".2f"),
+        "provider_insured_total": format(provider_insured_total, ".2f"),
+        "relation": "total_insurance_matches_quoted_volumes",
+    }
+
+
+def build_quote_state(user, address_id, lines, *, now=None):
+    """Resolve authoritative cart, packing and quote identity without HTTP."""
+    now = now or _now()
     review = review_checkout_selection(user, address_id)
     address = review.address
-    ensure_melhor_envio_quote_scope()
     origin = current_shipping_origin()
     if (
         origin is None
@@ -801,7 +912,6 @@ def create_shipping_quote(user, data):
 
     shipping_settings = get_shipping_settings()
     quote_ttl_minutes = max(1, int(shipping_settings.quote_ttl_minutes))
-    now = _now()
     resolved = _resolve_items(lines, now)
 
     try:
@@ -854,19 +964,64 @@ def create_shipping_quote(user, data):
             "shipping_quote_no_options",
             "Nenhuma opção de frete está disponível para este endereço.",
         )
+    address_snapshot = snapshot_address(address)
+    origin_snapshot = snapshot_origin(origin)
+    enabled_service_snapshot = snapshot_enabled_services(enabled_services)
+    fingerprint = _fingerprint(
+        address_id=address.pk,
+        destination_postal_code=address.postal_code,
+        origin_postal_code=origin.postal_code,
+        address_snapshot=address_snapshot,
+        origin_snapshot=origin_snapshot,
+        composition=composition,
+        subtotal=subtotal,
+        local_boxes=local_boxes,
+        packing_algorithm_version=plan.algorithm_version,
+        packing_settings_version=shipping_settings.version,
+        quote_ttl_minutes=quote_ttl_minutes,
+        enabled_services=enabled_service_snapshot,
+    )
+    return {
+        "user": user,
+        "address": address,
+        "origin": origin,
+        "shipping_settings": shipping_settings,
+        "quote_ttl_minutes": quote_ttl_minutes,
+        "now": now,
+        "resolved": resolved,
+        "plan": plan,
+        "subtotal": subtotal,
+        "composition": composition,
+        "local_boxes": local_boxes,
+        "payload_volumes": payload_volumes,
+        "enabled_services": enabled_services,
+        "enabled_service_snapshot": enabled_service_snapshot,
+        "address_snapshot": address_snapshot,
+        "origin_snapshot": origin_snapshot,
+        "fingerprint": fingerprint,
+        "packing_algorithm_version": plan.algorithm_version,
+        "packing_settings_version": shipping_settings.version,
+    }
+
+
+def build_quote_candidate(user, address_id, lines, *, now=None):
+    """Build and re-quote current state; provider call stays transaction-free."""
+    ensure_melhor_envio_quote_scope()
+    state = build_quote_state(user, address_id, lines, now=now)
     payload = {
-        "from": {"postal_code": origin.postal_code},
-        "to": {"postal_code": address.postal_code},
-        "volumes": payload_volumes,
+        "from": {"postal_code": state["origin"].postal_code},
+        "to": {"postal_code": state["address"].postal_code},
+        "volumes": state["payload_volumes"],
         "options": {"receipt": False, "own_hand": False},
         "services": ",".join(
-            str(service.external_id) for service in enabled_services
+            str(service.external_id)
+            for service in state["enabled_services"]
         ),
     }
     raw_services = calculate_melhor_envio_shipping(payload)
     try:
         parsed_services = parse_shipping_quote_response(
-            raw_services, expected_insurance=subtotal
+            raw_services, expected_insurance=state["subtotal"]
         )
     except MelhorEnvioInvalidResponse:
         raise MelhorEnvioDomainError(
@@ -875,7 +1030,8 @@ def create_shipping_quote(user, data):
             status=502,
         ) from None
     enabled_by_id = {
-        service.external_id: service for service in enabled_services
+        service.external_id: service
+        for service in state["enabled_services"]
     }
     allowed = []
     for parsed in parsed_services:
@@ -900,75 +1056,179 @@ def create_shipping_quote(user, data):
             pair[0].service_id,
         )
     )
-    fingerprint = _fingerprint(
-        address_id=address.pk,
-        destination_postal_code=address.postal_code,
-        origin_postal_code=origin.postal_code,
-        composition=composition,
-        subtotal=subtotal,
-        local_boxes=local_boxes,
-        packing_algorithm_version=plan.algorithm_version,
-        packing_settings_version=shipping_settings.version,
-        quote_ttl_minutes=quote_ttl_minutes,
+    state["allowed"] = allowed
+    return state
+
+
+def _snapshot_from_candidate_option(candidate, parsed, local):
+    packages = [dict(item) for item in parsed.packages]
+    return {
+        "service": local,
+        "service_id": local.pk,
+        "service_external_id": parsed.service_id,
+        "company_external_id": local.company.external_id,
+        "service_name": sanitize_provider_text(local.name, 255)
+        or "Serviço",
+        "company_name": sanitize_provider_text(
+            local.company.name, 255
+        )
+        or "Transportadora",
+        "custom_price": parsed.custom_price,
+        "original_price": parsed.original_price,
+        "custom_delivery_time": parsed.custom_delivery_time,
+        "original_delivery_time": parsed.original_delivery_time,
+        "provider_packages": packages,
+        "packages_link": build_packages_link(
+            candidate["local_boxes"], packages, candidate["subtotal"]
+        ),
+    }
+
+
+def candidate_option_snapshot(candidate, service_external_id):
+    for parsed, local in candidate.get("allowed", ()):
+        if parsed.service_id == service_external_id:
+            return _snapshot_from_candidate_option(
+                candidate, parsed, local
+            )
+    return None
+
+
+def candidate_has_same_contract(candidate, quote, service_external_id):
+    """Return (same, candidate_option_or_none) for an existing quote."""
+    if (
+        quote.fingerprint != candidate["fingerprint"]
+        or quote.subtotal != candidate["subtotal"]
+        or quote.composition != candidate["composition"]
+        or quote.local_boxes != candidate["local_boxes"]
+        or quote.packing_algorithm_version
+        != candidate["packing_algorithm_version"]
+        or quote.packing_settings_version
+        != candidate["packing_settings_version"]
+        or quote.destination_postal_code
+        != candidate["address"].postal_code
+        or quote.origin_postal_code != candidate["origin"].postal_code
+    ):
+        return False, candidate_option_snapshot(
+            candidate, service_external_id
+        )
+    option = candidate_option_snapshot(candidate, service_external_id)
+    if option is None:
+        return False, None
+    stored = quote.options.filter(
+        service_external_id=service_external_id
+    ).first()
+    if stored is None:
+        return False, option
+    matches = (
+        stored.service_id == option["service_id"]
+        and stored.company_external_id == option["company_external_id"]
+        and stored.service_name == option["service_name"]
+        and stored.company_name == option["company_name"]
+        and stored.custom_price == option["custom_price"]
+        and stored.original_price == option["original_price"]
+        and stored.custom_delivery_time == option["custom_delivery_time"]
+        and stored.original_delivery_time
+        == option["original_delivery_time"]
+        and stored.provider_packages == option["provider_packages"]
+        and stored.packages_link == option["packages_link"]
     )
-    persisted_at = _now()
-    expires_at = persisted_at + timedelta(minutes=quote_ttl_minutes)
+    return matches, option
+
+
+def persist_quote_candidate(candidate, *, now=None):
+    created_at = now or _now()
+    expires_at = created_at + timedelta(
+        minutes=candidate["quote_ttl_minutes"]
+    )
     with transaction.atomic():
         quote = ShippingQuote.objects.create(
-            user=user,
-            address=address,
-            destination_postal_code=address.postal_code,
-            origin_postal_code=origin.postal_code,
-            composition=composition,
-            fingerprint=fingerprint,
-            subtotal=subtotal,
-            packing_algorithm_version=plan.algorithm_version,
-            packing_settings_version=shipping_settings.version,
-            local_boxes=local_boxes,
-            created_at=persisted_at,
+            user=candidate["user"],
+            address=candidate["address"],
+            destination_postal_code=candidate["address"].postal_code,
+            origin_postal_code=candidate["origin"].postal_code,
+            composition=candidate["composition"],
+            fingerprint=candidate["fingerprint"],
+            subtotal=candidate["subtotal"],
+            packing_algorithm_version=candidate["packing_algorithm_version"],
+            packing_settings_version=candidate["packing_settings_version"],
+            local_boxes=candidate["local_boxes"],
+            created_at=created_at,
             expires_at=expires_at,
         )
         option_rows = []
-        for parsed, local in allowed:
-            packages = [dict(item) for item in parsed.packages]
-            provider_insured_total = sum(
-                (Decimal(item["insurance_value"]) for item in packages),
-                Decimal("0.00"),
-            ).quantize(Decimal("0.01"))
-            packages_link = {
-                "local_box_ids": [box["box_id"] for box in local_boxes],
-                "local_box_count": len(local_boxes),
-                "provider_package_count": len(packages),
-                "insured_total": format(subtotal, ".2f"),
-                "provider_insured_total": format(
-                    provider_insured_total, ".2f"
-                ),
-                "relation": "total_insurance_matches_quoted_volumes",
-            }
+        for parsed, local in candidate["allowed"]:
+            option = _snapshot_from_candidate_option(
+                candidate, parsed, local
+            )
             option_rows.append(
                 ShippingQuoteOption(
                     quote=quote,
                     service=local,
-                    service_external_id=local.external_id,
-                    company_external_id=local.company.external_id,
-                    service_name=sanitize_provider_text(local.name, 255)
-                    or "Serviço",
-                    company_name=sanitize_provider_text(
-                        local.company.name, 255
-                    )
-                    or "Transportadora",
-                    custom_price=parsed.custom_price,
-                    original_price=parsed.original_price,
-                    custom_delivery_time=parsed.custom_delivery_time,
-                    original_delivery_time=parsed.original_delivery_time,
-                    provider_packages=packages,
-                    packages_link=packages_link,
-                    created_at=persisted_at,
+                    service_external_id=option["service_external_id"],
+                    company_external_id=option["company_external_id"],
+                    service_name=option["service_name"],
+                    company_name=option["company_name"],
+                    custom_price=option["custom_price"],
+                    original_price=option["original_price"],
+                    custom_delivery_time=option["custom_delivery_time"],
+                    original_delivery_time=option["original_delivery_time"],
+                    provider_packages=option["provider_packages"],
+                    packages_link=option["packages_link"],
+                    created_at=created_at,
                 )
             )
         ShippingQuoteOption.objects.bulk_create(option_rows)
     return quote
 
+
+def create_shipping_quote(user, data):
+    address_id, lines = parse_quote_payload(data)
+    candidate = build_quote_candidate(
+        user, address_id, lines, now=_now()
+    )
+    return persist_quote_candidate(candidate)
+
+
+def quote_items_payload(quote):
+    """Reconstruct the canonical client items stored in a quote composition."""
+    if not isinstance(quote.composition, list) or not quote.composition:
+        raise ValueError("Invalid quote composition.")
+    items = []
+    for line in quote.composition:
+        if not isinstance(line, dict):
+            raise ValueError("Invalid quote line.")
+        kind = line.get("kind")
+        item = {
+            "listing_id": line.get("listing_id"),
+            "kind": kind,
+            "quantity": line.get("quantity"),
+            "options": [],
+        }
+        if kind == "single":
+            item["variant_id"] = line.get("variant_id")
+        elif kind != "kit":
+            raise ValueError("Invalid quote kind.")
+        for option in line.get("options", []):
+            if not isinstance(option, dict):
+                raise ValueError("Invalid quote option.")
+            if option.get("kind") == "single_choice":
+                item["options"].append(
+                    {
+                        "option_id": option.get("option_id"),
+                        "choice_id": option.get("choice_id"),
+                    }
+                )
+            elif option.get("kind") == "free_text":
+                item["options"].append(
+                    {
+                        "option_id": option.get("option_id"),
+                        "text": option.get("text"),
+                    }
+                )
+            else:
+                raise ValueError("Invalid quote option kind.")
+        items.append(item)
+    return items
 
 def get_owned_quote(user, quote_id):
     if isinstance(quote_id, str):

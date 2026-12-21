@@ -9,6 +9,7 @@ import ManagementCategories from './ManagementCategories.jsx'
 import ManagementListings from './ManagementListings.jsx'
 import ManagementProducts from './ManagementProducts.jsx'
 import ManagementShipping from './ManagementShipping.jsx'
+import ManagementOrders from './ManagementOrders.jsx'
 
 function VerificationMessage() {
   return (
@@ -34,6 +35,7 @@ export default function Management() {
   const showProducts = normalizedPath === '/management/products'
   const showListings = normalizedPath === '/management/listings'
   const showShipping = normalizedPath === '/management/shipping'
+  const showOrders = normalizedPath === '/management/orders'
   const [access, setAccess] = useState({ state: 'loading', key: null })
   const [attempt, setAttempt] = useState(0)
   const [pending, setPending] = useState(false)
@@ -252,7 +254,9 @@ export default function Management() {
               ? 'listings'
               : showShipping
                 ? 'shipping'
-                : 'overview'
+                : showOrders
+                  ? 'orders'
+                  : 'overview'
       }
     >
       {showCategories ? (
@@ -264,6 +268,8 @@ export default function Management() {
         <ManagementListings key={accessKey} />
       ) : showShipping ? (
         <ManagementShipping key={accessKey} />
+      ) : showOrders ? (
+        <ManagementOrders key={accessKey} />
       ) : (
         <section className="admin-overview" aria-labelledby="admin-overview-title">
           <p className="eyebrow">Painel administrativo</p>
@@ -282,6 +288,9 @@ export default function Management() {
             </Link>
             <Link className="account-submit account-submit--link" to="/management/listings">
               Gerenciar anúncios
+            </Link>
+            <Link className="account-submit account-submit--link" to="/management/orders">
+              Gerenciar pedidos
             </Link>
           </div>
         </section>

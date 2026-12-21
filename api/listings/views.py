@@ -46,6 +46,7 @@ from .http import (
     serialize_management_kit,
     serialize_management_summary,
     serialize_operation,
+    reservation_maps_for_listings,
     serialize_public_detail,
     serialize_public_historical,
     serialize_public_summary,
@@ -1358,6 +1359,9 @@ class PublicListingListView(View):
             Listing.objects.filter(pk__in=exposed_ids).update(
                 exposed_at=now
             )
+        reserved_stock, reserved_commercial = reservation_maps_for_listings(
+            items, now=now
+        )
         return JsonResponse({
             "count": count,
             "page": page,
@@ -1365,7 +1369,10 @@ class PublicListingListView(View):
             "pages": pages,
             "results": [
                 serialize_public_summary(
-                    listing, category_nodes=nodes
+                    listing,
+                    category_nodes=nodes,
+                    reserved_stock=reserved_stock,
+                    reserved_commercial=reserved_commercial,
                 )
                 for listing in items
             ],
@@ -1459,10 +1466,17 @@ class PublicListingDetailView(View):
                     )
                 }
             )
+        reserved_stock, reserved_commercial = reservation_maps_for_listings(
+            [listing], now=now
+        )
         return JsonResponse(
             {
                 "listing": serialize_public_detail(
-                    listing, notice=notice, category_nodes=nodes
+                    listing,
+                    notice=notice,
+                    category_nodes=nodes,
+                    reserved_stock=reserved_stock,
+                    reserved_commercial=reserved_commercial,
                 )
             }
         )
@@ -1502,10 +1516,17 @@ class PublicListingDetailByIDView(View):
                     )
                 }
             )
+        reserved_stock, reserved_commercial = reservation_maps_for_listings(
+            [listing], now=now
+        )
         return JsonResponse(
             {
                 "listing": serialize_public_detail(
-                    listing, notice=notice, category_nodes=nodes
+                    listing,
+                    notice=notice,
+                    category_nodes=nodes,
+                    reserved_stock=reserved_stock,
+                    reserved_commercial=reserved_commercial,
                 )
             }
         )
