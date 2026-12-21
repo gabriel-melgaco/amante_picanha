@@ -6,18 +6,20 @@ import { Link, MemoryRouter, Route, Routes, useLocation } from 'react-router-dom
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import ListingDetail from './ListingDetail.jsx'
 import { CartProvider } from '../lib/CartContext.jsx'
-import { CART_LISTINGS_KEY } from '../lib/cart.js'
+import { CART_V2_KEY } from '../lib/cart.js'
 
 vi.mock('../api/listings.js', () => ({
   fetchPublicListing: vi.fn(),
+  fetchPublicListingById: vi.fn(),
 }))
 
-import { fetchPublicListing } from '../api/listings.js'
+import { fetchPublicListing, fetchPublicListingById } from '../api/listings.js'
 
 const styles = readFileSync(resolve(process.cwd(), 'src/styles.css'), 'utf8')
 
 function listing(overrides = {}) {
   return {
+    id: 10,
     slug: 'faca-heineken',
     notice: null,
     featured: true,
@@ -63,13 +65,18 @@ function listing(overrides = {}) {
     ],
     options: [
       {
+        id: 1,
         name: 'Tamanho',
         kind: 'single_choice',
-        required: true,
+        required: false,
         max_length: null,
-        choices: [{ label: 'Grande' }, { label: 'Média' }],
+        choices: [
+          { id: 11, label: 'Grande' },
+          { id: 12, label: 'Média' },
+        ],
       },
       {
+        id: 2,
         name: 'Observação',
         kind: 'free_text',
         required: false,
@@ -92,6 +99,7 @@ function HomeProbe() {
 
 function kitListing(overrides = {}) {
   return {
+    id: 20,
     kind: 'kit',
     slug: 'kit-churrasco',
     notice: null,
@@ -147,6 +155,11 @@ beforeEach(() => {
   vi.resetAllMocks()
   localStorage.clear()
   fetchPublicListing.mockResolvedValue({ kind: 'ok', listing: listing() })
+  fetchPublicListingById.mockImplementation(async id => (
+    id === 20
+      ? { kind: 'ok', listing: kitListing() }
+      : { kind: 'ok', listing: listing() }
+  ))
 })
 
 describe('ListingDetail', () => {
@@ -1002,16 +1015,18 @@ describe('ListingDetail gallery', () => {
     expect(screen.queryByText('Adicionado ao carrinho.')).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Abrir carrinho' })).not.toBeInTheDocument()
     await waitFor(() => {
-      expect(JSON.parse(localStorage.getItem(CART_LISTINGS_KEY))).toEqual([
-        { kind: 'single', slug: 'faca-heineken', variantId: 3, quantity: 1 },
-      ])
+      expect(JSON.parse(localStorage.getItem(CART_V2_KEY))).toEqual({
+        version: 2,
+        items: [{ listingId: 10, kind: 'single', variantId: 3, quantity: 1, options: [] }],
+      })
     })
 
     await user.click(add)
     await waitFor(() => {
-      expect(JSON.parse(localStorage.getItem(CART_LISTINGS_KEY))).toEqual([
-        { kind: 'single', slug: 'faca-heineken', variantId: 3, quantity: 2 },
-      ])
+      expect(JSON.parse(localStorage.getItem(CART_V2_KEY))).toEqual({
+        version: 2,
+        items: [{ listingId: 10, kind: 'single', variantId: 3, quantity: 2, options: [] }],
+      })
     })
 
     expect(screen.getByRole('button', { name: 'Adicionar ao carrinho' })).toBeDisabled()
@@ -1022,9 +1037,10 @@ describe('ListingDetail gallery', () => {
     )
 
     await user.click(add)
-    expect(JSON.parse(localStorage.getItem(CART_LISTINGS_KEY))).toEqual([
-      { kind: 'single', slug: 'faca-heineken', variantId: 3, quantity: 2 },
-    ])
+    expect(JSON.parse(localStorage.getItem(CART_V2_KEY))).toEqual({
+      version: 2,
+      items: [{ listingId: 10, kind: 'single', variantId: 3, quantity: 2, options: [] }],
+    })
   })
 
   it('adds the chosen quantity to the cart in one click', async () => {
@@ -1042,9 +1058,10 @@ describe('ListingDetail gallery', () => {
     await user.click(screen.getByRole('button', { name: 'Adicionar ao carrinho' }))
 
     await waitFor(() => {
-      expect(JSON.parse(localStorage.getItem(CART_LISTINGS_KEY))).toEqual([
-        { kind: 'single', slug: 'faca-heineken', variantId: 3, quantity: 2 },
-      ])
+      expect(JSON.parse(localStorage.getItem(CART_V2_KEY))).toEqual({
+        version: 2,
+        items: [{ listingId: 10, kind: 'single', variantId: 3, quantity: 2, options: [] }],
+      })
     })
     expect(screen.getByRole('button', { name: 'Adicionar ao carrinho' })).toBeDisabled()
   })
@@ -1085,9 +1102,10 @@ describe('ListingDetail gallery', () => {
     await user.click(add)
     expect(screen.queryByText('Adicionado ao carrinho.')).not.toBeInTheDocument()
     await waitFor(() => {
-      expect(JSON.parse(localStorage.getItem(CART_LISTINGS_KEY))).toEqual([
-        { kind: 'kit', slug: 'kit-churrasco', quantity: 3 },
-      ])
+      expect(JSON.parse(localStorage.getItem(CART_V2_KEY))).toEqual({
+        version: 2,
+        items: [{ listingId: 20, kind: 'kit', quantity: 3, options: [] }],
+      })
     })
     first.unmount()
 
@@ -1114,9 +1132,10 @@ describe('ListingDetail gallery', () => {
   })
 
   it('starts disabled when the stored quantity already reached the limit', async () => {
-    localStorage.setItem(CART_LISTINGS_KEY, JSON.stringify([
-      { kind: 'single', slug: 'faca-heineken', variantId: 3, quantity: 2 },
-    ]))
+    localStorage.setItem(CART_V2_KEY, JSON.stringify({
+      version: 2,
+      items: [{ listingId: 10, kind: 'single', variantId: 3, quantity: 2, options: [] }],
+    }))
     renderPage()
     await screen.findByRole('heading', { name: 'Faca Heineken' })
 
@@ -1129,4 +1148,139 @@ describe('ListingDetail gallery', () => {
     )
   })
 
+})
+
+
+describe('ListingDetail cart options v2', () => {
+  const optionedListing = () => listing({
+    variants: listing().variants.map(item => (
+      item.id === 3 ? { ...item, purchase_limit: 3 } : item
+    )),
+    options: [
+      {
+        id: 1,
+        name: 'Tamanho',
+        kind: 'single_choice',
+        required: true,
+        max_length: null,
+        choices: [
+          { id: 11, label: 'Grande' },
+          { id: 12, label: 'Média' },
+        ],
+      },
+      {
+        id: 2,
+        name: 'Observação',
+        kind: 'free_text',
+        required: false,
+        max_length: 20,
+        choices: [],
+      },
+    ],
+  })
+
+  it('validates required options before adding and shows an error without writing the cart', async () => {
+    const user = userEvent.setup()
+    const detail = optionedListing()
+    fetchPublicListing.mockResolvedValue({ kind: 'ok', listing: detail })
+    fetchPublicListingById.mockResolvedValue({ kind: 'ok', listing: detail })
+    renderPage()
+    await screen.findByRole('heading', { name: 'Faca Heineken' })
+
+    await user.click(screen.getByRole('button', { name: 'Adicionar ao carrinho' }))
+    expect(screen.getByRole('alert')).toHaveTextContent('Escolha uma opção para Tamanho.')
+    expect(screen.getByText(/Tamanho \(obrigatória\)/)).toBeInTheDocument()
+    expect(JSON.parse(localStorage.getItem(CART_V2_KEY))).toEqual({ version: 2, items: [] })
+  })
+
+  it('normalizes option text, persists canonical v2 refs and keeps different answers as separate lines', async () => {
+    const user = userEvent.setup()
+    const detail = optionedListing()
+    fetchPublicListing.mockResolvedValue({ kind: 'ok', listing: detail })
+    fetchPublicListingById.mockResolvedValue({ kind: 'ok', listing: detail })
+    renderPage()
+    await screen.findByRole('heading', { name: 'Faca Heineken' })
+
+    await user.click(screen.getByRole('radio', { name: 'Grande' }))
+    fireEvent.change(screen.getByLabelText('Observação'), {
+      target: { value: '  Prato   especial  ' },
+    })
+    await user.click(screen.getByRole('button', { name: 'Adicionar ao carrinho' }))
+    await waitFor(() => {
+      expect(JSON.parse(localStorage.getItem(CART_V2_KEY))).toEqual({
+        version: 2,
+        items: [{
+          listingId: 10,
+          kind: 'single',
+          variantId: 3,
+          quantity: 1,
+          options: [
+            { optionId: 1, choiceId: 11 },
+            { optionId: 2, text: 'Prato especial' },
+          ],
+        }],
+      })
+    })
+
+    await user.click(screen.getByRole('button', { name: 'Adicionar ao carrinho' }))
+    await user.click(screen.getByRole('radio', { name: 'Média' }))
+    await user.clear(screen.getByLabelText('Observação'))
+    await user.click(screen.getByRole('button', { name: 'Adicionar ao carrinho' }))
+    await waitFor(() => {
+      expect(JSON.parse(localStorage.getItem(CART_V2_KEY)).items).toEqual([
+        {
+          listingId: 10,
+          kind: 'single',
+          variantId: 3,
+          quantity: 2,
+          options: [
+            { optionId: 1, choiceId: 11 },
+            { optionId: 2, text: 'Prato especial' },
+          ],
+        },
+        {
+          listingId: 10,
+          kind: 'single',
+          variantId: 3,
+          quantity: 1,
+          options: [{ optionId: 1, choiceId: 12 }],
+        },
+      ])
+    })
+  })
+
+  it('rejects free text longer than the option limit', async () => {
+    const user = userEvent.setup()
+    const detail = listing({
+      options: [
+        {
+          id: 1,
+          name: 'Tamanho',
+          kind: 'single_choice',
+          required: false,
+          max_length: null,
+          choices: [{ id: 11, label: 'Grande' }],
+        },
+        {
+          id: 2,
+          name: 'Observação',
+          kind: 'free_text',
+          required: false,
+          max_length: 5,
+          choices: [],
+        },
+      ],
+    })
+    fetchPublicListing.mockResolvedValue({ kind: 'ok', listing: detail })
+    fetchPublicListingById.mockResolvedValue({ kind: 'ok', listing: detail })
+    renderPage()
+    await screen.findByRole('heading', { name: 'Faca Heineken' })
+
+    fireEvent.change(screen.getByLabelText('Observação'), {
+      target: { value: '123456' },
+    })
+    await user.click(screen.getByRole('button', { name: 'Adicionar ao carrinho' }))
+    expect(screen.getByRole('alert')).toHaveTextContent('Use no máximo 5 caracteres em Observação.')
+    expect(JSON.parse(localStorage.getItem(CART_V2_KEY))).toEqual({ version: 2, items: [] })
+  })
 })

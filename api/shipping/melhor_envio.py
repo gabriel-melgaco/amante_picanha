@@ -1,5 +1,6 @@
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from decimal import Decimal
 from email.utils import parsedate_to_datetime
 import json
 import re
@@ -8,6 +9,7 @@ from urllib.parse import urlencode, urlsplit
 import requests
 
 from .melhor_envio_config import (
+    CALCULATE_PATH,
     COMPANIES_PATH,
     DEFAULT_ACCESS_TOKEN_LIFETIME_SECONDS,
     DEFAULT_REFRESH_TOKEN_LIFETIME_SECONDS,
@@ -23,6 +25,14 @@ MAX_TOKEN_LENGTH = 8192
 MAX_TOKEN_LIFETIME_SECONDS = 400 * 24 * 60 * 60
 MAX_ITEMS = 2000
 MAX_SCOPE_COUNT = 64
+MAX_QUOTE_ITEMS = 500
+MAX_QUOTE_PACKAGES = 100
+MAX_QUOTE_PACKAGE_PRODUCTS = 500
+MAX_MONEY = Decimal("9999999999.99")
+MAX_DELIVERY_TIME = 3650
+MAX_PACKAGE_WEIGHT = Decimal("99999.999")
+MONEY_PATTERN = re.compile(r"^(?:0|[1-9][0-9]{0,9})(?:\.[0-9]{1,2})?$")
+WEIGHT_PATTERN = re.compile(r"^(?:0|[1-9][0-9]{0,4})(?:\.[0-9]{1,3})?$")
 SCOPE_PATTERN = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 ACCOUNT_ID_PATTERN = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -216,6 +226,20 @@ def _parse_token_response(data):
     )
 
 
+@dataclass(frozen=True)
+class ShippingServiceQuote:
+    service_id: int
+    company_id: int | None
+    custom_price: Decimal
+    original_price: Decimal
+    custom_delivery_time: int
+    original_delivery_time: int
+    packages: tuple = ()
+
+    def __str__(self):
+        return f"ShippingServiceQuote({self.service_id})"
+
+
 def _retry_after(response):
     raw = None
     headers = getattr(response, "headers", None) or {}
@@ -243,6 +267,239 @@ def _retry_after(response):
     if seconds <= 0:
         return None
     return min(seconds, 86400)
+
+
+def encode_provider_json(value):
+    """Encode JSON without converting Decimal values to float."""
+    if value is None:
+        return "null"
+    if value is True:
+        return "true"
+    if value is False:
+        return "false"
+    if isinstance(value, str):
+        return json.dumps(value, ensure_ascii=False)
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, Decimal):
+        if not value.is_finite():
+            raise ValueError("Decimal não finito.")
+        text = format(value, "f")
+        if value == 0 and text.startswith("-"):
+            text = text[1:]
+        return text
+    if isinstance(value, (list, tuple)):
+        return "[" + ",".join(encode_provider_json(item) for item in value) + "]"
+    if isinstance(value, dict):
+        parts = []
+        for key, item in value.items():
+            if not isinstance(key, str):
+                raise TypeError("Chave JSON inválida.")
+            parts.append(
+                json.dumps(key, ensure_ascii=False)
+                + ":"
+                + encode_provider_json(item)
+            )
+        return "{" + ",".join(parts) + "}"
+    raise TypeError("Tipo JSON inválido.")
+
+
+def _parse_quote_money(value):
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, str):
+        if not MONEY_PATTERN.fullmatch(value):
+            return None
+        try:
+            parsed = Decimal(value)
+        except Exception:
+            return None
+    elif isinstance(value, int):
+        if value < 0:
+            return None
+        parsed = Decimal(value)
+    elif isinstance(value, Decimal):
+        if not value.is_finite() or value < 0:
+            return None
+        if value.as_tuple().exponent < -2:
+            return None
+        parsed = value
+    else:
+        return None
+    if not parsed.is_finite() or parsed < 0 or parsed > MAX_MONEY:
+        return None
+    return parsed.quantize(Decimal("0.01"))
+
+
+def _parse_quote_weight(value):
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, str):
+        if not WEIGHT_PATTERN.fullmatch(value):
+            return None
+        try:
+            parsed = Decimal(value)
+        except Exception:
+            return None
+    elif isinstance(value, int):
+        if value <= 0:
+            return None
+        parsed = Decimal(value)
+    elif isinstance(value, Decimal):
+        if not value.is_finite() or value <= 0:
+            return None
+        if value.as_tuple().exponent < -3:
+            return None
+        parsed = value
+    else:
+        return None
+    if not parsed.is_finite() or parsed <= 0 or parsed > MAX_PACKAGE_WEIGHT:
+        return None
+    return parsed.quantize(Decimal("0.001"))
+
+
+def _parse_quote_delivery_time(value):
+    if not _is_int(value, minimum=0, maximum=MAX_DELIVERY_TIME):
+        return None
+    return value
+
+
+def _parse_quote_package(raw):
+    if not isinstance(raw, dict):
+        return None
+    dimensions = raw.get("dimensions")
+    if not isinstance(dimensions, dict):
+        return None
+    parsed_dims = {}
+    for key in ("height", "width", "length"):
+        value = dimensions.get(key)
+        if not _is_int(value, minimum=1, maximum=2**31 - 1):
+            return None
+        parsed_dims[key] = value
+    weight = _parse_quote_weight(raw.get("weight"))
+    insurance = _parse_quote_money(raw.get("insurance_value"))
+    if weight is None or insurance is None:
+        return None
+    fmt = raw.get("format")
+    if fmt is not None:
+        if not isinstance(fmt, str):
+            return None
+        fmt = _clean_text(fmt, 32) or ""
+    else:
+        fmt = ""
+    raw_products = raw.get("products")
+    if raw_products is None:
+        raw_products = []
+    if (
+        not isinstance(raw_products, list)
+        or len(raw_products) > MAX_QUOTE_PACKAGE_PRODUCTS
+    ):
+        return None
+    products = []
+    for product in raw_products:
+        if not isinstance(product, dict):
+            return None
+        raw_id = product.get("id")
+        if isinstance(raw_id, str):
+            product_id = _clean_text(raw_id, 128)
+        elif _is_int(raw_id, minimum=0, maximum=2**63 - 1):
+            product_id = str(raw_id)
+        else:
+            product_id = None
+        quantity = product.get("quantity")
+        if product_id is None or not _is_int(
+            quantity, minimum=1, maximum=2**31 - 1
+        ):
+            return None
+        products.append({"id": product_id, "quantity": quantity})
+    return {
+        "format": fmt,
+        "dimensions": parsed_dims,
+        "weight": format(weight, ".3f"),
+        "insurance_value": format(insurance, ".2f"),
+        "products": products,
+    }
+
+
+def parse_shipping_quote_response(data, *, expected_insurance):
+    """Normalize valid quote services, dropping individual invalid entries."""
+    if (
+        not isinstance(data, list)
+        or len(data) > MAX_QUOTE_ITEMS
+        or not isinstance(expected_insurance, Decimal)
+        or not expected_insurance.is_finite()
+        or expected_insurance < 0
+    ):
+        raise MelhorEnvioInvalidResponse("Resposta de cotação inválida.")
+    expected = expected_insurance.quantize(Decimal("0.01"))
+    parsed_by_id = {}
+    duplicate_ids = set()
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        service_id = item.get("id")
+        if not _is_int(service_id, minimum=1, maximum=2**63 - 1):
+            continue
+        if service_id in parsed_by_id or service_id in duplicate_ids:
+            duplicate_ids.add(service_id)
+            parsed_by_id.pop(service_id, None)
+            continue
+        company_id = None
+        if "company" in item and item["company"] is not None:
+            company = item["company"]
+            if not isinstance(company, dict):
+                continue
+            company_id = company.get("id")
+            if not _is_int(company_id, minimum=1, maximum=2**63 - 1):
+                continue
+        custom_price = _parse_quote_money(item.get("custom_price"))
+        original_price = _parse_quote_money(item.get("price"))
+        custom_time = _parse_quote_delivery_time(
+            item.get("custom_delivery_time")
+        )
+        original_time = _parse_quote_delivery_time(item.get("delivery_time"))
+        if (
+            custom_price is None
+            or original_price is None
+            or custom_time is None
+            or original_time is None
+        ):
+            continue
+        raw_packages = item.get("packages")
+        if (
+            not isinstance(raw_packages, list)
+            or not 1 <= len(raw_packages) <= MAX_QUOTE_PACKAGES
+        ):
+            continue
+        packages = []
+        invalid_package = False
+        insured_total = Decimal("0.00")
+        for raw_package in raw_packages:
+            package = _parse_quote_package(raw_package)
+            if package is None:
+                invalid_package = True
+                break
+            insured_total += Decimal(package["insurance_value"])
+            packages.append(package)
+        if invalid_package or insured_total != expected:
+            continue
+        parsed_by_id[service_id] = ShippingServiceQuote(
+            service_id=service_id,
+            company_id=company_id,
+            custom_price=custom_price,
+            original_price=original_price,
+            custom_delivery_time=custom_time,
+            original_delivery_time=original_time,
+            packages=tuple(packages),
+        )
+    result = [
+        value
+        for service_id, value in parsed_by_id.items()
+        if service_id not in duplicate_ids
+    ]
+    if data and not result:
+        raise MelhorEnvioInvalidResponse("Resposta de cotação inválida.")
+    return result
 
 
 class MelhorEnvioClient:
@@ -409,13 +666,15 @@ class MelhorEnvioClient:
             )
         return services
 
-    def _headers(self, access_token=None):
+    def _headers(self, access_token=None, *, json_body=False):
         headers = {
             "Accept": "application/json",
             "User-Agent": self.config.user_agent,
         }
         if access_token is not None:
             headers["Authorization"] = f"Bearer {access_token}"
+        if json_body:
+            headers["Content-Type"] = "application/json"
         return headers
 
     def _token_request(self, data):
@@ -443,6 +702,28 @@ class MelhorEnvioClient:
         )
         if response.status_code == 200:
             return self._json_body(response)
+        self._raise_for_status(response)
+        raise MelhorEnvioInvalidResponse("Resposta inválida.")
+
+    def calculate_shipping(self, access_token, payload):
+        token = _token_string(access_token)
+        if token is None:
+            raise MelhorEnvioUnauthorized("Token ausente.")
+        try:
+            body = encode_provider_json(payload).encode("utf-8")
+        except (TypeError, ValueError, RecursionError):
+            raise MelhorEnvioInvalidResponse("Requisição inválida.") from None
+        response = self._perform(
+            "POST",
+            CALCULATE_PATH,
+            headers=self._headers(token, json_body=True),
+            data=body,
+        )
+        if response.status_code == 200:
+            data = self._json_body(response)
+            if not isinstance(data, list) or len(data) > MAX_QUOTE_ITEMS:
+                raise MelhorEnvioInvalidResponse("Resposta inválida.")
+            return data
         self._raise_for_status(response)
         raise MelhorEnvioInvalidResponse("Resposta inválida.")
 
@@ -545,7 +826,11 @@ class MelhorEnvioClient:
             raise ValueError("invalid constant")
 
         try:
-            return json.loads(body.decode("utf-8"), parse_constant=reject_constant)
+            return json.loads(
+                body.decode("utf-8"),
+                parse_constant=reject_constant,
+                parse_float=Decimal,
+            )
         except (UnicodeDecodeError, ValueError, RecursionError):
             raise MelhorEnvioInvalidResponse("JSON inválido.") from None
 

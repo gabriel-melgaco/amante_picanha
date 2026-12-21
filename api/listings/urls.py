@@ -7,6 +7,11 @@ app_name = "listings"
 urlpatterns = [
     path("", views.PublicListingListView.as_view(), name="list"),
     path(
+        "by-id/<int:listing_id>/",
+        views.PublicListingDetailByIDView.as_view(),
+        name="detail_by_id",
+    ),
+    path(
         "<slug:slug>/image/",
         views.PublicListingProductImageView.as_view(),
         name="product_image",

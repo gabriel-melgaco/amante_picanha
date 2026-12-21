@@ -1,5 +1,6 @@
 from dataclasses import dataclass, field
 import math
+import re
 from urllib.parse import urlsplit
 
 from cryptography.fernet import Fernet
@@ -11,12 +12,18 @@ BASE_URLS = {
     "sandbox": "https://sandbox.melhorenvio.com.br",
     "production": "https://melhorenvio.com.br",
 }
-REQUIRED_SCOPES = ("users-read", "shipping-companies")
+REQUIRED_SCOPES = (
+    "users-read",
+    "shipping-companies",
+    "shipping-calculate",
+)
 OAUTH_AUTHORIZE_PATH = "/oauth/authorize"
 OAUTH_TOKEN_PATH = "/oauth/token"
 ME_PATH = "/api/v2/me"
 COMPANIES_PATH = "/api/v2/me/shipment/companies"
 SERVICES_PATH = "/api/v2/me/shipment/services"
+CALCULATE_PATH = "/api/v2/me/shipment/calculate"
+SCOPE_PATTERN = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
 DEFAULT_ACCESS_TOKEN_LIFETIME_SECONDS = 30 * 24 * 60 * 60
 DEFAULT_REFRESH_TOKEN_LIFETIME_SECONDS = 45 * 24 * 60 * 60
@@ -90,6 +97,17 @@ class MelhorEnvioConfig:
 
     def __str__(self):
         return f"MelhorEnvioConfig({self.environment})"
+
+
+def scopes_satisfy(scopes):
+    if not isinstance(scopes, (list, tuple)):
+        return False
+    if any(
+        not isinstance(scope, str) or not SCOPE_PATTERN.fullmatch(scope)
+        for scope in scopes
+    ):
+        return False
+    return set(REQUIRED_SCOPES).issubset(set(scopes))
 
 
 def _required_text(value, name, *, max_length):

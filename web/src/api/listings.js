@@ -1,6 +1,7 @@
 export const ENDPOINTS = {
   listings: '/api/listings/',
   listing: slug => `/api/listings/${encodeURIComponent(slug)}/`,
+  listingById: id => `/api/listings/by-id/${id}/`,
 }
 
 function validPrice(value) {
@@ -111,6 +112,8 @@ export function validPublicSummary(listing) {
     listing
     && typeof listing === 'object'
     && kind
+    && Number.isInteger(listing.id)
+    && listing.id >= 1
     && typeof listing.slug === 'string'
     && listing.slug.length > 0
     && typeof listing.featured === 'boolean'
@@ -164,6 +167,8 @@ function validOption(option) {
   return Boolean(
     option
     && typeof option === 'object'
+    && Number.isInteger(option.id)
+    && option.id >= 1
     && typeof option.name === 'string'
     && ['single_choice', 'free_text'].includes(option.kind)
     && typeof option.required === 'boolean'
@@ -173,7 +178,11 @@ function validOption(option) {
     )
     && Array.isArray(option.choices)
     && option.choices.every(choice => (
-      choice && typeof choice.label === 'string'
+      choice
+      && typeof choice === 'object'
+      && Number.isInteger(choice.id)
+      && choice.id >= 1
+      && typeof choice.label === 'string'
     )),
   )
 }
@@ -308,6 +317,26 @@ export async function fetchPublicListing(slug, { signal } = {}) {
   if (response.status === 404) return { kind: 'not_found', status: 404 }
   if (!response.ok) {
     return { kind: response.status >= 500 ? 'unavailable' : 'invalid_response', status: response.status }
+  }
+  if (!validPublicDetail(data?.listing)) {
+    return { kind: 'invalid_response', status: response.status }
+  }
+  return { kind: 'ok', status: response.status, listing: data.listing }
+}
+
+export async function fetchPublicListingById(listingId, { signal } = {}) {
+  if (!Number.isSafeInteger(listingId) || listingId < 1) {
+    return { kind: 'not_found', status: 404 }
+  }
+  const result = await request(ENDPOINTS.listingById(listingId), { signal })
+  if (result.error) return { kind: result.error, status: 0 }
+  const { response, data } = result
+  if (response.status === 404) return { kind: 'not_found', status: 404 }
+  if (!response.ok) {
+    return {
+      kind: response.status >= 500 ? 'unavailable' : 'invalid_response',
+      status: response.status,
+    }
   }
   if (!validPublicDetail(data?.listing)) {
     return { kind: 'invalid_response', status: response.status }

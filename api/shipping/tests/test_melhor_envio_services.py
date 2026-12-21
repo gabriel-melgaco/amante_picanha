@@ -74,7 +74,7 @@ class ServiceTestBase(TransactionTestCase):
             "external_account_id": "account-1",
             "account_name": "Conta",
             "account_email": "conta@example.com",
-            "granted_scopes": ["users-read", "shipping-companies"],
+            "granted_scopes": ["users-read", "shipping-companies", "shipping-calculate"],
             "access_token_ciphertext": self.encrypt("fixture-access-token"),
             "refresh_token_ciphertext": self.encrypt("fixture-refresh-token"),
             "access_token_expires_at": self.now + timedelta(days=10),
@@ -101,7 +101,7 @@ class ServiceTestBase(TransactionTestCase):
             "refresh_token": "fixture-new-refresh-token",
             "expires_in": 30 * 24 * 3600,
             "refresh_expires_in": 45 * 24 * 3600,
-            "scopes": ("users-read", "shipping-companies"),
+            "scopes": ("users-read", "shipping-companies", "shipping-calculate"),
         }
         values.update(overrides)
         return TokenSet(**values)
@@ -120,7 +120,7 @@ class OAuthServiceTests(ServiceTestBase):
         self.assertEqual(record["user_id"], user.pk)
         self.assertGreaterEqual(len(record["state"]), 32)
         self.assertIn(record["state"], url)
-        self.assertIn("scope=users-read+shipping-companies", url)
+        self.assertIn("scope=users-read+shipping-companies+shipping-calculate", url)
         self.assertIn("client-fixture-id", url)
         self.assertNotIn("client-fixture-secret", url)
         self.assertNotIn("fixture-access-token", url)
@@ -203,7 +203,7 @@ class OAuthServiceTests(ServiceTestBase):
         self.assertEqual(connection.account_name, "Conta Teste")
         self.assertEqual(connection.account_email, "conta@example.com")
         self.assertEqual(
-            connection.granted_scopes, ["users-read", "shipping-companies"]
+            connection.granted_scopes, ["users-read", "shipping-companies", "shipping-calculate"]
         )
         self.assertNotEqual(
             connection.access_token_ciphertext, "fixture-access-token"
@@ -318,7 +318,7 @@ class FakeOAuthClient:
             refresh_token="fixture-refresh-token",
             expires_in=30 * 24 * 3600,
             refresh_expires_in=45 * 24 * 3600,
-            scopes=("users-read", "shipping-companies"),
+            scopes=("users-read", "shipping-companies", "shipping-calculate"),
         )
 
     def get_me(self, token):
@@ -378,7 +378,7 @@ class TokenRefreshTests(ServiceTestBase):
                     refresh_token="fixture-refreshed-refresh",
                     expires_in=3600,
                     refresh_expires_in=7200,
-                    scopes=("users-read", "shipping-companies"),
+                    scopes=("users-read", "shipping-companies", "shipping-calculate"),
                 )
 
         with patch(
@@ -531,7 +531,7 @@ class TokenRefreshTests(ServiceTestBase):
                     refresh_token="fixture-recovered-refresh",
                     expires_in=3600,
                     refresh_expires_in=7200,
-                    scopes=("users-read", "shipping-companies"),
+                    scopes=("users-read", "shipping-companies", "shipping-calculate"),
                 )
 
         with patch("shipping.melhor_envio_services.MelhorEnvioClient", FakeClient):
@@ -561,7 +561,7 @@ class TokenRefreshTests(ServiceTestBase):
                     refresh_token="must-not-persist",
                     expires_in=3600,
                     refresh_expires_in=7200,
-                    scopes=("users-read", "shipping-companies"),
+                    scopes=("users-read", "shipping-companies", "shipping-calculate"),
                 )
 
         with patch("shipping.melhor_envio_services.MelhorEnvioClient", FakeClient):
@@ -753,7 +753,7 @@ class SyncServiceTests(ServiceTestBase):
                     refresh_token="fixture-retry-refresh",
                     expires_in=3600,
                     refresh_expires_in=7200,
-                    scopes=("users-read", "shipping-companies"),
+                    scopes=("users-read", "shipping-companies", "shipping-calculate"),
                 )
 
             def list_companies(self, token):
@@ -790,7 +790,7 @@ class SyncServiceTests(ServiceTestBase):
                     refresh_token="fixture-retry-refresh",
                     expires_in=3600,
                     refresh_expires_in=7200,
-                    scopes=("users-read", "shipping-companies"),
+                    scopes=("users-read", "shipping-companies", "shipping-calculate"),
                 )
 
         with patch(

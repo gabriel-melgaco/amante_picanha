@@ -26,3 +26,9 @@ class MelhorEnvioDomainError(ShippingError):
         self.detail = detail or code
         self.retry_after_seconds = retry_after_seconds
         super().__init__(self.detail)
+
+
+class ShippingQuoteRateLimited(ShippingError):
+    def __init__(self, retry_after):
+        self.retry_after = retry_after
+        super().__init__("shipping quote rate limited")

@@ -97,7 +97,7 @@ As variáveis `VITE_*` são gravadas no build. O deploy automático reconstrói
 `web` e `api` a partir do `.env` atual, sem copiar o arquivo para o contexto
 Docker (ele já está no `.dockerignore`).
 
-### Melhor Envio (Fase 2 — OAuth e catálogo)
+### Melhor Envio (Fases 2 e 3 — OAuth, catálogo e cotação)
 
 A integração vem desligada por padrão (`MELHOR_ENVIO_ENABLED=false`): o
 projeto sobe normalmente e a tela `/management/shipping` mostra o card
@@ -129,11 +129,13 @@ desativado. Para habilitar:
    backend falhar fechado no boot com mensagem sem imprimir segredos. As únicas
    URLs usadas são as fixas de `sandbox` (`https://sandbox.melhorenvio.com.br`)
    e `production` (`https://melhorenvio.com.br`).
-5. Scopes solicitados nesta fase: somente `users-read` e `shipping-companies`
-   (`shipping-calculate` só entra na Fase 3, com nova autorização).
-   `celery-worker` e `celery-beat` precisam estar ativos para renovar tokens
-   antes do vencimento e sincronizar o catálogo; os tokens ficam cifrados no
-   banco e nunca são enviados ao frontend ou aos argumentos das tarefas.
+5. Scopes solicitados: somente `users-read`, `shipping-companies` e
+   `shipping-calculate`. Tokens emitidos antes da Fase 3 não recebem o novo
+   scope automaticamente: o painel mostra **Reautorização necessária** e a
+   conta precisa ser reautorizada antes de cotar. `celery-worker` e
+   `celery-beat` precisam estar ativos para renovar tokens antes do vencimento
+   e sincronizar o catálogo; os tokens ficam cifrados no banco e nunca são
+   enviados ao frontend ou aos argumentos das tarefas.
 6. A administradora com grant explícito acessa `/management/shipping`, clica em
    **Conectar**, autoriza no Melhor Envio e é redirecionada de volta à mesma
    tela. A sincronização cria transportadoras/serviços novos como
@@ -145,8 +147,14 @@ desativado. Para habilitar:
    indisponível. O Melhor Envio não documenta endpoint de revogação de token:
    se precisar revogar o acesso, faça-o também no painel do Melhor Envio.
 
-Esta fase não calcula frete, não altera checkout, não cria pedidos/reservas, não
-compra etiquetas e não implementa rastreamento.
+A Fase 3 expõe a cotação autenticada em `POST /api/shipping/quotes/` (com
+CSRF, limite de corpo, rate limit por usuário/IP e leitura proprietária em
+`GET /api/shipping/quotes/<id>/`) e mostra os serviços habilitados no
+pré-checkout. Ela ainda não cria pedidos nem reservas de estoque, não compra
+etiquetas e não implementa pagamento ou rastreamento. As variáveis opcionais
+`SHIPPING_QUOTE_API_MAX_BODY_BYTES`, `SHIPPING_QUOTE_RATE_LIMIT_USER`,
+`SHIPPING_QUOTE_RATE_LIMIT_IP` e `SHIPPING_QUOTE_RATE_WINDOW_SECONDS` ajustam
+os limites da cotação sem alterar os limites existentes.
 
 ## Subir a aplicação (primeira instalação ou ensaio)
 

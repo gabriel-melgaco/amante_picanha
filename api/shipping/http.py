@@ -8,7 +8,7 @@ from django.core.exceptions import RequestDataTooBig
 from accounts.views import private_json
 
 from .melhor_envio import sanitize_provider_text
-from .melhor_envio_config import CONNECTION_ERROR_CODES
+from .melhor_envio_config import CONNECTION_ERROR_CODES, scopes_satisfy
 
 UNKNOWN_MESSAGE = "Campo desconhecido."
 
@@ -36,7 +36,12 @@ def field_error_response(fields):
     )
 
 
-def parse_json_object(request):
+def parse_json_object(
+    request,
+    *,
+    max_body_setting="SHIPPING_API_MAX_BODY_BYTES",
+    default_limit=16384,
+):
     content_type = (request.content_type or "").split(";", 1)[0].strip().lower()
     if content_type != "application/json":
         return None, error_response(
@@ -44,7 +49,7 @@ def parse_json_object(request):
             "unsupported_media_type",
             "Envie o corpo como application/json.",
         )
-    limit = getattr(settings, "SHIPPING_API_MAX_BODY_BYTES", 16384)
+    limit = getattr(settings, max_body_setting, default_limit)
     raw_length = request.META.get("CONTENT_LENGTH")
     if raw_length not in (None, ""):
         try:
@@ -224,6 +229,9 @@ def serialize_melhor_envio_connection(connection, runtime):
         last_sync_at = _iso(connection.last_sync_at)
         if connection.last_error_code in CONNECTION_ERROR_CODES:
             last_error_code = connection.last_error_code
+        if status == "connected" and not scopes_satisfy(scopes):
+            status = "reauthorization_required"
+            last_error_code = "melhor_envio_reauthorization_required"
         last_error_at = _iso(connection.last_error_at)
         version = connection.version
     return {

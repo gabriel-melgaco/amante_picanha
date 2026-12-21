@@ -443,7 +443,9 @@ def update_dispatch_box(box_id, changes, expected_version):
 # service module remains the single import point for callers and tests.
 from .melhor_envio_services import (  # noqa: E402
     MelhorEnvioDomainError,
+    calculate_melhor_envio_shipping,
     disconnect_melhor_envio,
+    ensure_melhor_envio_quote_scope,
     get_melhor_envio_connection,
     get_valid_access_token,
     handle_melhor_envio_callback,

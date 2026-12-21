@@ -25,6 +25,7 @@ from .melhor_envio_config import (
     REFRESH_LEASE_SECONDS,
     REQUIRED_SCOPES,
     get_melhor_envio_runtime,
+    scopes_satisfy,
 )
 from .models import (
     MelhorEnvioCompany,
@@ -142,14 +143,7 @@ def _require_config():
 
 
 def _scopes_satisfy(scopes):
-    if not isinstance(scopes, (list, tuple)):
-        return False
-    if any(
-        not isinstance(scope, str) or not SCOPE_PATTERN.fullmatch(scope)
-        for scope in scopes
-    ):
-        return False
-    return set(REQUIRED_SCOPES).issubset(set(scopes))
+    return scopes_satisfy(scopes)
 
 
 def _normalize_scopes(scopes):
@@ -280,6 +274,9 @@ def _require_connected_connection(config):
                     ]
                 )
         raise _error("melhor_envio_reauthorization_required")
+    if not _scopes_satisfy(connection.granted_scopes):
+        _mark_reauth_by_id()
+        raise _error("melhor_envio_reauthorization_required")
     return connection
 
 
@@ -334,6 +331,29 @@ def get_valid_access_token():
     config = _require_config()
     token, _ciphertext = _valid_access_snapshot(config)
     return token
+
+
+def ensure_melhor_envio_quote_scope():
+    """Fail before quotation work if a stored connection lacks new scopes."""
+    connection = MelhorEnvioConnection.objects.filter(pk=1).first()
+    if connection is None:
+        return
+    if connection.status == "reauthorization_required":
+        raise _error("melhor_envio_reauthorization_required")
+    if connection.status in ("connected", "error") and not _scopes_satisfy(
+        connection.granted_scopes
+    ):
+        _mark_reauth_by_id()
+        raise _error("melhor_envio_reauthorization_required")
+
+
+def calculate_melhor_envio_shipping(payload):
+    """Quote shipping through the provider; no transaction should be open."""
+    config = _require_config()
+    _require_connected_connection(config)
+    return _call_authenticated(
+        lambda client, token: client.calculate_shipping(token, payload)
+    )
 
 
 def _map_client_error(exc):
@@ -983,10 +1003,12 @@ def _session_save(session):
 def start_melhor_envio_authorization(user, session):
     config = _require_config()
     connection = MelhorEnvioConnection.objects.filter(pk=1).first()
-    if connection is not None and (
-        connection.status == "connected"
-        or connection.access_token_ciphertext
-        or connection.refresh_token_ciphertext
+    if (
+        connection is not None
+        and connection.status == "connected"
+        and _scopes_satisfy(connection.granted_scopes)
+        and connection.access_token_ciphertext
+        and connection.refresh_token_ciphertext
     ):
         raise _error("melhor_envio_already_connected")
     state = secrets.token_urlsafe(32)
@@ -1099,10 +1121,12 @@ def handle_melhor_envio_callback(user, session, params):
             .filter(pk=1)
             .first()
         )
-        if connection is not None and (
-            connection.status == "connected"
-            or connection.access_token_ciphertext
-            or connection.refresh_token_ciphertext
+        if (
+            connection is not None
+            and connection.status == "connected"
+            and _scopes_satisfy(connection.granted_scopes)
+            and connection.access_token_ciphertext
+            and connection.refresh_token_ciphertext
         ):
             blocked = True
         elif connection is None:

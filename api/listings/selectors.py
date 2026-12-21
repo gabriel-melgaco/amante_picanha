@@ -197,3 +197,7 @@ def public_listing_by_slug(slug):
     return _detail_queryset(
         Listing.objects.filter(slug=slug)
     ).first()
+
+
+def public_listing_by_id(listing_id):
+    return _detail_queryset(Listing.objects.filter(pk=listing_id)).first()

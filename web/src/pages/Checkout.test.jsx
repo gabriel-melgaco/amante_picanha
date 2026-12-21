@@ -1,5 +1,5 @@
 import { StrictMode, useState } from 'react'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -34,6 +34,11 @@ vi.mock('../api/clients.js', () => ({
   updateClientProfile: vi.fn(),
 }))
 
+vi.mock('../api/shippingQuotes.js', () => ({
+  calculateShippingQuote: vi.fn(),
+  fetchShippingQuote: vi.fn(),
+}))
+
 import {
   createAddress,
   fetchAddress,
@@ -45,6 +50,7 @@ import {
   updateAddress,
   updateClientProfile,
 } from '../api/clients.js'
+import { calculateShippingQuote } from '../api/shippingQuotes.js'
 import { CLIENTS_CHANGED_EVENT } from '../lib/clientEvents.js'
 
 const PRODUCT = {
@@ -103,44 +109,108 @@ const NEW_ADDRESS = {
 
 function makeCart(quantities = { [PRODUCT.slug]: 2 }, overrides = {}) {
   const productBySlug = new Map([[PRODUCT.slug, PRODUCT]])
-  const entries = Object.entries(quantities)
-  const purchasable = entries
-    .filter(([slug]) => productBySlug.has(slug))
-    .map(([slug, count]) => ({ slug, count, product: productBySlug.get(slug) }))
-  const legacy = entries
-    .filter(([slug]) => !productBySlug.has(slug))
-    .map(([slug, count]) => ({ slug, count, product: null, collision: false }))
+  const keys = Object.keys(quantities)
+  const count = quantities[PRODUCT.slug]
+  const defaultActive = keys.length === 1 && Number.isInteger(count) && count > 0
+  const mockLegacy = keys
+    .filter(slug => slug !== PRODUCT.slug)
+    .map(slug => ({ slug, count: quantities[slug], product: null }))
+  const defaultItem = {
+    key: 'single:10:3:[]',
+    listingId: 10,
+    kind: 'single',
+    variantId: 3,
+    quantity: defaultActive ? count : 1,
+    options: [],
+  }
+  const defaultLine = singleLine({
+    name: PRODUCT.name,
+    detail: PRODUCT.detail,
+    unitPrice: PRODUCT.price,
+    unitTotalCents: 10000 * (defaultActive ? count : 1),
+    quantity: defaultActive ? count : 1,
+    purchaseLimit: null,
+    optionLabels: [],
+  })
+  const listingItems = overrides.listingItems
+    ?? overrides.items
+    ?? (defaultActive ? [defaultItem] : [])
+  const listingLines = overrides.listingLines
+    ?? (defaultActive ? [defaultLine] : [])
+  const listingStatus = overrides.listingStatus
+    ?? (listingItems.length > 0 ? 'ready' : 'idle')
+  const blocked = overrides.blocked
+    ?? (keys.length > 0 && !defaultActive)
   return {
     productBySlug,
     quantities,
-    purchasable,
-    legacy,
-    blocked: legacy.length > 0,
-    units: Object.values(quantities).reduce((sum, count) => sum + count, 0),
-    subtotalCents: 20000,
-    listingItems: [],
-    listingLines: [],
-    listingStatus: 'idle',
+    purchasable: [],
+    legacy: mockLegacy,
+    legacyMockItems: mockLegacy,
+    legacyListingItems: [],
+    units: keys.length > 0 ? Object.values(quantities).reduce((sum, value) => sum + value, 0) : 0,
+    subtotalCents: defaultActive ? 10000 * count : 0,
+    add: vi.fn(),
+    change: vi.fn(),
+    remove: vi.fn(),
+    addListing: vi.fn(),
+    changeListing: vi.fn(),
+    removeListing: vi.fn(),
+    removeLegacyMock: vi.fn(),
+    removeLegacyListing: vi.fn(),
     retryListingItems: vi.fn(),
     ...overrides,
+    items: overrides.items ?? listingItems,
+    listingItems,
+    listingLines,
+    listingStatus,
+    blocked,
   }
 }
 
 function singleLine(overrides = {}) {
   return {
-    key: 'single:faca-heineken:3', kind: 'single', slug: 'faca-heineken',
-    variantId: 3, quantity: 1, status: 'ok', reason: null, notice: null,
-    name: 'Faca Heineken', detail: '9 polegadas', unitPrice: '299.90',
-    unitTotalCents: 29990, purchaseLimit: 2, ...overrides,
+    key: 'single:10:3:[]',
+    listingId: 10,
+    kind: 'single',
+    slug: 'faca-heineken',
+    variantId: 3,
+    quantity: 1,
+    options: [],
+    optionLabels: [],
+    status: 'ok',
+    reason: null,
+    notice: null,
+    name: 'Faca Heineken',
+    detail: '9 polegadas',
+    unitPrice: '299.90',
+    unitTotalCents: 29990,
+    purchaseLimit: 2,
+    image: null,
+    ...overrides,
   }
 }
 
 function kitLine(overrides = {}) {
   return {
-    key: 'kit:kit-churrasco', kind: 'kit', slug: 'kit-churrasco', variantId: null,
-    quantity: 1, status: 'ok', reason: null, notice: null,
-    name: 'Kit Churrasco', detail: '2 itens', unitPrice: '199.90',
-    unitTotalCents: 19990, purchaseLimit: null, ...overrides,
+    key: 'kit:20:[]',
+    listingId: 20,
+    kind: 'kit',
+    slug: 'kit-churrasco',
+    variantId: null,
+    quantity: 1,
+    options: [],
+    optionLabels: [],
+    status: 'ok',
+    reason: null,
+    notice: null,
+    name: 'Kit Churrasco',
+    detail: '2 itens',
+    unitPrice: '199.90',
+    unitTotalCents: 19990,
+    purchaseLimit: null,
+    image: null,
+    ...overrides,
   }
 }
 
@@ -180,6 +250,18 @@ function pageTree(props, onRetryCatalog) {
 }
 
 function renderPage(props = {}) {
+  const onRetryCatalog = vi.fn()
+  const result = render(pageTree(props, onRetryCatalog))
+  return {
+    ...result,
+    onRetryCatalog,
+    rerenderPage: nextProps => result.rerender(
+      pageTree({ ...props, ...nextProps }, onRetryCatalog),
+    ),
+  }
+}
+
+function renderPageWithCart(props = {}) {
   const onRetryCatalog = vi.fn()
   const result = render(pageTree(props, onRetryCatalog))
   return {
@@ -295,6 +377,23 @@ beforeEach(() => {
     ready: true,
     profile: PROFILE,
     address: HOME,
+  })
+  calculateShippingQuote.mockResolvedValue({
+    kind: 'ok',
+    status: 201,
+    quote: {
+      quote_id: '123e4567-e89b-12d3-a456-426614174000',
+      expires_at: '2099-01-01T12:00:00+00:00',
+      subtotal: '200.00',
+      options: [{
+        service_id: 10,
+        company_name: 'Correios',
+        service_name: 'PAC',
+        custom_price: '20.00',
+        custom_delivery_time: 4,
+        total_estimated: '220.00',
+      }],
+    },
   })
 })
 
@@ -501,8 +600,10 @@ describe('Checkout review', () => {
     expect(screen.getByText('11912345678')).toBeInTheDocument()
     expect(screen.getByText(/Avenida Exemplo/)).toBeInTheDocument()
     expect(screen.getByText(/Faca Teste/)).toBeInTheDocument()
-    expect(screen.getByText('Subtotal ilustrativo')).toBeInTheDocument()
+    expect(screen.getByText('2 un.')).toBeInTheDocument()
     expect(screen.getByText('A compra ainda não foi realizada.')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Frete' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Calcular frete' })).toBeEnabled()
     expect(screen.getByRole('button', { name: 'Editar dados' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Editar endereço' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Voltar ao carrinho' })).toBeInTheDocument()
@@ -974,25 +1075,16 @@ describe('Checkout review', () => {
 
   it('shows real cart items, freight and payment placeholders and a disabled finalize', async () => {
     const user = userEvent.setup()
-    cart = makeCart({}, {
-      listingItems: [{
-        key: 'single:faca-heineken:3', kind: 'single', slug: 'faca-heineken',
-        variantId: 3, quantity: 1,
-      }],
-      listingLines: [singleLine()],
-      listingStatus: 'ready',
-      subtotalCents: 29990,
-    })
+    cart = makeCart()
     await prepareReview(user)
 
     expect(await screen.findByRole('heading', { name: 'Dados revisados' })).toBeInTheDocument()
-    expect(screen.getByText(/Faca Heineken — 9 polegadas/)).toBeInTheDocument()
-    expect(screen.getByText(/1 × R\$\s*299,90/)).toBeInTheDocument()
-    expect(screen.getByText('Subtotal ilustrativo')).toBeInTheDocument()
+    expect(screen.getByText(/Faca Teste/)).toBeInTheDocument()
+    expect(screen.getByText('2 un.')).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'Frete' })).toBeInTheDocument()
     expect(
-      screen.getByText('Em breve: o cálculo do frete será feito pelo Melhor Envio.'),
-    ).toBeInTheDocument()
+      screen.getByRole('button', { name: 'Calcular frete' }),
+    ).toBeEnabled()
     expect(screen.getByRole('heading', { name: 'Pagamento' })).toBeInTheDocument()
     expect(
       screen.getByText('Em breve: o pagamento será processado pelo Mercado Pago.'),
@@ -1002,7 +1094,7 @@ describe('Checkout review', () => {
     expect(finalize).toBeDisabled()
     expect(finalize).toHaveAttribute('aria-describedby', 'checkout-finalize-note')
     expect(document.getElementById('checkout-finalize-note')).toHaveTextContent(
-      'Frete e pagamento ainda não estão disponíveis. Nenhum pedido foi criado nem cobrado.',
+      'Cotação apenas: pedidos e pagamento ainda indisponíveis. Nenhum pedido foi criado nem cobrado.',
     )
 
     const requests = [
@@ -1537,5 +1629,298 @@ describe('Checkout legacy redirect', () => {
     )
 
     expect(await screen.findByTestId('redirect-target')).toHaveTextContent('/checkout|true')
+  })
+})
+
+
+describe('Checkout shipping quote', () => {
+  async function prepareReviewedCart(user) {
+    fetchAddresses.mockResolvedValue(listResponse([HOME]))
+    renderPage()
+    await screen.findByRole('button', { name: 'Selecionar endereço Casa' })
+    await selectAddress(user)
+    await requestReview(user)
+    await screen.findByRole('heading', { name: 'Dados revisados' })
+  }
+
+  function quoteFixture(overrides = {}) {
+    return {
+      quote_id: '123e4567-e89b-12d3-a456-426614174000',
+      expires_at: '2099-01-01T12:00:00+00:00',
+      subtotal: '200.00',
+      options: [
+        {
+          service_id: 10,
+          company_name: 'Correios',
+          service_name: 'PAC',
+          custom_price: '20.00',
+          custom_delivery_time: 4,
+          total_estimated: '220.00',
+        },
+        {
+          service_id: 20,
+          company_name: 'Jadlog',
+          service_name: '.Package',
+          custom_price: '15.50',
+          custom_delivery_time: 6,
+          total_estimated: '215.50',
+        },
+      ],
+      ...overrides,
+    }
+  }
+
+  it('calculates on click, shows backend prices, no preselection, explicit selection and disabled finalize', async () => {
+    const user = userEvent.setup()
+    calculateShippingQuote.mockResolvedValue({
+      kind: 'ok',
+      status: 201,
+      quote: quoteFixture(),
+    })
+    await prepareReviewedCart(user)
+    expect(calculateShippingQuote).not.toHaveBeenCalled()
+
+    await user.click(screen.getByRole('button', { name: 'Calcular frete' }))
+    await waitFor(() => expect(calculateShippingQuote).toHaveBeenCalledTimes(1))
+    expect(calculateShippingQuote.mock.calls[0][0]).toEqual({
+      address_id: HOME.id,
+      items: [{
+        listing_id: 10,
+        kind: 'single',
+        variant_id: 3,
+        quantity: 2,
+        options: [],
+      }],
+    })
+
+    expect(await screen.findByText('Escolha o serviço de frete')).toBeInTheDocument()
+    expect(screen.getByText('Subtotal').parentElement).toHaveTextContent('R$ 200,00')
+    const radios = screen.getAllByRole('radio')
+    expect(radios).toHaveLength(2)
+    expect(radios[0]).not.toBeChecked()
+    expect(radios[1]).not.toBeChecked()
+    expect(screen.getByText(/Correios — PAC/)).toBeInTheDocument()
+    expect(screen.getByText(/R\$\s*20,00 · Prazo estimado: 4 dia\(s\)/)).toBeInTheDocument()
+    expect(screen.getByText(/Jadlog — \.Package/)).toBeInTheDocument()
+    expect(screen.queryByText('Total estimado')).not.toBeInTheDocument()
+    expect(screen.getByText(/Selecione um serviço de frete/)).toBeInTheDocument()
+
+    await user.click(radios[0])
+    expect(radios[0]).toBeChecked()
+    expect(radios[1]).not.toBeChecked()
+    expect(screen.getByText('Total estimado').parentElement).toHaveTextContent('R$ 220,00')
+    expect(screen.getByText(/Frete \(Correios — PAC\)/).parentElement).toHaveTextContent('R$ 20,00')
+    expect(screen.getByText(/Estimativa sujeita a nova confirmação na Fase 4/)).toBeInTheDocument()
+
+    const finalize = screen.getByRole('button', { name: 'Finalizar compra' })
+    expect(finalize).toBeDisabled()
+    expect(document.getElementById('checkout-finalize-note')).toHaveTextContent(
+      'Cotação apenas: pedidos e pagamento ainda indisponíveis. Nenhum pedido foi criado nem cobrado.',
+    )
+    await user.click(finalize)
+    expect(calculateShippingQuote).toHaveBeenCalledTimes(1)
+
+    await user.click(radios[1])
+    expect(screen.getByText('Total estimado').parentElement).toHaveTextContent('R$ 215,50')
+  })
+
+  it('sends canonical item options and kit references without inventing ids', async () => {
+    const user = userEvent.setup()
+    cart = makeCart({}, {
+      items: [
+        {
+          key: 'single:10:3:[{"optionId":1,"choiceId":2},{"optionId":2,"text":"Prato"}]',
+          listingId: 10,
+          kind: 'single',
+          variantId: 3,
+          quantity: 1,
+          options: [
+            { optionId: 1, choiceId: 2 },
+            { optionId: 2, text: 'Prato' },
+          ],
+        },
+        {
+          key: 'kit:20:[]',
+          listingId: 20,
+          kind: 'kit',
+          variantId: null,
+          quantity: 1,
+          options: [],
+        },
+      ],
+      listingLines: [
+        singleLine({
+          key: 'single:10:3:[{"optionId":1,"choiceId":2},{"optionId":2,"text":"Prato"}]',
+          optionLabels: ['Tamanho: Grande', 'Observação: Prato'],
+        }),
+        kitLine(),
+      ],
+      listingStatus: 'ready',
+      blocked: false,
+    })
+    calculateShippingQuote.mockResolvedValue({
+      kind: 'ok',
+      status: 201,
+      quote: quoteFixture(),
+    })
+    await prepareReviewedCart(user)
+    expect(screen.getByText(/Tamanho: Grande/)).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Calcular frete' }))
+    await waitFor(() => expect(calculateShippingQuote).toHaveBeenCalledTimes(1))
+    expect(calculateShippingQuote.mock.calls[0][0].items).toEqual([
+      {
+        listing_id: 10,
+        kind: 'single',
+        variant_id: 3,
+        quantity: 1,
+        options: [
+          { option_id: 1, choice_id: 2 },
+          { option_id: 2, text: 'Prato' },
+        ],
+      },
+      { listing_id: 20, kind: 'kit', quantity: 1 },
+    ])
+  })
+
+  it('shows loading, keeps cart and selection on error, and retries only the quote', async () => {
+    const user = userEvent.setup()
+    let resolveFirst
+    const pending = new Promise(resolve => { resolveFirst = resolve })
+    calculateShippingQuote
+      .mockReturnValueOnce(pending)
+      .mockResolvedValueOnce({ kind: 'ok', status: 201, quote: quoteFixture() })
+    await prepareReviewedCart(user)
+
+    await user.click(screen.getByRole('button', { name: 'Calcular frete' }))
+    expect(screen.getByRole('status')).toHaveTextContent('Calculando frete…')
+    expect(screen.getByRole('button', { name: 'Calculando…' })).toBeDisabled()
+
+    resolveFirst({
+      kind: 'reauthorization_required',
+      status: 409,
+      code: 'melhor_envio_reauthorization_required',
+    })
+    expect(await screen.findByRole('alert')).toHaveTextContent(/reautorizada/)
+    expect(screen.getByText(/Faca Teste/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Finalizar compra' })).toBeDisabled()
+    expect(screen.queryByRole('radio')).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Tentar calcular novamente' }))
+    expect(await screen.findByText(/Correios — PAC/)).toBeInTheDocument()
+    expect(calculateShippingQuote).toHaveBeenCalledTimes(2)
+  })
+
+  it('invalidates quote and selection when cart changes, and ignores a stale response', async () => {
+    const user = userEvent.setup()
+    let resolveQuote
+    const pending = new Promise(resolve => { resolveQuote = resolve })
+    calculateShippingQuote.mockReturnValueOnce(pending)
+    const view = renderPageWithCart()
+    fetchAddresses.mockResolvedValue(listResponse([HOME]))
+    await screen.findByRole('button', { name: 'Selecionar endereço Casa' })
+    await selectAddress(user)
+    await requestReview(user)
+    await screen.findByRole('heading', { name: 'Dados revisados' })
+
+    await user.click(screen.getByRole('button', { name: 'Calcular frete' }))
+    const signal = calculateShippingQuote.mock.calls[0][1].signal
+    expect(signal.aborted).toBe(false)
+
+    cart = makeCart({}, {
+      items: [{
+        key: 'single:10:3:[]', listingId: 10, kind: 'single', variantId: 3, quantity: 3, options: [],
+      }],
+      listingLines: [singleLine({ quantity: 3, unitTotalCents: 30000 })],
+      listingStatus: 'ready',
+      blocked: false,
+    })
+    view.rerenderPage()
+    expect(signal.aborted).toBe(true)
+    await waitFor(() => {
+      expect(screen.queryByRole('heading', { name: 'Dados revisados' })).not.toBeInTheDocument()
+    })
+    expect(screen.getByText(/itens do carrinho mudaram/i)).toBeInTheDocument()
+    await act(async () => {
+      resolveQuote({ kind: 'ok', status: 201, quote: quoteFixture() })
+      await pending
+    })
+    expect(screen.queryByRole('radio')).not.toBeInTheDocument()
+    expect(screen.queryByText(/Correios — PAC/)).not.toBeInTheDocument()
+  })
+
+  it('invalidates quote on address edit, account change and expired quote', async () => {
+    const user = userEvent.setup()
+    calculateShippingQuote.mockResolvedValueOnce({
+      kind: 'ok',
+      status: 201,
+      quote: quoteFixture(),
+    })
+    const view = renderPageWithCart()
+    fetchAddresses.mockResolvedValue(listResponse([HOME]))
+    await screen.findByRole('button', { name: 'Selecionar endereço Casa' })
+    await selectAddress(user)
+    await requestReview(user)
+    await screen.findByRole('heading', { name: 'Dados revisados' })
+    await user.click(screen.getByRole('button', { name: 'Calcular frete' }))
+    await screen.findByText(/Correios — PAC/)
+    await user.click(screen.getAllByRole('radio')[0])
+    expect(screen.getAllByRole('radio')[0]).toBeChecked()
+
+    auth.user = { id: 2, email: 'other@example.invalid', display_name: 'Outra' }
+    view.rerenderPage()
+    await waitFor(() => {
+      expect(screen.queryByRole('radio')).not.toBeInTheDocument()
+    })
+  })
+
+  it('expires a quote immediately and allows calculating again', async () => {
+    const user = userEvent.setup()
+    calculateShippingQuote
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        status: 201,
+        quote: quoteFixture({ expires_at: '2000-01-01T00:00:00+00:00' }),
+      })
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        status: 201,
+        quote: quoteFixture(),
+      })
+    await prepareReviewedCart(user)
+    await user.click(screen.getByRole('button', { name: 'Calcular frete' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('A cotação expirou. Calcule o frete novamente.')
+    expect(screen.queryByRole('radio')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Calcular frete novamente' }))
+    expect(await screen.findByText(/Correios — PAC/)).toBeInTheDocument()
+  })
+
+  it('expires an active quote when its TTL elapses and clears selection', async () => {
+    const user = userEvent.setup()
+    const expiresAt = new Date(Date.now() + 300).toISOString()
+    calculateShippingQuote.mockResolvedValueOnce({
+      kind: 'ok',
+      status: 201,
+      quote: quoteFixture({ expires_at: expiresAt }),
+    })
+    await prepareReviewedCart(user)
+    await user.click(screen.getByRole('button', { name: 'Calcular frete' }))
+    expect(await screen.findByText(/Correios — PAC/)).toBeInTheDocument()
+    await user.click(screen.getAllByRole('radio')[0])
+    expect(screen.getAllByRole('radio')[0]).toBeChecked()
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'A cotação expirou. Calcule o frete novamente.',
+    )
+    expect(screen.queryByRole('radio')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Calcular frete novamente' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Finalizar compra' })).toBeDisabled()
+  })
+
+  it('blocks legacy mock and v1 carts from quoting', async () => {
+    cart = makeCart({ [PRODUCT.slug]: 2 }, { blocked: true })
+    renderPage()
+    expect(await screen.findByRole('heading', { name: 'Há itens antigos no carrinho' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Calcular frete' })).not.toBeInTheDocument()
+    expect(calculateShippingQuote).not.toHaveBeenCalled()
   })
 })

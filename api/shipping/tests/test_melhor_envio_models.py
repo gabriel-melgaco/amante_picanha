@@ -73,7 +73,7 @@ class MelhorEnvioModelTests(TestCase):
             "external_account_id": "account-fixture-1",
             "account_name": "Conta Teste",
             "account_email": "conta@example.com",
-            "granted_scopes": ["users-read", "shipping-companies"],
+            "granted_scopes": ["users-read", "shipping-companies", "shipping-calculate"],
             "access_token_ciphertext": "ciphertext-access",
             "refresh_token_ciphertext": "ciphertext-refresh",
             "access_token_expires_at": future(30),

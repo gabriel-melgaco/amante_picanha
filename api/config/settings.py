@@ -106,6 +106,19 @@ LISTINGS_API_MAX_BODY_BYTES = int(
 SHIPPING_API_MAX_BODY_BYTES = int(
     os.environ.get('SHIPPING_API_MAX_BODY_BYTES', '16384')
 )
+# Customer shipping quote API body/rate limits (isolated cache keys).
+SHIPPING_QUOTE_API_MAX_BODY_BYTES = int(
+    os.environ.get('SHIPPING_QUOTE_API_MAX_BODY_BYTES', '32768')
+)
+SHIPPING_QUOTE_RATE_LIMIT_USER = int(
+    os.environ.get('SHIPPING_QUOTE_RATE_LIMIT_USER', '10')
+)
+SHIPPING_QUOTE_RATE_LIMIT_IP = int(
+    os.environ.get('SHIPPING_QUOTE_RATE_LIMIT_IP', '30')
+)
+SHIPPING_QUOTE_RATE_WINDOW_SECONDS = int(
+    os.environ.get('SHIPPING_QUOTE_RATE_WINDOW_SECONDS', '60')
+)
 # Product/variant image uploads are decoded by Pillow before being stored.
 PRODUCTS_IMAGE_MAX_BYTES = int(
     os.environ.get('PRODUCTS_IMAGE_MAX_BYTES', str(10 * 1024 * 1024))

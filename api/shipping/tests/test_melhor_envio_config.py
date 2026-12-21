@@ -56,7 +56,7 @@ class MelhorEnvioConfigTests(SimpleTestCase):
         self.assertEqual(parsed["MELHOR_ENVIO_TOKEN_ENCRYPTION_KEYS"], [TEST_KEY])
         self.assertEqual(parsed["MELHOR_ENVIO_CONNECT_TIMEOUT_SECONDS"], 3.0)
         self.assertEqual(parsed["MELHOR_ENVIO_READ_TIMEOUT_SECONDS"], 12.5)
-        self.assertEqual(REQUIRED_SCOPES, ("users-read", "shipping-companies"))
+        self.assertEqual(REQUIRED_SCOPES, ("users-read", "shipping-companies", "shipping-calculate"))
         self.assertEqual(
             BASE_URLS,
             {

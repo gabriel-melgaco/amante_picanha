@@ -32,6 +32,7 @@ const categoriesResponse = {
 }
 
 const singleSummary = {
+  id: 10,
   kind: 'single',
   slug: 'faca-heineken',
   featured: false,
@@ -55,6 +56,7 @@ const singleSummary = {
 }
 
 const kitSummary = {
+  id: 20,
   kind: 'kit',
   slug: 'kit-churrasco',
   featured: false,
@@ -99,6 +101,9 @@ beforeEach(() => {
       })
     }
     if (url === '/api/listings/kit-churrasco/') {
+      return jsonResponse({ listing: { ...kitSummary, notice: null } })
+    }
+    if (url === '/api/listings/by-id/20/') {
       return jsonResponse({ listing: { ...kitSummary, notice: null } })
     }
     if (url.startsWith('/api/listings/kit-churrasco/image/')) {

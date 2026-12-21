@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link, useLocation, useParams } from 'react-router-dom'
 import { fetchPublicListing } from '../api/listings.js'
-import { formatBRL, listingItemKey } from '../lib/cart.js'
+import { formatBRL, normalizeOptionText } from '../lib/cart.js'
 import { useCart } from '../lib/CartContext.jsx'
 
 const NOTICES = {
@@ -29,6 +29,7 @@ export default function ListingDetail() {
   const [attempt, setAttempt] = useState(0)
   const [choices, setChoices] = useState({})
   const [texts, setTexts] = useState({})
+  const [optionError, setOptionError] = useState(null)
   const [loadedMedia, setLoadedMedia] = useState(null)
   const [failedMedia, setFailedMedia] = useState(null)
   const [loadedThumbs, setLoadedThumbs] = useState({})
@@ -65,6 +66,9 @@ export default function ListingDetail() {
           setState({ status: 'ready', listing: result.listing, error: null })
           setSelectedMedia(null)
           setAddQuantity('1')
+          setChoices({})
+          setTexts({})
+          setOptionError(null)
           setSelected(current => {
             if (
               result.listing.kind === 'kit'
@@ -151,14 +155,14 @@ export default function ListingDetail() {
     && !variant.sold_out
     && !listing.sold_out
   )
-  const cartRef = isKit
-    ? { kind: 'kit', slug: listing.slug }
-    : variant
-      ? { kind: 'single', slug: listing.slug, variantId: variant.id }
-      : null
-  const cartKey = cartRef ? listingItemKey(cartRef) : null
-  const selectedQuantity = cartKey
-    ? (listingItems.find(item => item.key === cartKey)?.quantity ?? 0)
+  const selectedQuantity = !isKit && variant
+    ? listingItems
+        .filter(item => (
+          item.listingId === listing.id
+          && item.kind === 'single'
+          && item.variantId === variant.id
+        ))
+        .reduce((sum, item) => sum + item.quantity, 0)
     : 0
   const purchaseLimit = !isKit
     && variant?.purchase_limit !== null
@@ -191,9 +195,73 @@ export default function ListingDetail() {
     && !limitReached
   const canAdd = isKit ? canAddKit : canAddSingle
 
+  function buildCanonicalOptions() {
+    if (isKit) return []
+    const canonical = []
+    for (const option of options) {
+      if (option.kind === 'single_choice') {
+        const selectedChoiceId = choices[option.id]
+        if (selectedChoiceId === undefined || selectedChoiceId === null) {
+          if (option.required) {
+            setOptionError(`Escolha uma opção para ${option.name}.`)
+            return null
+          }
+          continue
+        }
+        const choice = (option.choices ?? []).find(
+          item => item.id === selectedChoiceId,
+        )
+        if (!choice) {
+          setOptionError(`Opção inválida em ${option.name}.`)
+          return null
+        }
+        canonical.push({ optionId: option.id, choiceId: choice.id })
+      } else if (option.kind === 'free_text') {
+        const normalized = normalizeOptionText(texts[option.id] ?? '')
+        if (normalized === null) {
+          setOptionError(`Texto inválido em ${option.name}.`)
+          return null
+        }
+        const maxLength = Number.isInteger(option.max_length) ? option.max_length : 500
+        if (normalized.length > maxLength) {
+          setOptionError(`Use no máximo ${maxLength} caracteres em ${option.name}.`)
+          return null
+        }
+        if (!normalized) {
+          if (option.required) {
+            setOptionError(`Preencha ${option.name}.`)
+            return null
+          }
+          continue
+        }
+        canonical.push({ optionId: option.id, text: normalized })
+      }
+    }
+    canonical.sort((a, b) => a.optionId - b.optionId)
+    return canonical
+  }
+
   function handleAddToCart() {
-    if (!canAdd || !cartRef) return
-    addListing(cartRef, quantityToAdd)
+    if (!canAdd) return
+    const canonicalOptions = buildCanonicalOptions()
+    if (canonicalOptions === null) return
+    setOptionError(null)
+    if (isKit) {
+      addListing(
+        { listingId: listing.id, kind: 'kit', options: [] },
+        quantityToAdd,
+      )
+      return
+    }
+    addListing(
+      {
+        listingId: listing.id,
+        kind: 'single',
+        variantId: variant.id,
+        options: canonicalOptions,
+      },
+      quantityToAdd,
+    )
   }
 
   function handleQuantityChange(event) {
@@ -584,44 +652,85 @@ export default function ListingDetail() {
 
           {!isKit && options.length > 0 && (
             <div className="listing-options">
-              {options.map((option, index) => (
-                <fieldset key={option.name}>
+              {options.map(option => (
+                <fieldset key={option.id}>
                   <legend>
                     {option.name}
                     {option.required ? ' (obrigatória)' : ''}
                   </legend>
                   {option.kind === 'single_choice' ? (
-                    option.choices.map(choice => (
-                      <label key={choice.label} className="field field--check">
-                        <input
-                          type="radio"
-                          name={`listing-option-${index}`}
-                          checked={choices[option.name] === choice.label}
-                          onChange={() => setChoices(current => ({
-                            ...current,
-                            [option.name]: choice.label,
-                          }))}
-                        />
-                        {choice.label}
-                      </label>
-                    ))
+                    <>
+                      {(option.choices ?? []).map(choice => (
+                        <label key={choice.id} className="field field--check">
+                          <input
+                            type="radio"
+                            name={`listing-option-${option.id}`}
+                            value={choice.id}
+                            checked={choices[option.id] === choice.id}
+                            onChange={() => {
+                              setChoices(current => ({
+                                ...current,
+                                [option.id]: choice.id,
+                              }))
+                              setOptionError(null)
+                            }}
+                          />
+                          {choice.label}
+                        </label>
+                      ))}
+                      {!option.required
+                        && choices[option.id] !== undefined
+                        && choices[option.id] !== null && (
+                          <button
+                            type="button"
+                            className="account-inline"
+                            onClick={() => {
+                              setChoices(current => {
+                                const next = { ...current }
+                                delete next[option.id]
+                                return next
+                              })
+                              setOptionError(null)
+                            }}
+                          >
+                            Limpar escolha
+                          </button>
+                        )}
+                    </>
                   ) : (
-                    <input
-                      type="text"
-                      aria-label={option.name}
-                      maxLength={option.max_length ?? 120}
-                      value={texts[option.name] ?? ''}
-                      onChange={event => setTexts(current => ({
-                        ...current,
-                        [option.name]: event.target.value,
-                      }))}
-                    />
+                    <>
+                      <input
+                        type="text"
+                        aria-label={option.name}
+                        maxLength={option.max_length ?? 120}
+                        value={texts[option.id] ?? ''}
+                        aria-invalid={optionError ? true : undefined}
+                        aria-describedby={optionError ? 'listing-option-error' : undefined}
+                        onChange={event => {
+                          setTexts(current => ({
+                            ...current,
+                            [option.id]: event.target.value,
+                          }))
+                          setOptionError(null)
+                        }}
+                      />
+                      {Number.isInteger(option.max_length) && (
+                        <small className="field-hint">
+                          Máximo de {option.max_length} caracteres.
+                        </small>
+                      )}
+                    </>
                   )}
                 </fieldset>
               ))}
+              {optionError && (
+                <p id="listing-option-error" className="field-error" role="alert">
+                  {optionError}
+                </p>
+              )}
               <p className="field-hint">
-                As opções são informativas nesta etapa e ainda não alteram o
-                preço.
+                As opções escolhidas são enviadas com o anúncio para a cotação
+                do frete.
               </p>
             </div>
           )}

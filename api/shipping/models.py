@@ -1,3 +1,6 @@
+import uuid
+
+from django.conf import settings
 from django.db import IntegrityError, models
 from django.utils import timezone
 
@@ -275,3 +278,109 @@ class MelhorEnvioService(models.Model):
 
     def __str__(self):
         return self.name
+
+class ShippingQuote(models.Model):
+    """Short-lived authoritative shipping quote session (no order/reservation)."""
+
+    id = models.UUIDField(
+        primary_key=True, default=uuid.uuid4, editable=False
+    )
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="shipping_quotes",
+    )
+    address = models.ForeignKey(
+        "clients.Address",
+        on_delete=models.PROTECT,
+        related_name="shipping_quotes",
+    )
+    destination_postal_code = models.CharField(max_length=8)
+    origin_postal_code = models.CharField(max_length=8)
+    composition = models.JSONField(default=list)
+    fingerprint = models.CharField(max_length=64)
+    subtotal = models.DecimalField(max_digits=12, decimal_places=2)
+    packing_algorithm_version = models.CharField(max_length=32)
+    packing_settings_version = models.PositiveIntegerField(default=0)
+    local_boxes = models.JSONField(default=list)
+    created_at = models.DateTimeField(default=timezone.now)
+    expires_at = models.DateTimeField(db_index=True)
+
+    class Meta:
+        ordering = ("-created_at", "-pk")
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(subtotal__gte=0),
+                name="shipping_quote_subtotal_nonnegative",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(fingerprint__regex=r"^[0-9a-f]{64}$"),
+                name="shipping_quote_fingerprint_shape",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=("user", "expires_at"),
+                name="shipping_quote_user_expiry",
+            ),
+        ]
+
+    def __str__(self):
+        return f"Shipping quote {self.pk}"
+
+
+class ShippingQuoteOption(models.Model):
+    quote = models.ForeignKey(
+        ShippingQuote,
+        on_delete=models.CASCADE,
+        related_name="options",
+    )
+    service = models.ForeignKey(
+        MelhorEnvioService,
+        on_delete=models.PROTECT,
+        related_name="quote_options",
+    )
+    service_external_id = models.BigIntegerField()
+    company_external_id = models.BigIntegerField()
+    service_name = models.CharField(max_length=255)
+    company_name = models.CharField(max_length=255)
+    custom_price = models.DecimalField(max_digits=12, decimal_places=2)
+    original_price = models.DecimalField(max_digits=12, decimal_places=2)
+    custom_delivery_time = models.PositiveIntegerField()
+    original_delivery_time = models.PositiveIntegerField()
+    provider_packages = models.JSONField(default=list)
+    packages_link = models.JSONField(default=dict)
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = (
+            "custom_price",
+            "custom_delivery_time",
+            "service_external_id",
+            "pk",
+        )
+        constraints = [
+            models.UniqueConstraint(
+                fields=("quote", "service_external_id"),
+                name="shipping_quote_option_service_once",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(custom_price__gte=0),
+                name="shipping_quote_option_custom_price_nonnegative",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(original_price__gte=0),
+                name="shipping_quote_option_original_price_nonnegative",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(service_external_id__gte=0),
+                name="shipping_quote_option_service_external_nonnegative",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(company_external_id__gte=0),
+                name="shipping_quote_option_company_external_nonnegative",
+            ),
+        ]
+
+    def __str__(self):
+        return f"Shipping quote option {self.pk}"

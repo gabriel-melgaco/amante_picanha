@@ -15,6 +15,7 @@ const kitItems = [
 ]
 
 const kitSummary = {
+  id: 10,
   kind: 'kit',
   slug: 'kit-churrasco',
   featured: false,
@@ -48,6 +49,7 @@ const kitMinimalUnavailable = {
 }
 
 const minimalUnavailable = {
+  id: 11,
   slug: 'faca-historica',
   featured: false,
   sort_order: 0,
@@ -207,5 +209,68 @@ describe('public gallery contract', () => {
       ...kitSummary,
       images: [{ url: '/x' }],
     })).toBe(false)
+  })
+})
+
+
+describe('public cart option contract', () => {
+  const base = {
+    ...minimalUnavailable,
+    id: 12,
+    slug: 'faca-opcoes',
+    notice: null,
+    variants: [{
+      id: 3,
+      label: '9 polegadas',
+      attributes: {},
+      image: null,
+      base_price: '199.90',
+      offer_price: null,
+      effective_price: '199.90',
+      discount_percent: null,
+      available: true,
+      sold_out: false,
+      purchase_limit: null,
+      unavailable_reason: null,
+    }],
+    options: [{
+      id: 7,
+      name: 'Tamanho',
+      kind: 'single_choice',
+      required: true,
+      max_length: null,
+      choices: [{ id: 11, label: 'Grande' }, { id: 12, label: 'Média' }],
+    }],
+    notice: null,
+    product: {
+      id: 1,
+      name: 'Faca Heineken',
+      description: 'Cabo',
+      category: { id: 1, name: 'Facas', slug: 'facas', path: 'Facas' },
+      image: null,
+    },
+    variant_count: 1,
+    sold_out: false,
+    available: true,
+    unavailable_reason: null,
+    price_from: '199.90',
+    base_price_from: null,
+    discount_percent: null,
+  }
+
+  it('requires stable option and choice ids', () => {
+    expect(validPublicDetail(base)).toBe(true)
+    expect(validPublicDetail({
+      ...base,
+      options: [{ ...base.options[0], id: undefined }],
+    })).toBe(false)
+    expect(validPublicDetail({
+      ...base,
+      options: [{
+        ...base.options[0],
+        choices: [{ label: 'Grande' }],
+      }],
+    })).toBe(false)
+    expect(validPublicSummary({ ...base, id: null })).toBe(false)
   })
 })

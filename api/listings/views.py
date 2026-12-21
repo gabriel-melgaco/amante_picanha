@@ -73,6 +73,7 @@ from .selectors import (
     management_list_queryset,
     management_listing,
     public_list_queryset,
+    public_listing_by_id,
     public_listing_by_slug,
 )
 from .services import (
@@ -1436,6 +1437,49 @@ class PublicListingDetailView(View):
 
     def get(self, request, slug):
         listing = public_listing_by_slug(slug)
+        if listing is None:
+            return public_error(
+                404, "listing_not_found", "Anúncio não encontrado."
+            )
+        now = timezone.now()
+        access = public_access(listing, now)
+        if access is None:
+            return public_error(
+                404, "listing_not_found", "Anúncio não encontrado."
+            )
+        notice, minimal = access
+        if not minimal:
+            _materialize_exposure(listing, now)
+        nodes = {node.category.pk: node for node in load_category_nodes()}
+        if minimal:
+            return JsonResponse(
+                {
+                    "listing": serialize_public_historical(
+                        listing, notice=notice, category_nodes=nodes
+                    )
+                }
+            )
+        return JsonResponse(
+            {
+                "listing": serialize_public_detail(
+                    listing, notice=notice, category_nodes=nodes
+                )
+            }
+        )
+
+
+class PublicListingDetailByIDView(View):
+    http_method_names = ["get"]
+
+    def dispatch(self, request, *args, **kwargs):
+        if request.method.lower() not in self.http_method_names:
+            return public_error(
+                405, "method_not_allowed", "Método não permitido."
+            )
+        return super().dispatch(request, *args, **kwargs)
+
+    def get(self, request, listing_id):
+        listing = public_listing_by_id(listing_id)
         if listing is None:
             return public_error(
                 404, "listing_not_found", "Anúncio não encontrado."

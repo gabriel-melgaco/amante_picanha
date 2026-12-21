@@ -45,7 +45,7 @@ class FakeOAuthClient:
             refresh_token="fixture-callback-refresh-token",
             expires_in=30 * 24 * 3600,
             refresh_expires_in=45 * 24 * 3600,
-            scopes=("users-read", "shipping-companies"),
+            scopes=("users-read", "shipping-companies", "shipping-calculate"),
         )
 
     def get_me(self, token):
@@ -133,7 +133,7 @@ class MelhorEnvioAPITests(APITestCase):
             "external_account_id": "account-api",
             "account_name": "Conta API",
             "account_email": "api@example.com",
-            "granted_scopes": ["users-read", "shipping-companies"],
+            "granted_scopes": ["users-read", "shipping-companies", "shipping-calculate"],
             "access_token_ciphertext": encrypt_token(
                 "fixture-api-access-token"
             ),
@@ -291,7 +291,7 @@ class MelhorEnvioAPITests(APITestCase):
             "email": "api@example.com",
         })
         self.assertEqual(
-            payload["granted_scopes"], ["users-read", "shipping-companies"]
+            payload["granted_scopes"], ["users-read", "shipping-companies", "shipping-calculate"]
         )
         self.assertEqual(payload["version"], 0)
         self.assert_contains_no_secrets(connection_response)

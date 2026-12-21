@@ -116,7 +116,7 @@ class AuthorizationUrlTests(ClientBase):
                 )
                 self.assertEqual(
                     query["scope"],
-                    ["users-read shipping-companies"],
+                    ["users-read shipping-companies shipping-calculate"],
                 )
                 self.assertEqual(query["state"], ["state-fixture-123"])
                 self.assertNotIn("client-fixture-secret", url)
@@ -133,7 +133,7 @@ class TokenClientTests(ClientBase):
             "expires_in": 2592000,
             "access_token": "fixture-access-token",
             "refresh_token": "fixture-refresh-token",
-            "scope": "users-read shipping-companies",
+            "scope": "users-read shipping-companies shipping-calculate",
         }
         values.update(overrides)
         return values
@@ -144,7 +144,7 @@ class TokenClientTests(ClientBase):
         self.assertEqual(tokens.access_token, "fixture-access-token")
         self.assertEqual(tokens.refresh_token, "fixture-refresh-token")
         self.assertEqual(tokens.expires_in, 2592000)
-        self.assertEqual(tokens.scopes, ("users-read", "shipping-companies"))
+        self.assertEqual(tokens.scopes, ("users-read", "shipping-companies", "shipping-calculate"))
         self.assertNotIn("fixture-access-token", repr(tokens))
         args, kwargs = self.last_call()
         self.assertEqual(args[0], "POST")

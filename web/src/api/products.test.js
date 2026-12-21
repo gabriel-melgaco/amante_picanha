@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { listProducts, listingToProduct, mocksEnabled } from './products.js'
 
 const listing = {
+  id: 1,
   slug: 'faca-heineken',
   featured: true,
   sort_order: 2,
@@ -30,6 +31,7 @@ const listing = {
 function listingWith(index) {
   return {
     ...listing,
+    id: index + 1,
     slug: `${listing.slug}-${index}`,
     product: { ...listing.product, id: index, name: `Faca ${index}` },
   }
@@ -54,6 +56,7 @@ afterEach(() => {
 })
 
 const kitListing = {
+  id: 20,
   kind: 'kit',
   slug: 'kit-churrasco',
   featured: false,

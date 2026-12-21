@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { cartLineUnavailableMessage, formatBRL, formatCents } from '../lib/cart.js'
 import { useCart } from '../lib/CartContext.jsx'
 import { markCheckoutIntent } from '../lib/checkoutIntent.js'
+
+const MAX_LINE_QUANTITY = 999
 
 function CartThumbnail({ src }) {
   const [failedSrc, setFailedSrc] = useState(null)
@@ -27,28 +29,25 @@ function CartThumbnail({ src }) {
   )
 }
 
-/**
- * @param {{ status: 'loading'|'success'|'error', onRetry: () => void }} props
- */
 export default function CartDialog({ status, onRetry }) {
   const {
-    purchasable,
-    legacy,
+    legacyMockItems = [],
+    legacyListingItems = [],
+    legacy = [],
     blocked,
     subtotalCents,
-    listingItems,
-    listingLines,
+    listingItems = [],
+    listingLines = [],
     listingStatus,
     retryListingItems,
-    change,
-    remove,
     changeListing,
     removeListing,
+    removeLegacyMock,
+    removeLegacyListing,
   } = useCart()
   const navigate = useNavigate()
   const pendingFocus = useRef(null)
 
-  const entries = purchasable.map(item => [item.slug, item.count])
   const listingLoading = listingItems.length > 0 && listingStatus === 'loading'
   const listingFailed = listingItems.length > 0 && listingStatus === 'error'
   const failed = status === 'error' || listingFailed
@@ -77,16 +76,11 @@ export default function CartDialog({ status, onRetry }) {
     const row = button.closest('li')
     const index = Array.from(row.parentElement.children).indexOf(row)
     const cartKey = row.dataset.cartKey
-    const slug = row.dataset.product
     const action = button.dataset.change
     pendingFocus.current = { index, change: action }
-    if (cartKey) {
-      if (action === 'remove') removeListing(cartKey)
-      else changeListing(cartKey, Number(action))
-      return
-    }
-    if (action === 'remove') remove(slug)
-    else change(slug, Number(action))
+    if (!cartKey) return
+    if (action === 'remove') removeListing(cartKey)
+    else changeListing(cartKey, Number(action))
   }
 
   function handleRetry() {
@@ -99,9 +93,10 @@ export default function CartDialog({ status, onRetry }) {
     && listingLines.length === listingItems.length
     && listingLines.every(line => line.status === 'ok')
   )
+  const hasAnyItems = listingItems.length > 0 || legacy.length > 0
   const canContinue = !blocked
     && allListingOk
-    && (entries.length > 0 || listingItems.length > 0)
+    && listingItems.length > 0
 
   function handleContinue() {
     if (!canContinue) return
@@ -131,37 +126,35 @@ export default function CartDialog({ status, onRetry }) {
       )}
       {!loading && !failed && (
         <>
-          <p id="cart-empty" hidden={entries.length > 0 || legacy.length > 0 || listingItems.length > 0}>Seu carrinho está vazio.</p>
+          <p id="cart-empty" hidden={hasAnyItems}>Seu carrinho está vazio.</p>
           <ul id="cart-items">
-            {purchasable.map(({ slug, count, product }) => (
-              <li key={slug} data-product={slug} className="cart-line">
-                <CartThumbnail src={product.image} />
-                <div className="cart-line-body">
-                  <strong className="cart-name">{product.name}</strong>
-                  <small className="cart-detail">{product.detail} · {formatBRL(product.price)} por unidade</small>
-                  <div className="cart-controls">
-                    <button type="button" data-change="-1" aria-label={`Diminuir quantidade — ${product.name}, ${product.detail}`} onClick={handleRowClick}>−</button>
-                    <span>{count}</span>
-                    <button type="button" data-change="1" aria-label={`Aumentar quantidade — ${product.name}, ${product.detail}`} onClick={handleRowClick}>+</button>
-                    <button type="button" data-change="remove" aria-label={`Remover — ${product.name}, ${product.detail}`} onClick={handleRowClick}>Remover</button>
-                  </div>
-                </div>
-              </li>
-            ))}
             {listingLines.map(line => {
-              const lineLabel = line.detail ? `${line.name}, ${line.detail}` : line.name
+              const optionLabels = Array.isArray(line.optionLabels) ? line.optionLabels : []
+              const lineLabel = [
+                line.name,
+                line.detail,
+                ...optionLabels,
+              ].filter(Boolean).join(', ')
               const detailText = [
                 line.detail,
                 line.unitPrice ? `${formatBRL(line.unitPrice)} por unidade` : null,
               ].filter(Boolean).join(' · ')
               const plusDisabled = line.status !== 'ok'
-                || (line.purchaseLimit !== null && line.quantity >= line.purchaseLimit)
+                || (line.purchaseLimit !== null
+                  && line.purchaseLimit !== undefined
+                  && line.quantity >= line.purchaseLimit)
+                || line.quantity >= MAX_LINE_QUANTITY
               return (
                 <li key={line.key} data-cart-key={line.key} className="cart-line">
                   <CartThumbnail src={line.image} />
                   <div className="cart-line-body">
                     <strong className="cart-name">{line.name}</strong>
                     {detailText && <small className="cart-detail">{detailText}</small>}
+                    {optionLabels.length > 0 && (
+                      <small className="cart-detail cart-options">
+                        {optionLabels.join(' · ')}
+                      </small>
+                    )}
                     {line.status === 'unavailable' && (
                       <p className="cart-line-alert" role="alert">
                         {cartLineUnavailableMessage(line)}
@@ -185,20 +178,45 @@ export default function CartDialog({ status, onRetry }) {
             <div className="cart-legacy" role="alert">
               <strong>Itens de um catálogo anterior</strong>
               <p>
-                Eles foram mantidos no seu carrinho, mas não podem ser comprados
-                na vitrine atual nem enviados ao checkout até a migração.
-                {blocked ? ' Remova-os para continuar.' : ''}
+                Eles foram mantidos no seu carrinho, mas não podem ser cotados
+                nem comprados na versão nova. Remova-os ou recrie o item pelo
+                anúncio atual para adicionar uma linha nova.
               </p>
               <ul>
-                {legacy.map(item => (
-                  <li key={item.slug} data-legacy-product={item.slug}>
+                {legacyMockItems.map(item => (
+                  <li key={`mock:${item.slug}`} data-legacy-product={item.slug}>
                     <span>
-                      Item antigo <code>{item.slug}</code> · {item.count} un.
-                      {item.collision
-                        ? ' · há um anúncio com o mesmo identificador, mas ele não é este item.'
-                        : ''}
+                      Item antigo
+                      {item.product?.name ? ` (${item.product.name})` : ''}{' '}
+                      <code>{item.slug}</code> · {item.quantity} un.
+                      {' '}Um anúncio novo com o mesmo identificador não é este item.
                     </span>
-                    <button type="button" onClick={() => remove(item.slug)}>
+                    <Link
+                      to={`/produto/${encodeURIComponent(item.slug)}`}
+                      onClick={() => removeLegacyMock(item.slug)}
+                    >
+                      Recriar na versão nova
+                    </Link>
+                    {' '}
+                    <button type="button" onClick={() => removeLegacyMock(item.slug)}>
+                      Remover
+                    </button>
+                  </li>
+                ))}
+                {legacyListingItems.map(item => (
+                  <li key={item.key} data-legacy-listing={item.key}>
+                    <span>
+                      Anúncio antigo <code>{item.slug}</code> · {item.quantity} un.
+                      {' '}Um anúncio novo com o mesmo identificador não é este item.
+                    </span>
+                    <Link
+                      to={`/produto/${encodeURIComponent(item.slug)}`}
+                      onClick={() => removeLegacyListing(item.key)}
+                    >
+                      Recriar na versão nova
+                    </Link>
+                    {' '}
+                    <button type="button" onClick={() => removeLegacyListing(item.key)}>
                       Remover
                     </button>
                   </li>
@@ -207,7 +225,7 @@ export default function CartDialog({ status, onRetry }) {
             </div>
           )}
           <p className="cart-total">Subtotal ilustrativo <strong id="cart-total">{formatCents(subtotalCents)}</strong></p>
-          {(entries.length > 0 || legacy.length > 0 || listingItems.length > 0) && (
+          {hasAnyItems && (
             <div className="cart-actions">
               <button
                 className="account-submit"

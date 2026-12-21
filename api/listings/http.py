@@ -428,6 +428,7 @@ def _summary_prices(variants):
 
 def _base_payload(listing):
     return {
+        "id": listing.pk,
         "kind": listing.kind,
         "slug": listing.slug,
         "featured": listing.featured,
@@ -668,12 +669,14 @@ def serialize_public_detail(listing, *, notice=None, category_nodes=None):
     payload["variants"] = variants
     payload["options"] = [
         {
+            "id": option.pk,
             "name": option.name,
             "kind": option.kind,
             "required": option.required,
             "max_length": option.max_length,
             "choices": [
-                {"label": choice.label} for choice in option.choices.all()
+                {"id": choice.pk, "label": choice.label}
+                for choice in option.choices.all()
             ],
         }
         for option in listing.options.all()
