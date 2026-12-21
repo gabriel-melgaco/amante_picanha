@@ -15,7 +15,9 @@ pública no host.
 - `redis`: broker do Celery, sem porta publicada no host.
 - `celery-worker` e `celery-beat`: usam a mesma imagem/env da API; o beat usa
   `django_celery_beat.schedulers:DatabaseScheduler` (agenda persistida no
-  PostgreSQL) e não há tarefas de negócio nesta fase.
+  PostgreSQL). A Fase 2 agenda somente a manutenção do token OAuth do Melhor
+  Envio (a cada 6 horas) e a sincronização diária do catálogo; não há tarefas de
+  cotação, pedido, reserva, etiqueta ou rastreio.
 - `db`: PostgreSQL 17 com o volume `pgdata`.
 - `minio` e `minio-init`: storage S3 das imagens/objetos.
 - `cloudflared`: opcional, no profile `tunnel`, conecta o hostname público ao
@@ -94,6 +96,57 @@ Valores principais:
 As variáveis `VITE_*` são gravadas no build. O deploy automático reconstrói
 `web` e `api` a partir do `.env` atual, sem copiar o arquivo para o contexto
 Docker (ele já está no `.dockerignore`).
+
+### Melhor Envio (Fase 2 — OAuth e catálogo)
+
+A integração vem desligada por padrão (`MELHOR_ENVIO_ENABLED=false`): o
+projeto sobe normalmente e a tela `/management/shipping` mostra o card
+desativado. Para habilitar:
+
+1. Em [Área Dev do Melhor Envio](https://app.melhorenvio.com.br/integracoes/area-dev)
+   (em sandbox use `https://app-sandbox.melhorenvio.com.br/integracoes/area-dev`),
+   crie um aplicativo apontando a URL de redirecionamento exatamente para
+   `https://<domínio-público>/api/management/shipping/melhor-envio/callback/`
+   (em produção precisa ser HTTPS e idêntica à `MELHOR_ENVIO_REDIRECT_URI`).
+   Para testes locais em sandbox, `http://localhost:8000/api/management/shipping/melhor-envio/callback/`
+   também é aceito, desde que seja exatamente o valor cadastrado no aplicativo.
+2. Preencha somente no `.env` do servidor (nunca em variáveis `VITE_*`, no
+   repositório ou em logs):
+   `MELHOR_ENVIO_ENABLED=true`, `MELHOR_ENVIO_ENVIRONMENT=sandbox|production`,
+   `MELHOR_ENVIO_CLIENT_ID`, `MELHOR_ENVIO_CLIENT_SECRET`,
+   `MELHOR_ENVIO_REDIRECT_URI`, `MELHOR_ENVIO_USER_AGENT`,
+   `MELHOR_ENVIO_TOKEN_ENCRYPTION_KEYS` e os timeouts
+   `MELHOR_ENVIO_CONNECT_TIMEOUT_SECONDS` / `MELHOR_ENVIO_READ_TIMEOUT_SECONDS`.
+   O `User-Agent` deve identificar a aplicação e um contato de suporte.
+3. Gere uma chave Fernet URL-safe (por exemplo com
+   `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`).
+   `MELHOR_ENVIO_TOKEN_ENCRYPTION_KEYS` aceita várias chaves separadas por
+   vírgula: a primeira cifra tokens novos e todas podem decifrar, então para
+   rotacionar coloque a chave nova na frente e remova a antiga depois que a
+   tarefa de manutenção renovar os tokens. Nunca derive a chave de
+   `DJANGO_SECRET_KEY`.
+4. Com a integração habilitada, configuração inválida ou incompleta faz o
+   backend falhar fechado no boot com mensagem sem imprimir segredos. As únicas
+   URLs usadas são as fixas de `sandbox` (`https://sandbox.melhorenvio.com.br`)
+   e `production` (`https://melhorenvio.com.br`).
+5. Scopes solicitados nesta fase: somente `users-read` e `shipping-companies`
+   (`shipping-calculate` só entra na Fase 3, com nova autorização).
+   `celery-worker` e `celery-beat` precisam estar ativos para renovar tokens
+   antes do vencimento e sincronizar o catálogo; os tokens ficam cifrados no
+   banco e nunca são enviados ao frontend ou aos argumentos das tarefas.
+6. A administradora com grant explícito acessa `/management/shipping`, clica em
+   **Conectar**, autoriza no Melhor Envio e é redirecionada de volta à mesma
+   tela. A sincronização cria transportadoras/serviços novos como
+   **desabilitados localmente**; serviços ausentes da resposta ficam
+   indisponíveis sem apagar o histórico. A escolha local de habilitar/desabilitar
+   sobrevive às próximas sincronizações.
+7. **Desconectar** exige confirmação, apaga os tokens e metadados de conta
+   locais e mantém o histórico de transportadoras/serviços marcado como
+   indisponível. O Melhor Envio não documenta endpoint de revogação de token:
+   se precisar revogar o acesso, faça-o também no painel do Melhor Envio.
+
+Esta fase não calcula frete, não altera checkout, não cria pedidos/reservas, não
+compra etiquetas e não implementa rastreamento.
 
 ## Subir a aplicação (primeira instalação ou ensaio)
 

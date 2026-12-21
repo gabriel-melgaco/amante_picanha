@@ -6,6 +6,8 @@ import os
 import sys
 from pathlib import Path
 
+from celery.schedules import crontab
+
 from accounts.email import (
     DUMMY_EMAIL_BACKEND,
     validate_frontend_base_url,
@@ -131,6 +133,23 @@ CLIENTS_POSTAL_CODE_RATE_WINDOW_SECONDS = int(
 ACCOUNTS_FRONTEND_BASE_URL = validate_frontend_base_url(
     os.environ.get('ACCOUNTS_FRONTEND_BASE_URL', 'http://localhost:5173')
 )
+
+# Melhor Envio OAuth integration (Phase 2). Disabled by default; when enabled,
+# incomplete/invalid server configuration fails closed at startup without
+# printing secret values.
+from shipping.melhor_envio_config import load_melhor_envio_settings
+
+MELHOR_ENVIO = load_melhor_envio_settings(os.environ)
+MELHOR_ENVIO_ENABLED = MELHOR_ENVIO['MELHOR_ENVIO_ENABLED']
+MELHOR_ENVIO_ENVIRONMENT = MELHOR_ENVIO['MELHOR_ENVIO_ENVIRONMENT']
+MELHOR_ENVIO_CLIENT_ID = MELHOR_ENVIO['MELHOR_ENVIO_CLIENT_ID']
+MELHOR_ENVIO_CLIENT_SECRET = MELHOR_ENVIO['MELHOR_ENVIO_CLIENT_SECRET']
+MELHOR_ENVIO_REDIRECT_URI = MELHOR_ENVIO['MELHOR_ENVIO_REDIRECT_URI']
+MELHOR_ENVIO_USER_AGENT = MELHOR_ENVIO['MELHOR_ENVIO_USER_AGENT']
+MELHOR_ENVIO_TOKEN_ENCRYPTION_KEYS = MELHOR_ENVIO['MELHOR_ENVIO_TOKEN_ENCRYPTION_KEYS']
+MELHOR_ENVIO_CONNECT_TIMEOUT_SECONDS = MELHOR_ENVIO['MELHOR_ENVIO_CONNECT_TIMEOUT_SECONDS']
+MELHOR_ENVIO_READ_TIMEOUT_SECONDS = MELHOR_ENVIO['MELHOR_ENVIO_READ_TIMEOUT_SECONDS']
+del MELHOR_ENVIO
 
 # Google is a separate gate. It only operates when the accounts API is also
 # enabled and all three values below are valid.
@@ -329,7 +348,16 @@ CELERY_RESULT_SERIALIZER = 'json'
 CELERY_TIMEZONE = TIME_ZONE
 CELERY_ENABLE_UTC = True
 CELERY_BEAT_SCHEDULER = 'django_celery_beat.schedulers:DatabaseScheduler'
-CELERY_BEAT_SCHEDULE = {}
+CELERY_BEAT_SCHEDULE = {
+    'melhor_envio_refresh_token': {
+        'task': 'shipping.tasks.refresh_melhor_envio_token',
+        'schedule': crontab(minute=0, hour='*/6'),
+    },
+    'melhor_envio_sync_catalog': {
+        'task': 'shipping.tasks.sync_melhor_envio_catalog',
+        'schedule': crontab(minute=15, hour=3),
+    },
+}
 
 STATIC_URL = '/static/'
 STATIC_ROOT = BASE_DIR / 'staticfiles'

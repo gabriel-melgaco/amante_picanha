@@ -1,4 +1,5 @@
 from django.db import IntegrityError, models
+from django.utils import timezone
 
 
 class SingletonModel(models.Model):
@@ -101,6 +102,175 @@ class DispatchBox(models.Model):
                 condition=models.Q(sort_order__gte=0),
                 name="shipping_box_sort_order_nonnegative",
             ),
+        ]
+
+    def __str__(self):
+        return self.name
+
+
+class MelhorEnvioConnection(SingletonModel):
+    class Environment(models.TextChoices):
+        SANDBOX = "sandbox", "Sandbox"
+        PRODUCTION = "production", "Produção"
+
+    class Status(models.TextChoices):
+        DISCONNECTED = "disconnected", "Desconectada"
+        CONNECTED = "connected", "Conectada"
+        REAUTHORIZATION_REQUIRED = (
+            "reauthorization_required",
+            "Reautorização necessária",
+        )
+        ERROR = "error", "Erro"
+
+    environment = models.CharField(
+        max_length=16,
+        choices=Environment.choices,
+        default=Environment.SANDBOX,
+    )
+    status = models.CharField(
+        max_length=32,
+        choices=Status.choices,
+        default=Status.DISCONNECTED,
+    )
+    external_account_id = models.CharField(max_length=128, null=True, blank=True)
+    account_name = models.CharField(max_length=255, null=True, blank=True)
+    account_email = models.EmailField(max_length=254, null=True, blank=True)
+    granted_scopes = models.JSONField(default=list, blank=True)
+    access_token_ciphertext = models.TextField(null=True, blank=True)
+    refresh_token_ciphertext = models.TextField(null=True, blank=True)
+    access_token_expires_at = models.DateTimeField(null=True, blank=True)
+    refresh_token_expires_at = models.DateTimeField(null=True, blank=True)
+    refresh_lease_id = models.CharField(max_length=64, null=True, blank=True)
+    refresh_lease_expires_at = models.DateTimeField(null=True, blank=True)
+    connected_at = models.DateTimeField(null=True, blank=True)
+    disconnected_at = models.DateTimeField(null=True, blank=True)
+    last_refresh_at = models.DateTimeField(null=True, blank=True)
+    last_sync_at = models.DateTimeField(null=True, blank=True)
+    last_error_code = models.CharField(max_length=64, null=True, blank=True)
+    last_error_at = models.DateTimeField(null=True, blank=True)
+    version = models.PositiveIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(
+                    environment__in=["sandbox", "production"]
+                ),
+                name="melhor_envio_connection_environment_valid",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(
+                    status__in=[
+                        "disconnected",
+                        "connected",
+                        "reauthorization_required",
+                        "error",
+                    ]
+                ),
+                name="melhor_envio_connection_status_valid",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    ~models.Q(status="disconnected")
+                    | (
+                        (
+                            models.Q(access_token_ciphertext__isnull=True)
+                            | models.Q(access_token_ciphertext="")
+                        )
+                        & (
+                            models.Q(refresh_token_ciphertext__isnull=True)
+                            | models.Q(refresh_token_ciphertext="")
+                        )
+                    )
+                ),
+                name="melhor_envio_connection_disconnected_no_tokens",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    ~models.Q(status="connected")
+                    | (
+                        models.Q(access_token_ciphertext__isnull=False)
+                        & ~models.Q(access_token_ciphertext="")
+                        & models.Q(refresh_token_ciphertext__isnull=False)
+                        & ~models.Q(refresh_token_ciphertext="")
+                        & models.Q(access_token_expires_at__isnull=False)
+                        & models.Q(refresh_token_expires_at__isnull=False)
+                    )
+                ),
+                name="melhor_envio_connection_connected_tokens",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    ~models.Q(status="reauthorization_required")
+                    | (
+                        (
+                            models.Q(access_token_ciphertext__isnull=True)
+                            | models.Q(access_token_ciphertext="")
+                        )
+                        & (
+                            models.Q(refresh_token_ciphertext__isnull=True)
+                            | models.Q(refresh_token_ciphertext="")
+                        )
+                    )
+                ),
+                name="melhor_envio_connection_reauth_no_tokens",
+            ),
+        ]
+
+    def __str__(self):
+        return f"Melhor Envio ({self.environment}, {self.status})"
+
+
+class MelhorEnvioCompany(models.Model):
+    external_id = models.BigIntegerField(unique=True)
+    name = models.CharField(max_length=255)
+    picture_url = models.URLField(max_length=500, null=True, blank=True)
+    is_available = models.BooleanField(default=True)
+    first_seen_at = models.DateTimeField(auto_now_add=True)
+    last_seen_at = models.DateTimeField(default=timezone.now)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("name", "pk")
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(external_id__gte=0),
+                name="melhor_envio_company_external_id_nonnegative",
+            )
+        ]
+
+    def __str__(self):
+        return self.name
+
+
+class MelhorEnvioService(models.Model):
+    external_id = models.BigIntegerField(unique=True)
+    company = models.ForeignKey(
+        MelhorEnvioCompany,
+        on_delete=models.PROTECT,
+        related_name="services",
+    )
+    name = models.CharField(max_length=255)
+    type = models.CharField(max_length=64, blank=True, default="")
+    range = models.CharField(max_length=64, blank=True, default="")
+    is_available = models.BooleanField(default=True)
+    is_enabled = models.BooleanField(default=False)
+    version = models.PositiveIntegerField(default=0)
+    first_seen_at = models.DateTimeField(auto_now_add=True)
+    last_seen_at = models.DateTimeField(default=timezone.now)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("company__name", "name", "pk")
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(external_id__gte=0),
+                name="melhor_envio_service_external_id_nonnegative",
+            )
         ]
 
     def __str__(self):

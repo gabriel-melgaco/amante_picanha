@@ -43,6 +43,12 @@ vi.mock('../api/managementShipping.js', () => ({
   fetchDispatchBoxes: vi.fn(),
   createDispatchBox: vi.fn(),
   updateDispatchBox: vi.fn(),
+  fetchMelhorEnvioConnection: vi.fn(),
+  fetchMelhorEnvioServices: vi.fn(),
+  startMelhorEnvioAuthorization: vi.fn(),
+  disconnectMelhorEnvio: vi.fn(),
+  syncMelhorEnvio: vi.fn(),
+  updateMelhorEnvioService: vi.fn(),
 }))
 
 import { fetchAdminAccess } from '../api/accounts.js'
@@ -50,6 +56,8 @@ import { fetchManagedCategories } from '../api/categories.js'
 import { fetchProducts } from '../api/managementProducts.js'
 import {
   fetchDispatchBoxes,
+  fetchMelhorEnvioConnection,
+  fetchMelhorEnvioServices,
   fetchShippingOrigin,
   fetchShippingSettings,
 } from '../api/managementShipping.js'
@@ -144,6 +152,28 @@ beforeEach(() => {
   })
   fetchShippingOrigin.mockResolvedValue({ kind: 'ok', status: 200, origin: null })
   fetchDispatchBoxes.mockResolvedValue({ kind: 'ok', status: 200, boxes: [] })
+  fetchMelhorEnvioConnection.mockResolvedValue({
+    kind: 'ok',
+    status: 200,
+    connection: {
+      enabled: false,
+      configured: false,
+      environment: 'sandbox',
+      status: 'disconnected',
+      account: null,
+      granted_scopes: [],
+      access_token_expires_at: null,
+      refresh_token_expires_at: null,
+      connected_at: null,
+      disconnected_at: null,
+      last_refresh_at: null,
+      last_sync_at: null,
+      last_error_code: null,
+      last_error_at: null,
+      version: 0,
+    },
+  })
+  fetchMelhorEnvioServices.mockResolvedValue({ kind: 'ok', status: 200, services: [] })
 })
 
 describe('Management', () => {

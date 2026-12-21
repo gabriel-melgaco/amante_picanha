@@ -2,11 +2,17 @@ import { useEffect, useRef, useState } from 'react'
 import { useAuth } from '../auth/useAuth.js'
 import {
   createDispatchBox,
+  disconnectMelhorEnvio,
   fetchDispatchBoxes,
+  fetchMelhorEnvioConnection,
+  fetchMelhorEnvioServices,
   fetchShippingOrigin,
   fetchShippingSettings,
   saveShippingOrigin,
+  startMelhorEnvioAuthorization,
+  syncMelhorEnvio,
   updateDispatchBox,
+  updateMelhorEnvioService,
   updateShippingSettings,
 } from '../api/managementShipping.js'
 import AuthAlert from '../components/AuthAlert.jsx'
@@ -29,6 +35,146 @@ const ORIGIN_FIELDS = [
   { name: 'phone', label: 'Telefone', maxLength: 32, required: true },
   { name: 'email', label: 'E-mail', maxLength: 254, required: true, type: 'email' },
 ]
+
+const MELHOR_ENVIO_CALLBACK_MESSAGES = {
+  connected: { tone: 'success', message: 'Conta do Melhor Envio conectada.' },
+  oauth_denied: { tone: 'error', message: 'A autorização no Melhor Envio foi recusada.' },
+  oauth_state_invalid: {
+    tone: 'error',
+    message: 'A solicitação de autorização expirou ou é inválida. Tente novamente.',
+  },
+  provider_unavailable: {
+    tone: 'error',
+    message: 'O Melhor Envio está indisponível no momento. Tente novamente.',
+  },
+  provider_timeout: {
+    tone: 'error',
+    message: 'O Melhor Envio demorou para responder. Tente novamente.',
+  },
+  rate_limited: {
+    tone: 'error',
+    message: 'O Melhor Envio limitou as requisições. Tente novamente em instantes.',
+  },
+  invalid_response: {
+    tone: 'error',
+    message: 'O Melhor Envio retornou uma resposta inválida.',
+  },
+  reauthorization_required: {
+    tone: 'error',
+    message: 'É necessário reautorizar a conta no Melhor Envio.',
+  },
+  not_configured: {
+    tone: 'error',
+    message: 'A integração com o Melhor Envio não está configurada no servidor.',
+  },
+  already_connected: {
+    tone: 'error',
+    message: 'Já existe uma conta do Melhor Envio conectada.',
+  },
+}
+
+const MELHOR_ENVIO_ACTION_MESSAGES = {
+  disabled: 'A integração com o Melhor Envio está desativada.',
+  not_configured: 'A integração com o Melhor Envio não está configurada no servidor.',
+  not_connected: 'Nenhuma conta do Melhor Envio está conectada.',
+  already_connected: 'Já existe uma conta do Melhor Envio conectada. Recarregue os dados.',
+  oauth_state_invalid: 'A solicitação de autorização expirou ou é inválida. Tente novamente.',
+  oauth_denied: 'A autorização no Melhor Envio foi recusada.',
+  reauthorization_required: 'É necessário reautorizar a conta no Melhor Envio.',
+  provider_timeout: 'O Melhor Envio demorou para responder. Tente novamente.',
+  provider_unavailable: 'O Melhor Envio está indisponível no momento. Tente novamente.',
+  rate_limited: 'O Melhor Envio limitou as requisições. Tente novamente em instantes.',
+  invalid_response: 'O Melhor Envio retornou uma resposta inválida.',
+  version_conflict: 'Os dados mudaram em outra sessão. Os dados foram recarregados.',
+  service_unavailable: 'Este serviço está indisponível e não pode ser habilitado.',
+  not_found: 'Serviço não encontrado. Os dados foram recarregados.',
+}
+
+const MELHOR_ENVIO_RELOAD_KINDS = new Set([
+  'disabled',
+  'not_configured',
+  'not_connected',
+  'already_connected',
+  'reauthorization_required',
+  'provider_timeout',
+  'provider_unavailable',
+  'rate_limited',
+  'invalid_response',
+  'version_conflict',
+  'conflict',
+  'not_found',
+  'service_unavailable',
+  'uncertain',
+  'network',
+  'timeout',
+])
+
+function melhorEnvioActionMessage(kind, uncertainMessage) {
+  if (kind === 'uncertain' || kind === 'network' || kind === 'timeout') {
+    return uncertainMessage
+  }
+  if (kind === 'anonymous') return adminErrorMessage('anonymous')
+  if (kind === 'denied' || kind === 'forbidden') {
+    return adminErrorMessage('denied')
+  }
+  if (kind === 'csrf') return adminErrorMessage('csrf')
+  if (kind === 'inactive') return adminErrorMessage('inactive')
+  if (kind === 'verification_required') {
+    return adminErrorMessage('verification_required')
+  }
+  return MELHOR_ENVIO_ACTION_MESSAGES[kind] ?? 'Não foi possível concluir a operação.'
+}
+
+function validCallbackCode(code) {
+  return Object.hasOwn(MELHOR_ENVIO_CALLBACK_MESSAGES, code)
+}
+
+function readMelhorEnvioCallback() {
+  if (typeof window === 'undefined' || !window.location) return null
+  const url = new URL(window.location.href)
+  const raw = url.searchParams.get('melhor_envio')
+  if (raw === null) return null
+  url.searchParams.delete('melhor_envio')
+  const next = `${url.pathname}${url.search}${url.hash}`
+  window.history.replaceState(window.history.state, '', next)
+  return validCallbackCode(raw) ? raw : 'invalid_callback'
+}
+
+function formatDateTime(value) {
+  if (!value) return '—'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return '—'
+  return date.toLocaleString('pt-BR', {
+    dateStyle: 'short',
+    timeStyle: 'short',
+  })
+}
+
+function groupServicesByCompany(services) {
+  const groups = new Map()
+  for (const service of services) {
+    const key = service.company.id
+    if (!groups.has(key)) {
+      groups.set(key, { company: service.company, services: [] })
+    }
+    groups.get(key).services.push(service)
+  }
+  return [...groups.values()]
+    .map(group => ({
+      ...group,
+      services: [...group.services].sort(
+        (left, right) => (
+          left.name.localeCompare(right.name, 'pt-BR')
+          || (left.external_id - right.external_id)
+          || (left.id - right.id)
+        ),
+      ),
+    }))
+    .sort((left, right) => (
+      left.company.name.localeCompare(right.company.name, 'pt-BR')
+      || (left.company.id - right.company.id)
+    ))
+}
 
 const BOX_DECIMALS = {
   inner_length_cm: { places: 2, max: '999999.99', label: 'comprimento interno' },
@@ -198,7 +344,7 @@ function validateBox(form) {
   return { errors, payload }
 }
 
-export default function ManagementShipping() {
+export default function ManagementShipping({ navigate } = {}) {
   const { refresh } = useAuth()
   const [status, setStatus] = useState('loading')
   const [loadError, setLoadError] = useState(null)
@@ -213,10 +359,30 @@ export default function ManagementShipping() {
   const [boxes, setBoxes] = useState([])
   const [boxForm, setBoxForm] = useState(null)
   const [boxErrors, setBoxErrors] = useState({})
+  const [connection, setConnection] = useState(null)
+  const [services, setServices] = useState([])
+  const [confirmingDisconnect, setConfirmingDisconnect] = useState(false)
   const [alert, setAlert] = useState(null)
   const [pending, setPending] = useState(null)
   const request = useRef(null)
   const mounted = useRef(true)
+  const callbackHandled = useRef(false)
+
+  useEffect(() => {
+    if (callbackHandled.current) return
+    callbackHandled.current = true
+    const callback = readMelhorEnvioCallback()
+    if (callback === null) return
+    if (callback === 'invalid_callback') {
+      setAlert({
+        tone: 'error',
+        message: 'Não foi possível concluir a conexão com o Melhor Envio.',
+      })
+      return
+    }
+    if (callback === 'connected') refresh({ quiet: true })
+    setAlert(MELHOR_ENVIO_CALLBACK_MESSAGES[callback])
+  }, [refresh])
 
   useEffect(() => {
     mounted.current = true
@@ -236,11 +402,25 @@ export default function ManagementShipping() {
       fetchShippingSettings({ signal: controller.signal }),
       fetchShippingOrigin({ signal: controller.signal }),
       fetchDispatchBoxes({ signal: controller.signal }),
+      fetchMelhorEnvioConnection({ signal: controller.signal }),
+      fetchMelhorEnvioServices({ signal: controller.signal }),
     ]).then(
-      ([settingsResult, originResult, boxesResult]) => {
+      ([
+        settingsResult,
+        originResult,
+        boxesResult,
+        connectionResult,
+        servicesResult,
+      ]) => {
         if (!mounted.current || controller.signal.aborted) return
         setRefreshing(false)
-        const results = [settingsResult, originResult, boxesResult]
+        const results = [
+          settingsResult,
+          originResult,
+          boxesResult,
+          connectionResult,
+          servicesResult,
+        ]
         const failed = results.find(result => result.kind !== 'ok')
         if (failed) {
           if (failed.kind === 'aborted') return
@@ -254,6 +434,8 @@ export default function ManagementShipping() {
         setOrigin(originResult.origin)
         setOriginForm(originToForm(originResult.origin))
         setBoxes(sortBoxes(boxesResult.boxes))
+        setConnection(connectionResult.connection)
+        setServices(servicesResult.services)
         setLoadError(null)
         setStatus('ready')
       },
@@ -271,6 +453,173 @@ export default function ManagementShipping() {
     if (pending) return
     setAlert(null)
     setAttempt(value => value + 1)
+  }
+
+  function refreshFromServer() {
+    setAttempt(value => value + 1)
+  }
+
+  async function refreshServicesFromServer() {
+    try {
+      const result = await fetchMelhorEnvioServices()
+      if (mounted.current && result?.kind === 'ok') {
+        setServices(result.services)
+      }
+    } catch {
+      // The next full reload remains the source of truth.
+    }
+  }
+
+  function handleMelhorEnvioFailure(result, uncertainMessage, { reload = true } = {}) {
+    if (result.kind === 'anonymous') refresh({ quiet: true })
+    setAlert({
+      tone: 'error',
+      message: melhorEnvioActionMessage(result.kind, uncertainMessage),
+    })
+    if (reload && MELHOR_ENVIO_RELOAD_KINDS.has(result.kind)) {
+      refreshFromServer()
+    }
+  }
+
+  async function handleConnect() {
+    if (pending) return
+    setPending('authorize')
+    setAlert(null)
+    try {
+      const result = await startMelhorEnvioAuthorization()
+      if (!mounted.current) return
+      if (result.kind === 'ok') {
+        const go = navigate ?? (url => window.location.assign(url))
+        go(result.authorization_url)
+        return
+      }
+      handleMelhorEnvioFailure(
+        result,
+        'Não foi possível iniciar a conexão com o Melhor Envio. Os dados foram recarregados.',
+      )
+    } catch {
+      if (mounted.current) {
+        setAlert({
+          tone: 'error',
+          message: 'Não foi possível iniciar a conexão com o Melhor Envio. Os dados foram recarregados.',
+        })
+        refreshFromServer()
+      }
+    } finally {
+      if (mounted.current) setPending(null)
+    }
+  }
+
+  async function handleSync() {
+    if (pending) return
+    setPending('sync')
+    setAlert(null)
+    try {
+      const result = await syncMelhorEnvio()
+      if (!mounted.current) return
+      if (result.kind === 'ok') {
+        setConnection(result.connection)
+        setServices(result.services)
+        setAlert({ tone: 'success', message: 'Catálogo do Melhor Envio sincronizado.' })
+        return
+      }
+      handleMelhorEnvioFailure(
+        result,
+        'Não foi possível confirmar a sincronização com o Melhor Envio. Os dados foram recarregados.',
+      )
+    } catch {
+      if (mounted.current) {
+        setAlert({
+          tone: 'error',
+          message: 'Não foi possível confirmar a sincronização com o Melhor Envio. Os dados foram recarregados.',
+        })
+        refreshFromServer()
+      }
+    } finally {
+      if (mounted.current) setPending(null)
+    }
+  }
+
+  async function handleDisconnect(version) {
+    if (pending) return
+    setPending('disconnect')
+    setAlert(null)
+    try {
+      const result = await disconnectMelhorEnvio({
+        confirm: true,
+        expected_version: version,
+      })
+      if (!mounted.current) return
+      setConfirmingDisconnect(false)
+      if (result.kind === 'ok') {
+        setConnection(result.connection)
+        setAlert({ tone: 'success', message: 'Conta do Melhor Envio desconectada.' })
+        await refreshServicesFromServer()
+        return
+      }
+      handleMelhorEnvioFailure(
+        result,
+        'Não foi possível confirmar a desconexão do Melhor Envio. Os dados foram recarregados.',
+      )
+      if (result.kind === 'validation') {
+        const nonField = fieldText(result.fields?.non_field_errors)
+        const confirm = fieldText(result.fields?.confirm)
+        setAlert({
+          tone: 'error',
+          message: confirm || nonField || 'Não foi possível desconectar a conta.',
+        })
+      }
+    } catch {
+      if (mounted.current) {
+        setAlert({
+          tone: 'error',
+          message: 'Não foi possível confirmar a desconexão do Melhor Envio. Os dados foram recarregados.',
+        })
+        refreshFromServer()
+      }
+    } finally {
+      if (mounted.current) setPending(null)
+    }
+  }
+
+  async function handleToggleService(service) {
+    if (pending) return
+    const nextEnabled = !service.is_enabled
+    setPending(`service-${service.id}`)
+    setAlert(null)
+    try {
+      const result = await updateMelhorEnvioService(service.id, {
+        is_enabled: nextEnabled,
+        expected_version: service.version,
+      })
+      if (!mounted.current) return
+      if (result.kind === 'ok') {
+        setServices(current => current.map(item => (
+          item.id === result.service.id ? result.service : item
+        )))
+        setAlert({
+          tone: 'success',
+          message: result.service.is_enabled
+            ? 'Serviço habilitado localmente.'
+            : 'Serviço desabilitado localmente.',
+        })
+        return
+      }
+      handleMelhorEnvioFailure(
+        result,
+        'Não foi possível confirmar a alteração do serviço. Os dados foram recarregados.',
+      )
+    } catch {
+      if (mounted.current) {
+        setAlert({
+          tone: 'error',
+          message: 'Não foi possível confirmar a alteração do serviço. Os dados foram recarregados.',
+        })
+        refreshFromServer()
+      }
+    } finally {
+      if (mounted.current) setPending(null)
+    }
   }
 
   function showMutationError(result, {
@@ -532,6 +881,10 @@ export default function ManagementShipping() {
     }
   }
 
+  const groupedServices = groupServicesByCompany(services)
+  const environmentLabel = connection?.environment === 'production' ? 'Produção' : 'Sandbox'
+  const environmentClass = connection?.environment === 'production' ? 'production' : 'sandbox'
+
   if (status === 'loading') {
     return (
       <section className="account-section" aria-labelledby="shipping-title">
@@ -569,8 +922,8 @@ export default function ManagementShipping() {
         <div>
           <h2 id="shipping-title">Frete</h2>
           <p className="field-hint">
-            Configure a origem, as caixas de expedição e a política local de
-            reserva e cotação.
+            Configure a origem, as caixas de expedição, a política local e a
+            integração com o Melhor Envio.
           </p>
         </div>
         <button
@@ -590,11 +943,278 @@ export default function ManagementShipping() {
       )}
       {alert && <AuthAlert tone={alert.tone} autoFocus>{alert.message}</AuthAlert>}
 
-      <aside className="shipping-future" aria-label="Próxima fase">
-        A conexão com o Melhor Envio, os serviços e as cotações virão em uma
-        próxima fase. Nesta tela ficam apenas a origem, as caixas e a política
-        locais.
-      </aside>
+      <section
+        className="shipping-card shipping-melhor-envio"
+        aria-labelledby="melhor-envio-title"
+        aria-busy={pending === 'authorize' || pending === 'sync' || pending === 'disconnect'}
+      >
+        <div className="account-toolbar">
+          <div>
+            <h3 id="melhor-envio-title">Melhor Envio</h3>
+            <p className="field-hint">
+              Conexão OAuth, conta, validade dos tokens e catálogo de serviços.
+            </p>
+          </div>
+          {connection?.enabled && connection?.configured && (
+            <span className={`shipping-env shipping-env--${environmentClass}`}>
+              {environmentLabel}
+            </span>
+          )}
+        </div>
+
+        {connection && !connection.enabled && (
+          <p className="field-hint" role="status">
+            Integração com o Melhor Envio desativada.
+          </p>
+        )}
+        {connection?.enabled && !connection.configured && (
+          <p className="field-hint" role="status">
+            A integração com o Melhor Envio está ativa, mas a configuração do
+            servidor está incompleta.
+          </p>
+        )}
+        {connection?.enabled && connection.configured && connection.status === 'disconnected' && (
+          <div className="shipping-melhor-envio__state">
+            <p className="field-hint">
+              Nenhuma conta conectada. A autorização acontece no ambiente do
+              Melhor Envio.
+            </p>
+            <div className="account-actions">
+              <button
+                className="account-submit"
+                type="button"
+                onClick={handleConnect}
+                disabled={Boolean(pending)}
+              >
+                {pending === 'authorize' ? 'Redirecionando…' : 'Conectar'}
+              </button>
+            </div>
+          </div>
+        )}
+        {connection?.enabled && connection.configured && connection.status !== 'disconnected' && (
+          <div className="shipping-melhor-envio__state">
+            <dl className="shipping-details">
+              <div>
+                <dt>Ambiente</dt>
+                <dd>
+                  <span className={`shipping-env shipping-env--${environmentClass}`}>
+                    {environmentLabel}
+                  </span>
+                </dd>
+              </div>
+              <div>
+                <dt>Conta conectada</dt>
+                <dd>
+                  {[
+                    connection.account?.name,
+                    connection.account?.email,
+                  ].filter(Boolean).join(' · ') || '—'}
+                </dd>
+              </div>
+              <div>
+                <dt>Escopos concedidos</dt>
+                <dd>
+                  {connection.granted_scopes.length > 0
+                    ? connection.granted_scopes.join(', ')
+                    : '—'}
+                </dd>
+              </div>
+              <div>
+                <dt>Expiração do access token</dt>
+                <dd>{formatDateTime(connection.access_token_expires_at)}</dd>
+              </div>
+              <div>
+                <dt>Expiração do refresh token</dt>
+                <dd>{formatDateTime(connection.refresh_token_expires_at)}</dd>
+              </div>
+              <div>
+                <dt>Última renovação</dt>
+                <dd>{formatDateTime(connection.last_refresh_at)}</dd>
+              </div>
+              <div>
+                <dt>Última sincronização</dt>
+                <dd>{formatDateTime(connection.last_sync_at)}</dd>
+              </div>
+              {connection.last_error_code && (
+                <div className="shipping-details__error">
+                  <dt>Último erro</dt>
+                  <dd>
+                    <code>{connection.last_error_code}</code>
+                    {connection.last_error_at
+                      ? ` · ${formatDateTime(connection.last_error_at)}`
+                      : ''}
+                  </dd>
+                </div>
+              )}
+            </dl>
+
+            {connection.status === 'reauthorization_required' && (
+              <p className="field-hint">
+                A autorização atual não é mais válida. Reautorize a conta para
+                continuar.
+              </p>
+            )}
+            {connection.status === 'error' && (
+              <p className="field-hint">
+                A conexão está em estado de erro. Verifique o código acima.
+              </p>
+            )}
+
+            <div className="account-actions">
+              {connection.status === 'reauthorization_required' && (
+                <button
+                  className="account-submit"
+                  type="button"
+                  onClick={handleConnect}
+                  disabled={Boolean(pending)}
+                >
+                  {pending === 'authorize' ? 'Redirecionando…' : 'Reautorizar'}
+                </button>
+              )}
+              {connection.status === 'connected' && (
+                <button
+                  className="account-submit"
+                  type="button"
+                  onClick={handleSync}
+                  disabled={Boolean(pending)}
+                >
+                  {pending === 'sync' ? 'Sincronizando…' : 'Sincronizar'}
+                </button>
+              )}
+              <button
+                className="account-secondary"
+                type="button"
+                onClick={() => setConfirmingDisconnect(true)}
+                disabled={Boolean(pending) || confirmingDisconnect}
+              >
+                Desconectar
+              </button>
+            </div>
+
+            {confirmingDisconnect && (
+              <div
+                className="shipping-disconnect-confirm"
+                role="group"
+                aria-label="Confirmar desconexão"
+              >
+                <p>
+                  Desconectar apaga os tokens locais. Os serviços ficam
+                  indisponíveis para consulta futura e o histórico é preservado.
+                </p>
+                <div className="account-actions">
+                  <button
+                    className="account-submit"
+                    type="button"
+                    onClick={() => handleDisconnect(connection.version)}
+                    disabled={Boolean(pending)}
+                  >
+                    {pending === 'disconnect'
+                      ? 'Desconectando…'
+                      : 'Confirmar desconexão'}
+                  </button>
+                  <button
+                    className="account-secondary"
+                    type="button"
+                    onClick={() => setConfirmingDisconnect(false)}
+                    disabled={Boolean(pending)}
+                  >
+                    Cancelar
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </section>
+
+      {connection?.enabled && connection.configured && (
+        <section
+          className="shipping-card shipping-melhor-envio-services"
+          aria-labelledby="melhor-envio-services-title"
+          aria-busy={pending === 'sync'}
+        >
+          <h3 id="melhor-envio-services-title">Serviços do Melhor Envio</h3>
+          <p className="field-hint">
+            Novos serviços começam desabilitados. Serviços ausentes na última
+            sincronização ficam indisponíveis sem apagar o histórico.
+          </p>
+          {services.length === 0 ? (
+            <p className="field-hint">Nenhum serviço sincronizado.</p>
+          ) : (
+            <div className="shipping-companies">
+              {groupedServices.map(group => (
+                <section
+                  className="shipping-company"
+                  key={group.company.id}
+                  aria-labelledby={`melhor-envio-company-${group.company.id}`}
+                >
+                  <div className="shipping-company__header">
+                    <h4 id={`melhor-envio-company-${group.company.id}`}>
+                      {group.company.name}
+                    </h4>
+                    <span
+                      className={
+                        group.company.is_available
+                          ? 'category-badge category-badge--active'
+                          : 'category-badge category-badge--inactive'
+                      }
+                    >
+                      {group.company.is_available ? 'Disponível' : 'Indisponível'}
+                    </span>
+                  </div>
+                  <ul className="shipping-services">
+                    {group.services.map(service => {
+                      const toggleDisabled = (
+                        Boolean(pending)
+                        || (!service.is_available && !service.is_enabled)
+                      )
+                      return (
+                        <li className="shipping-service" key={service.id}>
+                          <div className="shipping-service__info">
+                            <span className="shipping-service__name">
+                              {service.name}
+                            </span>
+                            <span className="shipping-service__meta">
+                              ID externo {service.external_id}
+                              {service.type ? ` · ${service.type}` : ''}
+                              {service.range ? ` · ${service.range}` : ''}
+                            </span>
+                          </div>
+                          <span
+                            className={
+                              service.is_available
+                                ? 'category-badge category-badge--active'
+                                : 'category-badge category-badge--inactive'
+                            }
+                          >
+                            {service.is_available ? 'Disponível' : 'Indisponível'}
+                          </span>
+                          <label className="shipping-service__toggle">
+                            <input
+                              type="checkbox"
+                              checked={service.is_enabled}
+                              disabled={toggleDisabled}
+                              onChange={() => handleToggleService(service)}
+                              aria-label={`Habilitar ${service.name} em ${group.company.name}`}
+                            />
+                            <span>
+                              {pending === `service-${service.id}`
+                                ? 'Salvando…'
+                                : service.is_enabled
+                                  ? 'Habilitado localmente'
+                                  : 'Desabilitado localmente'}
+                            </span>
+                          </label>
+                        </li>
+                      )
+                    })}
+                  </ul>
+                </section>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
 
       <section className="shipping-card" aria-labelledby="shipping-origin-title">
         <h3 id="shipping-origin-title">Origem</h3>

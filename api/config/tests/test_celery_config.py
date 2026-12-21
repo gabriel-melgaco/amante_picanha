@@ -40,13 +40,60 @@ class CeleryConfigTests(SimpleTestCase):
         ):
             self.assertEqual(require_broker_url(), "redis://redis:6379/0")
 
-    def test_no_business_or_oauth_schedules_exist_in_this_phase(self):
-        self.assertEqual(settings.CELERY_BEAT_SCHEDULE, {})
-        self.assertEqual(dict(app.conf.beat_schedule), {})
-        forbidden = ("oauth", "order", "token", "reservation", "label")
+    def test_beat_schedule_contains_only_phase_2_melhor_envio_tasks(self):
+        expected = {
+            "melhor_envio_refresh_token": (
+                "shipping.tasks.refresh_melhor_envio_token",
+                "melhor_envio_refresh_token",
+            ),
+            "melhor_envio_sync_catalog": (
+                "shipping.tasks.sync_melhor_envio_catalog",
+                "melhor_envio_sync_catalog",
+            ),
+        }
+        schedule = settings.CELERY_BEAT_SCHEDULE
+        self.assertEqual(set(schedule), set(expected))
+        self.assertEqual(set(app.conf.beat_schedule), set(expected))
+        for name, (task_name, task_func_name) in expected.items():
+            entry = schedule[name]
+            self.assertEqual(entry["task"], task_name)
+            self.assertNotIn("args", entry)
+            self.assertNotIn("kwargs", entry)
+            self.assertIn(task_name, app.tasks)
+            self.assertEqual(app.tasks[task_name].name, task_name)
+            self.assertEqual(app.tasks[task_name].__name__, task_name.split(".")[-1])
+        self.assertIsNotNone(settings.CELERY_BEAT_SCHEDULE[
+            "melhor_envio_refresh_token"
+        ]["schedule"])
+        self.assertIsNotNone(settings.CELERY_BEAT_SCHEDULE[
+            "melhor_envio_sync_catalog"
+        ]["schedule"])
+
         registered = [name.lower() for name in app.tasks]
-        for marker in forbidden:
+        scheduled_names = {entry["task"] for entry in schedule.values()}
+        self.assertEqual(scheduled_names, {
+            "shipping.tasks.refresh_melhor_envio_token",
+            "shipping.tasks.sync_melhor_envio_catalog",
+        })
+        for marker in (
+            "quote",
+            "calculate",
+            "order",
+            "reservation",
+            "label",
+            "tracking",
+            "webhook",
+            "checkout",
+            "purchase",
+        ):
             self.assertFalse(
                 [name for name in registered if marker in name],
-                f"unexpected phase-2/3 task registered: {marker}",
+                f"unexpected phase-3/4 task registered: {marker}",
             )
+        # Refresh must happen every 6 hours; sync once a day.
+        refresh_schedule = schedule["melhor_envio_refresh_token"]["schedule"]
+        sync_schedule = schedule["melhor_envio_sync_catalog"]["schedule"]
+        self.assertEqual(set(refresh_schedule.minute), {0})
+        self.assertEqual(set(refresh_schedule.hour), {0, 6, 12, 18})
+        self.assertEqual(set(sync_schedule.minute), {15})
+        self.assertEqual(set(sync_schedule.hour), {3})

@@ -46,25 +46,12 @@ POSTAL_PATTERN = re.compile(r"^[0-9]{5}-?[0-9]{3}$")
 MAX_VERSION = 2**31 - 1
 
 
-class ShippingError(Exception):
-    """Base class for shipping domain refusals."""
-
-
-class ShippingValidationError(ShippingError):
-    def __init__(self, fields):
-        self.fields = dict(fields)
-        super().__init__("Invalid shipping data.")
-
-
-class ShippingNotFound(ShippingError):
-    pass
-
-
-class ShippingConflict(ShippingError):
-    def __init__(self, code, detail):
-        self.code = code
-        self.detail = detail
-        super().__init__(detail)
+from .errors import (
+    ShippingConflict,
+    ShippingError,
+    ShippingNotFound,
+    ShippingValidationError,
+)
 
 
 def _lock_config():
@@ -450,3 +437,18 @@ def update_dispatch_box(box_id, changes, expected_version):
         box.version += 1
         box.save()
         return box
+
+
+# Phase 2 Melhor Envio domain services are re-exported here so the shipping
+# service module remains the single import point for callers and tests.
+from .melhor_envio_services import (  # noqa: E402
+    MelhorEnvioDomainError,
+    disconnect_melhor_envio,
+    get_melhor_envio_connection,
+    get_valid_access_token,
+    handle_melhor_envio_callback,
+    list_melhor_envio_services,
+    start_melhor_envio_authorization,
+    sync_melhor_envio_catalog,
+    update_melhor_envio_service,
+)

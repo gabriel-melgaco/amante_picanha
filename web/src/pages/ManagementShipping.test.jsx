@@ -19,11 +19,19 @@ vi.mock('../api/managementShipping.js', () => ({
   fetchDispatchBoxes: vi.fn(),
   createDispatchBox: vi.fn(),
   updateDispatchBox: vi.fn(),
+  fetchMelhorEnvioConnection: vi.fn(),
+  fetchMelhorEnvioServices: vi.fn(),
+  startMelhorEnvioAuthorization: vi.fn(),
+  disconnectMelhorEnvio: vi.fn(),
+  syncMelhorEnvio: vi.fn(),
+  updateMelhorEnvioService: vi.fn(),
 }))
 
 import {
   createDispatchBox,
   fetchDispatchBoxes,
+  fetchMelhorEnvioConnection,
+  fetchMelhorEnvioServices,
   fetchShippingOrigin,
   fetchShippingSettings,
   saveShippingOrigin,
@@ -75,6 +83,24 @@ const box = {
   updated_at: '2026-12-19T12:00:00+00:00',
 }
 
+const disabledConnection = {
+  enabled: false,
+  configured: false,
+  environment: 'sandbox',
+  status: 'disconnected',
+  account: null,
+  granted_scopes: [],
+  access_token_expires_at: null,
+  refresh_token_expires_at: null,
+  connected_at: null,
+  disconnected_at: null,
+  last_refresh_at: null,
+  last_sync_at: null,
+  last_error_code: null,
+  last_error_at: null,
+  version: 0,
+}
+
 function okSettings(overrides = {}) {
   return { kind: 'ok', status: 200, settings: { ...settings, ...overrides } }
 }
@@ -96,6 +122,16 @@ beforeEach(() => {
   fetchShippingSettings.mockResolvedValue(okSettings())
   fetchShippingOrigin.mockResolvedValue({ kind: 'ok', status: 200, origin: null })
   fetchDispatchBoxes.mockResolvedValue({ kind: 'ok', status: 200, boxes: [] })
+  fetchMelhorEnvioConnection.mockResolvedValue({
+    kind: 'ok',
+    status: 200,
+    connection: disabledConnection,
+  })
+  fetchMelhorEnvioServices.mockResolvedValue({
+    kind: 'ok',
+    status: 200,
+    services: [],
+  })
 })
 
 async function fillOrigin(user) {
@@ -138,16 +174,18 @@ describe('ManagementShipping', () => {
     expect(fetchDispatchBoxes).toHaveBeenCalledTimes(1)
   })
 
-  it('renders sections, absent origin and the next-phase callout without OAuth', async () => {
+  it('renders the Melhor Envio card and keeps existing shipping sections', async () => {
     render(<ManagementShipping />)
 
     expect(await screen.findByRole('heading', { name: 'Origem' })).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'Caixas' })).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'Política' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Melhor Envio' })).toBeInTheDocument()
     expect(screen.getByText('Nenhuma origem cadastrada.')).toBeInTheDocument()
     expect(screen.getByText('Nenhuma caixa cadastrada.')).toBeInTheDocument()
-    expect(screen.getByText(/Melhor Envio/)).toHaveTextContent(/próxima fase/i)
-    expect(screen.queryByText(/OAuth/i)).not.toBeInTheDocument()
+    expect(screen.getByText(/Integração com o Melhor Envio desativada/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Conectar' })).not.toBeInTheDocument()
+    expect(screen.queryByText(/próxima fase/i)).not.toBeInTheDocument()
     expect(screen.getByLabelText('Reserva de estoque (min)')).toHaveValue('30')
     expect(screen.getByLabelText('Validade da cotação (min)')).toHaveValue('15')
     expect(screen.getByLabelText('Versão do algoritmo')).toHaveValue('v1')

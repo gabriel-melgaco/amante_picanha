@@ -147,7 +147,7 @@ class VariantBasePriceMigrationTests(TransactionTestCase):
             )
         finally:
             restore = MigrationExecutor(connection)
-            restore.migrate([SHIPPING_PROFILE_MIGRATION])
+            restore.migrate(restore.loader.graph.leaf_nodes())
 
 
 class VariantShippingProfileMigrationTests(TransactionTestCase):
@@ -192,7 +192,7 @@ class VariantShippingProfileMigrationTests(TransactionTestCase):
             self.assertIsNone(migrated.shipping_profile_updated_at)
         finally:
             restore = MigrationExecutor(connection)
-            restore.migrate([SHIPPING_PROFILE_MIGRATION])
+            restore.migrate(restore.loader.graph.leaf_nodes())
 
 
 class GalleryPositionMigrationTests(TransactionTestCase):

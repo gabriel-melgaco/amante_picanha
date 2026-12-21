@@ -1,9 +1,14 @@
 import json
 
+from urllib.parse import urlsplit
+
 from django.conf import settings
 from django.core.exceptions import RequestDataTooBig
 
 from accounts.views import private_json
+
+from .melhor_envio import sanitize_provider_text
+from .melhor_envio_config import CONNECTION_ERROR_CODES
 
 UNKNOWN_MESSAGE = "Campo desconhecido."
 
@@ -107,6 +112,136 @@ def serialize_origin(origin):
         "version": origin.version,
         "created_at": origin.created_at.isoformat(),
         "updated_at": origin.updated_at.isoformat(),
+    }
+
+
+def _iso(value):
+    return value.isoformat() if value is not None else None
+
+
+def _safe_url(value):
+    if not isinstance(value, str) or len(value) > 500:
+        return None
+    if any(char.isspace() or ord(char) < 32 for char in value):
+        return None
+    parsed = urlsplit(value)
+    if (
+        parsed.scheme not in ("http", "https")
+        or not parsed.netloc
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+    ):
+        return None
+    return value
+
+
+def _serialize_melhor_envio_company(company):
+    return {
+        "id": company.pk,
+        "external_id": company.external_id,
+        "name": sanitize_provider_text(company.name, 255) or "",
+        "picture": _safe_url(company.picture_url),
+        "is_available": bool(company.is_available),
+    }
+
+
+def serialize_melhor_envio_service(service):
+    return {
+        "id": service.pk,
+        "external_id": service.external_id,
+        "name": sanitize_provider_text(service.name, 255) or "",
+        "type": sanitize_provider_text(service.type, 64) or "",
+        "range": sanitize_provider_text(service.range, 64) or "",
+        "is_available": bool(service.is_available),
+        "is_enabled": bool(service.is_enabled),
+        "version": service.version,
+        "company": _serialize_melhor_envio_company(service.company),
+        "first_seen_at": _iso(service.first_seen_at),
+        "last_seen_at": _iso(service.last_seen_at),
+        "updated_at": _iso(service.updated_at),
+    }
+
+
+def serialize_melhor_envio_connection(connection, runtime):
+    status = "disconnected"
+    account = None
+    granted_scopes = []
+    access_expires = None
+    refresh_expires = None
+    connected_at = None
+    disconnected_at = None
+    last_refresh_at = None
+    last_sync_at = None
+    last_error_code = None
+    last_error_at = None
+    version = 0
+    if connection is not None:
+        status = connection.status
+        if status not in (
+            "disconnected",
+            "connected",
+            "reauthorization_required",
+            "error",
+        ):
+            status = "error"
+        if (
+            connection.environment != runtime["environment"]
+            and status in ("connected", "error")
+        ):
+            status = "reauthorization_required"
+        account_id = sanitize_provider_text(
+            connection.external_account_id or "", 128
+        )
+        account_name = sanitize_provider_text(
+            connection.account_name or "", 255
+        )
+        account_email = sanitize_provider_text(
+            connection.account_email or "", 254
+        )
+        if account_id or account_name or account_email:
+            account = {
+                "id": account_id or None,
+                "name": account_name or None,
+                "email": account_email or None,
+            }
+        scopes = connection.granted_scopes
+        if isinstance(scopes, list):
+            granted_scopes = [
+                scope
+                for scope in scopes
+                if isinstance(scope, str)
+                and 1 <= len(scope) <= 64
+                and all(
+                    char.isalnum() or char in "._-" for char in scope
+                )
+            ][:64]
+        access_expires = _iso(connection.access_token_expires_at)
+        refresh_expires = _iso(connection.refresh_token_expires_at)
+        connected_at = _iso(connection.connected_at)
+        disconnected_at = _iso(connection.disconnected_at)
+        last_refresh_at = _iso(connection.last_refresh_at)
+        last_sync_at = _iso(connection.last_sync_at)
+        if connection.last_error_code in CONNECTION_ERROR_CODES:
+            last_error_code = connection.last_error_code
+        last_error_at = _iso(connection.last_error_at)
+        version = connection.version
+    return {
+        "enabled": bool(runtime["enabled"]),
+        "configured": bool(runtime["configured"]),
+        "environment": runtime["environment"],
+        "status": status,
+        "account": account,
+        "granted_scopes": granted_scopes,
+        "access_token_expires_at": access_expires,
+        "refresh_token_expires_at": refresh_expires,
+        "connected_at": connected_at,
+        "disconnected_at": disconnected_at,
+        "last_refresh_at": last_refresh_at,
+        "last_sync_at": last_sync_at,
+        "last_error_code": last_error_code,
+        "last_error_at": last_error_at,
+        "version": version,
     }
 
 
