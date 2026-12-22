@@ -721,6 +721,9 @@ class MelhorEnvioClient:
         )
         if response.status_code == 200:
             data = self._json_body(response)
+            if isinstance(data, dict) and "id" in data:
+                # Sandbox returns a bare service object when only one is quoted.
+                data = [data]
             if not isinstance(data, list) or len(data) > MAX_QUOTE_ITEMS:
                 raise MelhorEnvioInvalidResponse("Resposta inválida.")
             return data

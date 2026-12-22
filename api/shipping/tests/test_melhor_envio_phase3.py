@@ -155,6 +155,26 @@ class ShippingQuoteClientTests(SimpleTestCase):
         with self.assertRaises(MelhorEnvioUnauthorized):
             self.client.calculate_shipping("fixture-token", {})
 
+    def test_calculate_accepts_single_service_object_from_sandbox(self):
+        item = {
+            "id": 1,
+            "name": "PAC",
+            "price": "20.03",
+            "custom_price": "20.03",
+            "delivery_time": 6,
+            "custom_delivery_time": 6,
+            "packages": [{
+                "format": "box",
+                "dimensions": {"height": 10, "width": 20, "length": 30},
+                "weight": "0.55",
+                "insurance_value": "189.90",
+            }],
+            "company": {"id": 1, "name": "Correios"},
+        }
+        self.request.return_value = FakeResponse(200, item)
+        result = self.client.calculate_shipping("fixture-token", {})
+        self.assertEqual(result, [item])
+
     def test_calculate_rejects_non_list_or_oversized_response(self):
         self.request.return_value = FakeResponse(200, {"not": "a list"})
         with self.assertRaises(MelhorEnvioInvalidResponse):
