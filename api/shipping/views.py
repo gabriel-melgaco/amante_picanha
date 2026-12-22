@@ -214,7 +214,8 @@ def _parse_optional_empty_json(request):
         "",
         "application/x-www-form-urlencoded",
         "multipart/form-data",
-    ):
+    ) or (content_type == "text/plain" and raw_length in ("", "0")):
+        # WSGI servers report a missing Content-Type as text/plain.
         return {}, None
     return None, error_response(
         415,

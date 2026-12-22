@@ -470,6 +470,48 @@ class MelhorEnvioAPITests(APITestCase):
         self.assertEqual(missing.json()["code"], "melhor_envio_service_not_found")
 
 
+    def test_optional_empty_json_endpoints_accept_empty_text_plain_body(self):
+        self.make_admin()
+        token = self.csrf_token()
+        # WSGI servers such as Django's runserver report a missing Content-Type
+        # header as text/plain even when the body is empty.
+        response = self.client.post(
+            AUTHORIZE_URL,
+            data="",
+            content_type="text/plain",
+            CONTENT_TYPE="text/plain",
+            CONTENT_LENGTH="0",
+            HTTP_X_CSRFTOKEN=token,
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(
+            response.json()["authorization_url"].startswith(
+                "https://sandbox.melhorenvio.com.br/oauth/authorize?"
+            )
+        )
+
+        wrong = self.client.post(
+            AUTHORIZE_URL,
+            data="x",
+            content_type="text/plain",
+            HTTP_X_CSRFTOKEN=token,
+        )
+        self.assertEqual(wrong.status_code, 415)
+        self.assertEqual(wrong.json()["code"], "unsupported_media_type")
+
+        self.connected()
+        with patch("shipping.melhor_envio_services.MelhorEnvioClient", FakeSyncClient):
+            sync = self.client.post(
+                SYNC_URL,
+                data="",
+                content_type="text/plain",
+                CONTENT_TYPE="text/plain",
+                CONTENT_LENGTH="0",
+                HTTP_X_CSRFTOKEN=token,
+            )
+        self.assertEqual(sync.status_code, 200)
+        self.assertEqual(len(sync.json()["services"]), 2)
+
     def test_sync_provider_failure_is_sanitized_and_records_error_code(self):
         self.make_admin()
         token = self.csrf_token()
