@@ -1,4 +1,4 @@
-import { StrictMode, useState } from 'react'
+import { useState } from 'react'
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes, useLocation, useParams } from 'react-router-dom'
@@ -323,14 +323,6 @@ function renderWithPanel() {
   )
 }
 
-function renderStrictPage(props = {}) {
-  return render(
-    <StrictMode>
-      {pageTree(props, vi.fn())}
-    </StrictMode>,
-  )
-}
-
 function notifyProfileChanged(uncertain = false) {
   window.dispatchEvent(new CustomEvent(CLIENTS_CHANGED_EVENT, {
     detail: { kind: 'profile', id: null, uncertain },
@@ -638,9 +630,11 @@ describe('Checkout review', () => {
     expect(screen.getByText('A compra ainda não foi paga.')).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'Frete' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Calcular frete' })).toBeEnabled()
-    expect(screen.getByRole('button', { name: 'Editar dados' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Editar endereço' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Voltar ao carrinho' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Editar dados' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Editar endereço' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Voltar ao carrinho' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Dados' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Endereço' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Confirmar pedido' })).toBeDisabled()
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Dados revisados' })).toHaveFocus())
   })
@@ -670,7 +664,7 @@ describe('Checkout review', () => {
     await requestReview(user)
     await screen.findByRole('heading', { name: 'Dados revisados' })
 
-    await user.click(screen.getByRole('button', { name: 'Editar dados' }))
+    await user.click(screen.getByRole('button', { name: 'Dados' }))
     const phone = screen.getByLabelText('Telefone com DDD')
     await user.clear(phone)
     await user.type(phone, '(11) 3234-5678')
@@ -694,7 +688,8 @@ describe('Checkout review', () => {
     await requestReview(user)
     await screen.findByRole('heading', { name: 'Dados revisados' })
 
-    await user.click(screen.getByRole('button', { name: 'Editar endereço' }))
+    await user.click(screen.getByRole('button', { name: 'Endereço' }))
+    await user.click(await screen.findByRole('button', { name: 'Editar endereço Casa' }))
     const city = screen.getByLabelText('Cidade')
     await user.clear(city)
     await user.type(city, 'Campinas')
@@ -714,7 +709,8 @@ describe('Checkout review', () => {
     await screen.findByRole('heading', { name: 'Dados revisados' })
     updateAddress.mockResolvedValue({ kind: 'network', status: 0 })
 
-    await user.click(screen.getByRole('button', { name: 'Editar endereço' }))
+    await user.click(screen.getByRole('button', { name: 'Endereço' }))
+    await user.click(await screen.findByRole('button', { name: 'Editar endereço Casa' }))
     const city = screen.getByLabelText('Cidade')
     await user.clear(city)
     await user.type(city, 'Campinas')
@@ -735,7 +731,7 @@ describe('Checkout review', () => {
     await screen.findByRole('heading', { name: 'Dados revisados' })
     updateClientProfile.mockResolvedValue({ kind: 'network', status: 0 })
 
-    await user.click(screen.getByRole('button', { name: 'Editar dados' }))
+    await user.click(screen.getByRole('button', { name: 'Dados' }))
     const phone = screen.getByLabelText('Telefone com DDD')
     await user.clear(phone)
     await user.type(phone, '(11) 3234-5678')
@@ -1029,27 +1025,6 @@ describe('Checkout review', () => {
     expect(await screen.findByRole('heading', { name: 'Dados revisados' })).toBeInTheDocument()
   })
 
-  it('opens the selected address for editing even when it is not on the current page', async () => {
-    const user = userEvent.setup()
-    fetchAddresses
-      .mockResolvedValueOnce(listResponse([WORK], 1, true))
-      .mockResolvedValueOnce(listResponse([HOME], 2, false))
-      .mockResolvedValue(listResponse([WORK], 1, true))
-    renderPage()
-    await screen.findByRole('button', { name: 'Selecionar endereço Trabalho' })
-    await user.click(screen.getByRole('button', { name: 'Próxima' }))
-    await screen.findByRole('button', { name: 'Selecionar endereço Casa' })
-    await selectAddress(user)
-    await requestReview(user)
-    await screen.findByRole('heading', { name: 'Dados revisados' })
-
-    await user.click(screen.getByRole('button', { name: 'Editar endereço' }))
-
-    expect(await screen.findByRole('heading', { name: 'Editar endereço' })).toBeInTheDocument()
-    expect(fetchAddress).toHaveBeenCalledWith(HOME.id, expect.anything())
-    expect(screen.getByDisplayValue('Avenida Exemplo')).toBeInTheDocument()
-  })
-
   it('opens the existing cart dialog from the reviewed stage', async () => {
     const user = userEvent.setup()
     fetchAddresses.mockResolvedValue(listResponse([HOME]))
@@ -1063,7 +1038,7 @@ describe('Checkout review', () => {
     document.body.append(dialog)
     const show = vi.spyOn(dialog, 'showModal')
 
-    await user.click(screen.getByRole('button', { name: 'Voltar ao carrinho' }))
+    await user.click(screen.getByRole('button', { name: 'Carrinho' }))
 
     expect(show).toHaveBeenCalledTimes(1)
     dialog.remove()
@@ -1605,47 +1580,6 @@ describe('Checkout profile synchronization', () => {
   })
 })
 
-describe('Checkout StrictMode edit request', () => {
-  it('opens the reviewed off-page address after the StrictMode abort', async () => {
-    const user = userEvent.setup()
-    fetchAddresses.mockImplementation(async ({ page }) => (
-      page === 1
-        ? listResponse([WORK], 1, true)
-        : listResponse([HOME], 2, false)
-    ))
-    const reads = []
-    fetchAddress.mockImplementation((id, { signal }) => new Promise(resolve => {
-      reads.push({ id, signal, resolve })
-      signal.addEventListener(
-        'abort',
-        () => resolve({ kind: 'aborted', status: 0 }),
-        { once: true },
-      )
-    }))
-    renderStrictPage()
-    await screen.findByRole('button', { name: 'Selecionar endereço Trabalho' })
-    await user.click(screen.getByRole('button', { name: 'Próxima' }))
-    await screen.findByRole('button', { name: 'Selecionar endereço Casa' })
-    await selectAddress(user)
-    await requestReview(user)
-    await screen.findByRole('heading', { name: 'Dados revisados' })
-
-    await user.click(screen.getByRole('button', { name: 'Editar endereço' }))
-
-    await waitFor(() => expect(reads.length).toBeGreaterThanOrEqual(2))
-    expect(reads[0].id).toBe(HOME.id)
-    expect(reads[0].signal.aborted).toBe(true)
-    const active = reads[reads.length - 1]
-    expect(active.id).toBe(HOME.id)
-    active.resolve({ kind: 'ok', status: 200, address: HOME })
-
-    expect(await screen.findByRole('heading', { name: 'Editar endereço' })).toBeInTheDocument()
-    expect(screen.getByDisplayValue('Avenida Exemplo')).toBeInTheDocument()
-    expect(screen.getByDisplayValue('1000')).toBeInTheDocument()
-    expect(fetchAddress).toHaveBeenCalledWith(HOME.id, expect.anything())
-  })
-})
-
 function RedirectProbe() {
   const location = useLocation()
   return <p data-testid="redirect-target">{location.pathname}|{String(location.state?.checkout === true)}</p>
@@ -1748,9 +1682,11 @@ describe('Checkout shipping quote', () => {
 
     const finalize = screen.getByRole('button', { name: 'Confirmar pedido' })
     expect(finalize).toBeEnabled()
-    expect(document.getElementById('checkout-finalize-note')).toHaveTextContent(
-      'O pedido será criado como Aguardando pagamento.',
-    )
+    expect(finalize).not.toHaveAttribute('aria-describedby')
+    expect(document.getElementById('checkout-finalize-note')).not.toBeInTheDocument()
+    expect(screen.queryByText(
+      'O pedido será criado como Aguardando pagamento. O pagamento ainda não está disponível e nenhum valor será cobrado agora.',
+    )).not.toBeInTheDocument()
     expect(createOrder).not.toHaveBeenCalled()
     expect(calculateShippingQuote).toHaveBeenCalledTimes(1)
 

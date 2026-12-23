@@ -187,7 +187,7 @@ describe('storefront kit navigation', () => {
     const dialog = document.getElementById('cart')
     expect(await within(dialog).findByText('Kit Churrasco')).toBeInTheDocument()
     expect(
-      within(dialog).getByText(/2 itens · R\$\s*199,90 por unidade/),
+      within(dialog).getByText(/2 itens · R\$\s*199,90 pelo kit/),
     ).toBeInTheDocument()
 
     await user.click(within(dialog).getByRole('button', { name: 'Continuar compra' }))

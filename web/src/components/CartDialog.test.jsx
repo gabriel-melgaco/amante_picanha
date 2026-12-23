@@ -275,7 +275,7 @@ describe('CartDialog v2 cart lines', () => {
     expect(screen.getAllByText(/9 polegadas · R\$\s*299,90 por unidade/).length).toBeGreaterThan(0)
     expect(screen.getByText(/Tamanho: Grande · Observação: Prato especial/)).toBeInTheDocument()
     expect(screen.getByText('Kit Churrasco')).toBeInTheDocument()
-    expect(screen.getByText(/2 itens · R\$\s*199,90 por unidade/)).toBeInTheDocument()
+    expect(screen.getByText(/2 itens · R\$\s*199,90 pelo kit/)).toBeInTheDocument()
     expect(document.getElementById('cart-total')).toHaveTextContent('R$ 1.099,60')
     expect(screen.getByText('Subtotal ilustrativo')).toBeInTheDocument()
 

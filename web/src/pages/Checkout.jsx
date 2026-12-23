@@ -223,9 +223,6 @@ function ReviewedData({
   selectedServiceId,
   onSelectService,
   onCalculateQuote,
-  onEditProfile,
-  onEditAddress,
-  onBackToCart,
   onConfirmOrder,
   canConfirmOrder,
   orderSubmission,
@@ -437,7 +434,7 @@ function ReviewedData({
           type="button"
           disabled={!canConfirmOrder}
           onClick={onConfirmOrder}
-          aria-describedby="checkout-finalize-note"
+          aria-describedby={canConfirmOrder ? undefined : 'checkout-finalize-note'}
         >
           {orderSubmission.phase === 'submitting'
             ? 'Confirmando pedido…'
@@ -445,38 +442,11 @@ function ReviewedData({
               ? 'Tentar confirmar novamente'
               : 'Confirmar pedido'}
         </button>
-        <p id="checkout-finalize-note" className="account-pending">
-          {canConfirmOrder
-            ? 'O pedido será criado como Aguardando pagamento. O pagamento ainda não está disponível e nenhum valor será cobrado agora.'
-            : 'Calcule o frete e escolha um serviço para confirmar o pedido. O pagamento ainda não está disponível.'}
-        </p>
-      </div>
-
-      <div className="account-actions">
-        <button
-          className="account-secondary"
-          type="button"
-          onClick={onEditProfile}
-          disabled={orderSubmission.phase === 'submitting'}
-        >
-          Editar dados
-        </button>
-        <button
-          className="account-secondary"
-          type="button"
-          onClick={onEditAddress}
-          disabled={orderSubmission.phase === 'submitting'}
-        >
-          Editar endereço
-        </button>
-        <button
-          className="account-secondary"
-          type="button"
-          onClick={onBackToCart}
-          disabled={orderSubmission.phase === 'submitting'}
-        >
-          Voltar ao carrinho
-        </button>
+        {!canConfirmOrder && (
+          <p id="checkout-finalize-note" className="account-pending">
+            Calcule o frete e escolha um serviço para confirmar o pedido. O pagamento ainda não está disponível.
+          </p>
+        )}
       </div>
     </section>
   )
@@ -1214,14 +1184,6 @@ export default function Checkout({ catalogStatus, onRetryCatalog }) {
     setEditingProfile(true)
   }
 
-  function editAddressFromReview() {
-    if (review.phase !== 'ready') return
-    const id = review.address.id
-    invalidateReview('Revise os dados depois da edição do endereço.')
-    setAddressStep(true)
-    setEditRequest({ id, nonce: Date.now() })
-  }
-
   function backToCart() {
     document.getElementById('cart')?.showModal()
   }
@@ -1397,9 +1359,6 @@ export default function Checkout({ catalogStatus, onRetryCatalog }) {
             selectedServiceId={selectedServiceId}
             onSelectService={selectQuoteService}
             onCalculateQuote={requestQuote}
-            onEditProfile={editProfileFromReview}
-            onEditAddress={editAddressFromReview}
-            onBackToCart={backToCart}
             onConfirmOrder={confirmOrder}
             canConfirmOrder={canConfirmOrder}
             orderSubmission={orderSubmission}

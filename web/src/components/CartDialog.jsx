@@ -137,7 +137,9 @@ export default function CartDialog({ status, onRetry }) {
               ].filter(Boolean).join(', ')
               const detailText = [
                 line.detail,
-                line.unitPrice ? `${formatBRL(line.unitPrice)} por unidade` : null,
+                line.unitPrice
+                  ? `${formatBRL(line.unitPrice)} ${line.kind === 'kit' ? 'pelo kit' : 'por unidade'}`
+                  : null,
               ].filter(Boolean).join(' · ')
               const plusDisabled = line.status !== 'ok'
                 || (line.purchaseLimit !== null
