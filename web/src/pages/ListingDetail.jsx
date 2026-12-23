@@ -3,6 +3,7 @@ import { Link, useLocation, useParams } from 'react-router-dom'
 import { fetchPublicListing } from '../api/listings.js'
 import { formatBRL, normalizeOptionText } from '../lib/cart.js'
 import { useCart } from '../lib/CartContext.jsx'
+import ListingShippingQuote from '../components/ListingShippingQuote.jsx'
 
 const NOTICES = {
   paused: 'Este anúncio está pausado no momento. Não há compra online enquanto permanecer pausado.',
@@ -15,6 +16,49 @@ const ERRORS = {
   unavailable: 'O catálogo está indisponível no momento.',
   network: 'Não foi possível conectar ao catálogo.',
   invalid_response: 'Não foi possível ler a resposta do catálogo.',
+}
+
+function buildCanonicalListingOptions(options, choices, texts) {
+  const canonical = []
+  for (const option of options) {
+    if (option.kind === 'single_choice') {
+      const selectedChoiceId = choices[option.id]
+      if (selectedChoiceId === undefined || selectedChoiceId === null) {
+        if (option.required) {
+          return { options: [], error: `Escolha uma opção para ${option.name}.` }
+        }
+        continue
+      }
+      const choice = (option.choices ?? []).find(
+        item => item.id === selectedChoiceId,
+      )
+      if (!choice) {
+        return { options: [], error: `Opção inválida em ${option.name}.` }
+      }
+      canonical.push({ optionId: option.id, choiceId: choice.id })
+    } else if (option.kind === 'free_text') {
+      const normalized = normalizeOptionText(texts[option.id] ?? '')
+      if (normalized === null) {
+        return { options: [], error: `Texto inválido em ${option.name}.` }
+      }
+      const maxLength = Number.isInteger(option.max_length) ? option.max_length : 500
+      if (normalized.length > maxLength) {
+        return {
+          options: [],
+          error: `Use no máximo ${maxLength} caracteres em ${option.name}.`,
+        }
+      }
+      if (!normalized) {
+        if (option.required) {
+          return { options: [], error: `Preencha ${option.name}.` }
+        }
+        continue
+      }
+      canonical.push({ optionId: option.id, text: normalized })
+    }
+  }
+  canonical.sort((a, b) => a.optionId - b.optionId)
+  return { options: canonical, error: null }
 }
 
 export default function ListingDetail() {
@@ -197,48 +241,33 @@ export default function ListingDetail() {
 
   function buildCanonicalOptions() {
     if (isKit) return []
-    const canonical = []
-    for (const option of options) {
-      if (option.kind === 'single_choice') {
-        const selectedChoiceId = choices[option.id]
-        if (selectedChoiceId === undefined || selectedChoiceId === null) {
-          if (option.required) {
-            setOptionError(`Escolha uma opção para ${option.name}.`)
-            return null
-          }
-          continue
-        }
-        const choice = (option.choices ?? []).find(
-          item => item.id === selectedChoiceId,
-        )
-        if (!choice) {
-          setOptionError(`Opção inválida em ${option.name}.`)
-          return null
-        }
-        canonical.push({ optionId: option.id, choiceId: choice.id })
-      } else if (option.kind === 'free_text') {
-        const normalized = normalizeOptionText(texts[option.id] ?? '')
-        if (normalized === null) {
-          setOptionError(`Texto inválido em ${option.name}.`)
-          return null
-        }
-        const maxLength = Number.isInteger(option.max_length) ? option.max_length : 500
-        if (normalized.length > maxLength) {
-          setOptionError(`Use no máximo ${maxLength} caracteres em ${option.name}.`)
-          return null
-        }
-        if (!normalized) {
-          if (option.required) {
-            setOptionError(`Preencha ${option.name}.`)
-            return null
-          }
-          continue
-        }
-        canonical.push({ optionId: option.id, text: normalized })
-      }
+    const result = buildCanonicalListingOptions(options, choices, texts)
+    if (result.error) {
+      setOptionError(result.error)
+      return null
     }
-    canonical.sort((a, b) => a.optionId - b.optionId)
-    return canonical
+    return result.options
+  }
+
+  function buildQuoteItem() {
+    const canonicalOptions = buildCanonicalOptions()
+    if (canonicalOptions === null) return null
+    setOptionError(null)
+    if (isKit) {
+      return { listing_id: listing.id, kind: 'kit', quantity: quantityToAdd }
+    }
+    if (!variant) return null
+    return {
+      listing_id: listing.id,
+      kind: 'single',
+      variant_id: variant.id,
+      quantity: quantityToAdd,
+      options: canonicalOptions.map(answer => (
+        Object.hasOwn(answer, 'choiceId')
+          ? { option_id: answer.optionId, choice_id: answer.choiceId }
+          : { option_id: answer.optionId, text: answer.text }
+      )),
+    }
   }
 
   function handleAddToCart() {
@@ -353,6 +382,19 @@ export default function ListingDetail() {
       )}
     </div>
   )
+
+  const shippingItemKey = [
+    listing.id,
+    listing.kind,
+    variant?.id ?? null,
+    quantityToAdd,
+    JSON.stringify(Object.entries(choices).sort(([left], [right]) => (
+      Number(left) - Number(right)
+    ))),
+    JSON.stringify(Object.entries(texts).sort(([left], [right]) => (
+      Number(left) - Number(right)
+    ))),
+  ].join('|')
 
   return (
     <section className="listing-page" aria-labelledby="listing-title">
@@ -637,9 +679,6 @@ export default function ListingDetail() {
                   </p>
                 </section>
               )}
-              <p>
-                <Link className="account-link" to="/">Voltar ao catálogo</Link>
-              </p>
             </>
           )}
 
@@ -735,11 +774,17 @@ export default function ListingDetail() {
             </div>
           )}
 
-          {!isKit && (
-            <p>
-              <Link className="account-link" to="/">Voltar ao catálogo</Link>
-            </p>
+          {!blocked && !deliveryUnavailable && (
+            <ListingShippingQuote
+              buildQuoteItem={buildQuoteItem}
+              itemKey={shippingItemKey}
+              canCalculate={canAdd}
+            />
           )}
+
+          <p>
+            <Link className="account-link" to="/">Voltar ao catálogo</Link>
+          </p>
         </div>
       </div>
 

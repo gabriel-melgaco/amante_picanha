@@ -12,8 +12,14 @@ vi.mock('../api/listings.js', () => ({
   fetchPublicListing: vi.fn(),
   fetchPublicListingById: vi.fn(),
 }))
+vi.mock('../auth/useAuth.js', () => ({ useAuth: vi.fn() }))
+vi.mock('../api/clients.js', () => ({ fetchAddresses: vi.fn() }))
+vi.mock('../api/shippingQuotes.js', () => ({ estimateShippingQuote: vi.fn() }))
 
 import { fetchPublicListing, fetchPublicListingById } from '../api/listings.js'
+import { useAuth } from '../auth/useAuth.js'
+import { fetchAddresses } from '../api/clients.js'
+import { estimateShippingQuote } from '../api/shippingQuotes.js'
 
 const styles = readFileSync(resolve(process.cwd(), 'src/styles.css'), 'utf8')
 
@@ -160,6 +166,35 @@ beforeEach(() => {
       ? { kind: 'ok', listing: kitListing() }
       : { kind: 'ok', listing: listing() }
   ))
+  useAuth.mockReturnValue({
+    status: 'anonymous',
+    user: null,
+    verificationRequired: false,
+  })
+  fetchAddresses.mockResolvedValue({
+    kind: 'ok',
+    status: 200,
+    results: [],
+    page: 1,
+    pageSize: 100,
+    hasMore: false,
+  })
+  estimateShippingQuote.mockResolvedValue({
+    kind: 'ok',
+    status: 200,
+    estimate: {
+      postal_code: '01310100',
+      subtotal: '189.90',
+      options: [{
+        service_id: 1,
+        company_name: 'Correios',
+        service_name: 'PAC',
+        custom_price: '20.03',
+        custom_delivery_time: 6,
+        total_estimated: '209.93',
+      }],
+    },
+  })
 })
 
 describe('ListingDetail', () => {
@@ -1282,5 +1317,125 @@ describe('ListingDetail cart options v2', () => {
     await user.click(screen.getByRole('button', { name: 'Adicionar ao carrinho' }))
     expect(screen.getByRole('alert')).toHaveTextContent('Use no máximo 5 caracteres em Observação.')
     expect(JSON.parse(localStorage.getItem(CART_V2_KEY))).toEqual({ version: 2, items: [] })
+  })
+})
+
+describe('ListingDetail shipping quote', () => {
+  const optionedDetail = () => listing({
+    options: [{
+      id: 1,
+      name: 'Tamanho',
+      kind: 'single_choice',
+      required: true,
+      max_length: null,
+      choices: [
+        { id: 11, label: 'Grande' },
+        { id: 12, label: 'Média' },
+      ],
+    }],
+  })
+
+  it('calculates shipping for an available single with selected options', async () => {
+    const user = userEvent.setup()
+    const detail = optionedDetail()
+    fetchPublicListing.mockResolvedValue({ kind: 'ok', listing: detail })
+    fetchPublicListingById.mockResolvedValue({ kind: 'ok', listing: detail })
+    renderPage()
+    await screen.findByRole('heading', { name: 'Faca Heineken' })
+
+    expect(screen.getByRole('heading', { name: 'Calcular frete' })).toBeInTheDocument()
+    await user.type(screen.getByLabelText('CEP'), '01310-100')
+    await user.click(screen.getByRole('button', { name: 'Calcular frete' }))
+
+    expect(screen.getByRole('alert')).toHaveTextContent('Escolha uma opção para Tamanho.')
+    expect(estimateShippingQuote).not.toHaveBeenCalled()
+
+    await user.click(screen.getByRole('radio', { name: 'Grande' }))
+    await user.click(screen.getByRole('button', { name: 'Calcular frete' }))
+    await waitFor(() => expect(estimateShippingQuote).toHaveBeenCalledTimes(1))
+    expect(estimateShippingQuote.mock.calls[0][0]).toEqual({
+      postal_code: '01310100',
+      items: [{
+        listing_id: 10,
+        kind: 'single',
+        variant_id: 3,
+        quantity: 1,
+        options: [{ option_id: 1, choice_id: 11 }],
+      }],
+    })
+    expect(await screen.findByText('Correios — PAC')).toBeInTheDocument()
+  })
+
+  it('calculates shipping for an available kit without variant or options', async () => {
+    const user = userEvent.setup()
+    const detail = kitListing()
+    fetchPublicListing.mockResolvedValue({ kind: 'ok', listing: detail })
+    fetchPublicListingById.mockResolvedValue({ kind: 'ok', listing: detail })
+    renderPage()
+    await screen.findByRole('heading', { name: 'Kit Churrasco' })
+
+    expect(screen.getByRole('heading', { name: 'Calcular frete' })).toBeInTheDocument()
+    await user.type(screen.getByLabelText('CEP'), '01310-100')
+    await user.click(screen.getByRole('button', { name: 'Calcular frete' }))
+    await waitFor(() => expect(estimateShippingQuote).toHaveBeenCalledTimes(1))
+    expect(estimateShippingQuote.mock.calls[0][0]).toEqual({
+      postal_code: '01310100',
+      items: [{ listing_id: 20, kind: 'kit', quantity: 1 }],
+    })
+  })
+
+  it('does not render shipping quote for blocked or missing-profile listings', async () => {
+    fetchPublicListing.mockResolvedValue({
+      kind: 'ok',
+      listing: listing({ notice: 'paused' }),
+    })
+    const paused = renderPage()
+    await screen.findByRole('heading', { name: 'Faca Heineken' })
+    expect(screen.queryByRole('heading', { name: 'Calcular frete' })).not.toBeInTheDocument()
+    paused.unmount()
+
+    fetchPublicListing.mockResolvedValue({
+      kind: 'ok',
+      listing: listing({
+        available: false,
+        unavailable_reason: 'shipping_profile_missing',
+        sold_out: false,
+        variants: [{
+          ...listing().variants[0],
+          available: false,
+          sold_out: false,
+          unavailable_reason: 'shipping_profile_missing',
+        }],
+      }),
+    })
+    renderPage()
+    await screen.findByRole('heading', { name: 'Faca Heineken' })
+    expect(screen.queryByRole('heading', { name: 'Calcular frete' })).not.toBeInTheDocument()
+  })
+
+  it('invalidates the displayed estimate when options or quantity change', async () => {
+    const user = userEvent.setup()
+    const detail = optionedDetail()
+    fetchPublicListing.mockResolvedValue({ kind: 'ok', listing: detail })
+    fetchPublicListingById.mockResolvedValue({ kind: 'ok', listing: detail })
+    renderPage()
+    await screen.findByRole('heading', { name: 'Faca Heineken' })
+
+    await user.click(screen.getByRole('radio', { name: 'Grande' }))
+    await user.type(screen.getByLabelText('CEP'), '01310-100')
+    await user.click(screen.getByRole('button', { name: 'Calcular frete' }))
+    expect(await screen.findByText('Correios — PAC')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('radio', { name: 'Média' }))
+    await waitFor(() => {
+      expect(screen.queryByText('Correios — PAC')).not.toBeInTheDocument()
+    })
+
+    await user.click(screen.getByRole('button', { name: 'Calcular frete' }))
+    expect(await screen.findByText('Correios — PAC')).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('Quantidade'), { target: { value: '2' } })
+    await waitFor(() => {
+      expect(screen.queryByText('Correios — PAC')).not.toBeInTheDocument()
+    })
   })
 })

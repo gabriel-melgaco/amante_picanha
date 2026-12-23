@@ -905,6 +905,17 @@ body.dialog-open{overflow:hidden}
 }
 
 
+.listing-shipping-quote{display:grid;gap:.65rem;padding-top:1rem;border-top:1px solid var(--line);min-width:0}
+.listing-shipping-quote h2{margin:0;font-size:1rem}
+.listing-shipping-form{display:grid;gap:.65rem}
+.listing-shipping-form label{display:block;margin-bottom:.3rem;font-size:.78rem;letter-spacing:.08em;text-transform:uppercase;color:var(--mut)}
+.listing-shipping-form input,.listing-shipping-form select{width:100%;max-width:24rem;min-height:44px;padding:.6rem .75rem;border:1px solid var(--line);border-radius:.45rem;background:#fff;color:var(--fg);font:inherit}
+.listing-shipping-quote .field-error{margin:0;color:#8c2f2f}
+.listing-shipping-result{display:grid;gap:.5rem}
+.listing-shipping-options{display:grid;gap:.45rem;margin:0;padding:0;list-style:none}
+.listing-shipping-options li{display:flex;flex-direction:column;gap:.15rem;padding:.6rem .75rem;border:1px solid var(--line);border-radius:.45rem;background:#fff}
+.listing-shipping-options span{color:var(--mut);font-size:.84rem}
+
 /* Phase 4: orders, recovery and admin order management */
 .checkout-recovery{margin:1rem 0;padding:1rem;border:1px solid var(--line);border-radius:.55rem;background:var(--surface)}
 .checkout-recovery h2{font-size:1rem;margin:0 0 .35rem}
