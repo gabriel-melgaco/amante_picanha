@@ -74,6 +74,7 @@ MAX_MONEY = Decimal("9999999999.99")
 POSTAL_PATTERN = re.compile(r"^[0-9]{8}$")
 RATE_USER_PREFIX = "shipping:quote-rate:v1:user:"
 RATE_IP_PREFIX = "shipping:quote-rate:v1:ip:"
+RATE_ESTIMATE_IP_PREFIX = "shipping:estimate-rate:v1:ip:"
 RATE_ATTEMPTS = 3
 ITEM_FIELDS = frozenset(
     {"listing_id", "kind", "variant_id", "quantity", "options"}
@@ -242,29 +243,7 @@ def _parse_line(item):
     }, None
 
 
-def parse_quote_payload(data):
-    if not isinstance(data, dict):
-        raise ShippingValidationError(
-            {"non_field_errors": ["Envie um objeto JSON."]}
-        )
-    if set(data) - {"address_id", "items"}:
-        raise ShippingValidationError(
-            {"non_field_errors": ["Campo desconhecido."]}
-        )
-    errors = {}
-    address_id = data.get("address_id")
-    if not _is_positive_int(address_id, maximum=2**63 - 1):
-        errors["address_id"] = ["Informe um endereço válido."]
-    raw_items = data.get("items")
-    if (
-        not isinstance(raw_items, list)
-        or not 1 <= len(raw_items) <= MAX_QUOTE_ITEMS
-    ):
-        errors["items"] = [
-            f"Informe entre 1 e {MAX_QUOTE_ITEMS} itens no carrinho."
-        ]
-    if errors:
-        raise ShippingValidationError(errors)
+def _parse_item_lines(raw_items):
     parsed = []
     messages = []
     for item in raw_items:
@@ -302,8 +281,61 @@ def parse_quote_payload(data):
         raise ShippingValidationError(
             {"items": ["Quantidade total acima do limite do carrinho."]}
         )
-    lines = [merged[key] for key in sorted(merged)]
-    return address_id, lines
+    return [merged[key] for key in sorted(merged)]
+
+
+def parse_quote_payload(data):
+    if not isinstance(data, dict):
+        raise ShippingValidationError(
+            {"non_field_errors": ["Envie um objeto JSON."]}
+        )
+    if set(data) - {"address_id", "items"}:
+        raise ShippingValidationError(
+            {"non_field_errors": ["Campo desconhecido."]}
+        )
+    errors = {}
+    address_id = data.get("address_id")
+    if not _is_positive_int(address_id, maximum=2**63 - 1):
+        errors["address_id"] = ["Informe um endereço válido."]
+    raw_items = data.get("items")
+    if (
+        not isinstance(raw_items, list)
+        or not 1 <= len(raw_items) <= MAX_QUOTE_ITEMS
+    ):
+        errors["items"] = [
+            f"Informe entre 1 e {MAX_QUOTE_ITEMS} itens no carrinho."
+        ]
+    if errors:
+        raise ShippingValidationError(errors)
+    return address_id, _parse_item_lines(raw_items)
+
+
+def parse_estimate_payload(data):
+    if not isinstance(data, dict):
+        raise ShippingValidationError(
+            {"non_field_errors": ["Envie um objeto JSON."]}
+        )
+    if set(data) - {"postal_code", "items"}:
+        raise ShippingValidationError(
+            {"non_field_errors": ["Campo desconhecido."]}
+        )
+    errors = {}
+    postal_code = data.get("postal_code")
+    if not isinstance(postal_code, str) or not POSTAL_PATTERN.fullmatch(
+        postal_code.strip()
+    ):
+        errors["postal_code"] = ["Informe um CEP com 8 dígitos."]
+    raw_items = data.get("items")
+    if (
+        not isinstance(raw_items, list)
+        or not 1 <= len(raw_items) <= MAX_QUOTE_ITEMS
+    ):
+        errors["items"] = [
+            f"Informe entre 1 e {MAX_QUOTE_ITEMS} itens no carrinho."
+        ]
+    if errors:
+        raise ShippingValidationError(errors)
+    return postal_code.strip(), _parse_item_lines(raw_items)
 
 
 def _listings_queryset(listing_ids):
@@ -875,6 +907,17 @@ def consume_quote_rate_limit(user_id, ip_address):
     _consume_rate_key(f"{RATE_IP_PREFIX}{ip_text}", ip_limit, window)
 
 
+def consume_estimate_rate_limit(ip_address):
+    window = _positive_setting("SHIPPING_QUOTE_RATE_WINDOW_SECONDS", 60)
+    ip_limit = _positive_setting("SHIPPING_QUOTE_RATE_LIMIT_IP", 30)
+    ip_text = (
+        ip_address
+        if isinstance(ip_address, str) and 0 < len(ip_address) <= 64
+        else "unknown"
+    )
+    _consume_rate_key(f"{RATE_ESTIMATE_IP_PREFIX}{ip_text}", ip_limit, window)
+
+
 def build_packages_link(local_boxes, packages, subtotal):
     provider_insured_total = sum(
         (Decimal(item["insurance_value"]) for item in packages),
@@ -890,11 +933,8 @@ def build_packages_link(local_boxes, packages, subtotal):
     }
 
 
-def build_quote_state(user, address_id, lines, *, now=None):
-    """Resolve authoritative cart, packing and quote identity without HTTP."""
+def _prepare_quote_pricing(lines, destination_postal_code, *, now=None):
     now = now or _now()
-    review = review_checkout_selection(user, address_id)
-    address = review.address
     origin = current_shipping_origin()
     if (
         origin is None
@@ -905,8 +945,8 @@ def build_quote_state(user, address_id, lines, *, now=None):
             "shipping_quote_origin_unavailable",
             "A origem de envio ainda não está configurada.",
         )
-    if not isinstance(address.postal_code, str) or not POSTAL_PATTERN.fullmatch(
-        address.postal_code
+    if not isinstance(destination_postal_code, str) or not POSTAL_PATTERN.fullmatch(
+        destination_postal_code
     ):
         raise _item_unavailable()
 
@@ -964,27 +1004,9 @@ def build_quote_state(user, address_id, lines, *, now=None):
             "shipping_quote_no_options",
             "Nenhuma opção de frete está disponível para este endereço.",
         )
-    address_snapshot = snapshot_address(address)
-    origin_snapshot = snapshot_origin(origin)
-    enabled_service_snapshot = snapshot_enabled_services(enabled_services)
-    fingerprint = _fingerprint(
-        address_id=address.pk,
-        destination_postal_code=address.postal_code,
-        origin_postal_code=origin.postal_code,
-        address_snapshot=address_snapshot,
-        origin_snapshot=origin_snapshot,
-        composition=composition,
-        subtotal=subtotal,
-        local_boxes=local_boxes,
-        packing_algorithm_version=plan.algorithm_version,
-        packing_settings_version=shipping_settings.version,
-        quote_ttl_minutes=quote_ttl_minutes,
-        enabled_services=enabled_service_snapshot,
-    )
     return {
-        "user": user,
-        "address": address,
         "origin": origin,
+        "destination_postal_code": destination_postal_code,
         "shipping_settings": shipping_settings,
         "quote_ttl_minutes": quote_ttl_minutes,
         "now": now,
@@ -995,22 +1017,49 @@ def build_quote_state(user, address_id, lines, *, now=None):
         "local_boxes": local_boxes,
         "payload_volumes": payload_volumes,
         "enabled_services": enabled_services,
-        "enabled_service_snapshot": enabled_service_snapshot,
-        "address_snapshot": address_snapshot,
-        "origin_snapshot": origin_snapshot,
-        "fingerprint": fingerprint,
+        "enabled_service_snapshot": snapshot_enabled_services(
+            enabled_services
+        ),
+        "origin_snapshot": snapshot_origin(origin),
         "packing_algorithm_version": plan.algorithm_version,
         "packing_settings_version": shipping_settings.version,
     }
 
 
-def build_quote_candidate(user, address_id, lines, *, now=None):
-    """Build and re-quote current state; provider call stays transaction-free."""
-    ensure_melhor_envio_quote_scope()
-    state = build_quote_state(user, address_id, lines, now=now)
+def build_quote_state(user, address_id, lines, *, now=None):
+    """Resolve authoritative cart, packing and quote identity without HTTP."""
+    now = now or _now()
+    review = review_checkout_selection(user, address_id)
+    address = review.address
+    state = _prepare_quote_pricing(lines, address.postal_code, now=now)
+    address_snapshot = snapshot_address(address)
+    fingerprint = _fingerprint(
+        address_id=address.pk,
+        destination_postal_code=address.postal_code,
+        origin_postal_code=state["origin"].postal_code,
+        address_snapshot=address_snapshot,
+        origin_snapshot=state["origin_snapshot"],
+        composition=state["composition"],
+        subtotal=state["subtotal"],
+        local_boxes=state["local_boxes"],
+        packing_algorithm_version=state["packing_algorithm_version"],
+        packing_settings_version=state["packing_settings_version"],
+        quote_ttl_minutes=state["quote_ttl_minutes"],
+        enabled_services=state["enabled_service_snapshot"],
+    )
+    return {
+        **state,
+        "user": user,
+        "address": address,
+        "address_snapshot": address_snapshot,
+        "fingerprint": fingerprint,
+    }
+
+
+def _fetch_quote_options(state):
     payload = {
         "from": {"postal_code": state["origin"].postal_code},
-        "to": {"postal_code": state["address"].postal_code},
+        "to": {"postal_code": state["destination_postal_code"]},
         "volumes": state["payload_volumes"],
         "options": {"receipt": False, "own_hand": False},
         "services": ",".join(
@@ -1056,7 +1105,14 @@ def build_quote_candidate(user, address_id, lines, *, now=None):
             pair[0].service_id,
         )
     )
-    state["allowed"] = allowed
+    return allowed
+
+
+def build_quote_candidate(user, address_id, lines, *, now=None):
+    """Build and re-quote current state; provider call stays transaction-free."""
+    ensure_melhor_envio_quote_scope()
+    state = build_quote_state(user, address_id, lines, now=now)
+    state["allowed"] = _fetch_quote_options(state)
     return state
 
 
@@ -1189,6 +1245,37 @@ def create_shipping_quote(user, data):
     return persist_quote_candidate(candidate)
 
 
+def create_shipping_estimate(data):
+    postal_code, lines = parse_estimate_payload(data)
+    ensure_melhor_envio_quote_scope()
+    state = _prepare_quote_pricing(lines, postal_code, now=_now())
+    allowed = _fetch_quote_options(state)
+    options = []
+    for parsed, local in allowed:
+        total = (state["subtotal"] + parsed.custom_price).quantize(
+            Decimal("0.01")
+        )
+        options.append(
+            {
+                "service_id": parsed.service_id,
+                "company_name": sanitize_provider_text(
+                    local.company.name, 255
+                ) or "Transportadora",
+                "service_name": sanitize_provider_text(
+                    local.name, 255
+                ) or "Serviço",
+                "custom_price": parsed.custom_price,
+                "custom_delivery_time": parsed.custom_delivery_time,
+                "total_estimated": total,
+            }
+        )
+    return {
+        "postal_code": postal_code,
+        "subtotal": state["subtotal"],
+        "options": options,
+    }
+
+
 def quote_items_payload(quote):
     """Reconstruct the canonical client items stored in a quote composition."""
     if not isinstance(quote.composition, list) or not quote.composition:
@@ -1268,4 +1355,28 @@ def serialize_quote_public(quote):
         "expires_at": quote.expires_at.isoformat(),
         "subtotal": format(quote.subtotal, ".2f"),
         "options": options,
+    }
+
+
+def serialize_estimate_public(estimate):
+    return {
+        "postal_code": estimate["postal_code"],
+        "subtotal": format(estimate["subtotal"], ".2f"),
+        "options": [
+            {
+                "service_id": option["service_id"],
+                "company_name": sanitize_provider_text(
+                    option["company_name"], 255
+                ) or "",
+                "service_name": sanitize_provider_text(
+                    option["service_name"], 255
+                ) or "",
+                "custom_price": format(option["custom_price"], ".2f"),
+                "custom_delivery_time": option["custom_delivery_time"],
+                "total_estimated": format(
+                    option["total_estimated"], ".2f"
+                ),
+            }
+            for option in estimate["options"]
+        ],
     }

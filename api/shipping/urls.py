@@ -11,6 +11,11 @@ urlpatterns = [
         name="quote_list",
     ),
     path(
+        "quotes/estimate/",
+        quote_views.ShippingQuoteEstimateView.as_view(),
+        name="quote_estimate",
+    ),
+    path(
         "quotes/<str:quote_id>/",
         quote_views.ShippingQuoteDetailView.as_view(),
         name="quote_detail",

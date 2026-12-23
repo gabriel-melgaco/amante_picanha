@@ -153,7 +153,10 @@ CSRF, limite de corpo, rate limit por usuário/IP e leitura proprietária em
 pré-checkout. As variáveis opcionais `SHIPPING_QUOTE_API_MAX_BODY_BYTES`,
 `SHIPPING_QUOTE_RATE_LIMIT_USER`, `SHIPPING_QUOTE_RATE_LIMIT_IP` e
 `SHIPPING_QUOTE_RATE_WINDOW_SECONDS` ajustam os limites da cotação sem alterar
-os limites existentes.
+os limites existentes. `POST /api/shipping/quotes/estimate/` oferece uma
+estimativa pública por CEP (`postal_code` e `items`) para a página do anúncio,
+sem sessão, perfil, endereço salvo ou persistência de `ShippingQuote`, usando
+os mesmos limites de corpo e rate limit por IP.
 
 A Fase 4 adiciona a confirmação explícita do pedido local em `POST /api/orders/`
 (somente `quote_id`, `service_id` e `operation_id`, com recontagem do frete e

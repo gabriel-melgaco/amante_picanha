@@ -24,10 +24,13 @@ from .http import (
     parse_json_object,
 )
 from .quote_services import (
+    consume_estimate_rate_limit,
     consume_quote_rate_limit,
+    create_shipping_estimate,
     create_shipping_quote,
     get_owned_quote,
     quote_is_expired,
+    serialize_estimate_public,
     serialize_quote_public,
 )
 
@@ -164,6 +167,48 @@ class ShippingQuoteListCreateView(View):
             return _quote_error(exc)
         return private_json(
             {"quote": serialize_quote_public(quote)}, status=201
+        )
+
+
+class ShippingQuoteEstimateView(View):
+    http_method_names = ["post"]
+
+    def dispatch(self, request, *args, **kwargs):
+        if request.method.lower() not in self.http_method_names:
+            return error_response(
+                405, "method_not_allowed", "Método não permitido."
+            )
+        return View.dispatch(self, request, *args, **kwargs)
+
+    def post(self, request):
+        try:
+            consume_estimate_rate_limit(request.META.get("REMOTE_ADDR"))
+        except ShippingQuoteRateLimited as exc:
+            response = error_response(
+                429,
+                "shipping_quote_rate_limited",
+                "Muitas cotações em pouco tempo. Aguarde antes de tentar novamente.",
+            )
+            response["Retry-After"] = str(exc.retry_after)
+            return response
+        data, error = parse_json_object(
+            request,
+            max_body_setting="SHIPPING_QUOTE_API_MAX_BODY_BYTES",
+            default_limit=32768,
+        )
+        if error is not None:
+            return error
+        try:
+            estimate = create_shipping_estimate(data)
+        except (
+            ShippingValidationError,
+            ShippingConflict,
+            MelhorEnvioDomainError,
+            DatabaseError,
+        ) as exc:
+            return _quote_error(exc)
+        return private_json(
+            {"estimate": serialize_estimate_public(estimate)}
         )
 
 
