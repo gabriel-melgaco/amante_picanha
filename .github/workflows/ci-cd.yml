@@ -53,7 +53,7 @@ jobs:
       - name: Start PostgreSQL
         run: |
           sudo systemctl start postgresql.service
-          sudo -u postgres psql -v ON_ERROR_STOP=1 -c "CREATE ROLE amante LOGIN PASSWORD 'amante'"
+          sudo -u postgres psql -v ON_ERROR_STOP=1 -c "CREATE ROLE amante LOGIN CREATEDB PASSWORD 'amante'"
           sudo -u postgres createdb --owner=amante amante_picanha
       - uses: actions/setup-python@v5
         with:

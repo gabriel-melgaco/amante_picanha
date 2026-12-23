@@ -600,6 +600,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertNotIn("pull_request_target", workflow)
         self.assertIn("runs-on: ubuntu-26.04", workflow)
         self.assertIn("sudo systemctl start postgresql.service", workflow)
+        self.assertIn("CREATE ROLE amante LOGIN CREATEDB", workflow)
         self.assertIn("sudo -u postgres createdb --owner=amante amante_picanha", workflow)
 
 
