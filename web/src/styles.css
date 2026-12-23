@@ -7,7 +7,8 @@ body{background:var(--bg);color:var(--fg);font-family:var(--font-body);font-weig
 #team-crest{position:fixed;z-index:1;top:48%;left:52%;width:min(68vw,56rem);height:min(76vh,56rem);object-fit:contain;transform:translate(-50%,-50%);filter:grayscale(1) contrast(1.8) url(#crest-engraving);mix-blend-mode:screen;opacity:calc(var(--crest-presence,0) * .16);pointer-events:none;user-select:none}
 #fan-art{position:fixed;z-index:1;inset:0;width:100vw;height:100vh;object-fit:cover;object-position:center bottom;mix-blend-mode:screen;opacity:calc(var(--crest-presence,0) * .1);pointer-events:none;user-select:none}
 #team-crest[hidden],.nogl #team-crest,.catalog-open #team-crest,.nogl #fan-art,.catalog-open #fan-art{display:none}
-#gl{z-index:1}
+#gl{z-index:1;transition:opacity .25s ease}
+#gl.model-switching{opacity:0!important}
 @media(max-width:700px){#team-crest{top:34%;left:50%;width:110vw;height:52vh;opacity:calc(var(--crest-presence,0) * .11)}#fan-art{top:16%;left:0;width:100vw;height:auto;object-fit:contain;opacity:calc(var(--crest-presence,0) * .08)}}
 .barbecue{position:absolute;overflow:hidden;container-type:size;inset:0;background:linear-gradient(to top,rgba(12,22,31,.7),transparent 65%),url("../../assets/picanha-na-brasa.webp") 65% center/cover no-repeat;opacity:.56}
 .grill-motion{display:none}
@@ -40,7 +41,7 @@ nav .nav-categories,nav .nav-quick-actions{display:flex;align-items:center;gap:c
 .chap p.d{margin-top:1.3rem;color:var(--mut);line-height:1.65;font-size:.95rem;max-width:26rem}
 .R p.d{margin-left:auto}
 .cue{font-size:.72rem;letter-spacing:.24em;text-transform:uppercase;color:var(--mut)}
-#z{position:fixed;right:6vw;bottom:calc(4vh + env(safe-area-inset-bottom,0px));z-index:3;font-size:.68rem;letter-spacing:.2em;color:var(--mut);font-variant-numeric:tabular-nums}
+#z{position:fixed;right:6vw;bottom:calc(4.75rem + env(safe-area-inset-bottom,0px));z-index:3;font-size:.68rem;letter-spacing:.2em;color:var(--mut);font-variant-numeric:tabular-nums}
 .knife-selector{position:fixed;z-index:3;left:6vw;bottom:calc(1rem + env(safe-area-inset-bottom,0px));max-width:88vw}
 .knife-selection-status{min-height:1.4em;margin-bottom:.5rem;color:var(--fg);font-size:.72rem;text-shadow:0 1px 5px var(--bg)}
 .knife-team-buttons{display:flex;gap:6px;overflow-x:auto;padding:3px;max-width:100%;border-radius:12px}
@@ -51,7 +52,19 @@ nav .nav-categories,nav .nav-quick-actions{display:flex;align-items:center;gap:c
 .knife-team-buttons img{width:30px;height:34px;object-fit:contain;border-radius:3px}
 .knife-team-buttons .original-knife-badge{width:34px}
 .catalog-open .knife-selector,.cutting .knife-selector,.nogl .knife-selector{visibility:hidden;pointer-events:none}
+.model-clock{position:fixed;z-index:3;right:6vw;bottom:calc(1rem + env(safe-area-inset-bottom,0px));width:48px;height:48px;padding:0;border:1px solid var(--line);border-radius:50%;background:rgba(21,34,46,.85);color:var(--accent);box-shadow:0 5px 14px #09141c80;cursor:pointer}
+.model-clock svg{display:block;width:100%;height:100%}
+.model-clock-track,.model-clock-progress{fill:none;stroke:currentColor;stroke-width:2}
+.model-clock-track{opacity:.3}
+.model-clock-progress{stroke-dasharray:100;stroke-dashoffset:100;transform:rotate(-90deg);transform-origin:center;animation:model-clock 10s linear forwards}
+.model-clock-icon{fill:var(--fg)}
+.model-clock:hover,.model-clock:focus-visible{border-color:var(--accent);color:white}
+.model-clock:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.catalog-open .model-clock,.cutting .model-clock,.nogl .model-clock{visibility:hidden;pointer-events:none}
+@keyframes model-clock{to{stroke-dashoffset:0}}
+@media(prefers-reduced-motion:reduce){#gl{transition:none}.model-clock-progress{animation:none}}
 @media(max-width:1000px){.knife-selector{bottom:calc(4.5rem + env(safe-area-inset-bottom,0px))}}
+@media(max-width:1000px){.model-clock{bottom:calc(4.5rem + env(safe-area-inset-bottom,0px))}}
 .scroll-cue:not([hidden]){display:flex}
 .scroll-cue{position:fixed;z-index:3;left:50%;bottom:calc(.75rem + env(safe-area-inset-bottom,0px));transform:translateX(-50%);flex-direction:column;align-items:center;gap:.2rem;min-height:44px;padding:.4rem .9rem;border:0;background:transparent;color:var(--fg);font:500 .68rem/1.4 var(--font-body);letter-spacing:.2em;text-transform:uppercase;white-space:nowrap;text-shadow:0 1px 5px var(--bg);cursor:pointer}
 .scroll-cue svg{color:var(--accent);filter:drop-shadow(0 1px 2px var(--bg))}
