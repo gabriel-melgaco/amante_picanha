@@ -56,7 +56,7 @@ export default function Nav({
   }
 
   return (
-    <nav><Link className="logo" to="/"><img src={logo} alt="Amante da Picanha — início" width="744" height="272" /></Link><span className="links"><Link className="nav-home" to="/" aria-label="Home" onClick={() => window.scrollTo({ top: 0 })}><HomeIcon /></Link>{categoryLinks.map(category => <Link key={category.id} to={`/#${category.slug}`}>{category.name}</Link>)}
+    <nav><Link className="logo" to="/"><img src={logo} alt="Amante da Picanha — início" width="744" height="272" /></Link><span className="links"><span className="nav-categories"><Link className="nav-home" to="/" aria-label="Home" onClick={() => window.scrollTo({ top: 0 })}><HomeIcon /></Link>{categoryLinks.map(category => <Link key={category.id} to={`/#${category.slug}`}>{category.name}</Link>)}</span>
       <form className="nav-search" role="search" onSubmit={handleSubmit}>
         <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
           <circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" />
@@ -64,7 +64,7 @@ export default function Nav({
         <input name="q" type="search" aria-label="Buscar produtos" placeholder="Buscar produtos…" />
         {search && !search.result && <p role="status">Não encontramos “{search.query}”</p>}
       </form>
-      {authenticated ? (
+      <span className="nav-quick-actions">{authenticated ? (
         <button
           id="account-nav"
           type="button"
@@ -98,6 +98,6 @@ export default function Nav({
         <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
           <path d="M2 4h3l2.4 11h11.3L21 7H6" /><circle cx="9" cy="19" r="1.2" /><circle cx="18" cy="19" r="1.2" />
         </svg><span id="cart-count" aria-live="polite">{units}</span>
-      </button></span></nav>
+      </button></span></span></nav>
   )
 }

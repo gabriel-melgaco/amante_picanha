@@ -25,6 +25,7 @@ nav a{color:var(--fg);text-decoration:none}
 nav .logo img{filter:url(#touro-vermelho);display:block;width:clamp(112px,15vw,165px);height:auto}
 nav .links{display:flex;align-items:center;gap:clamp(.65rem,2vw,2rem);min-width:0}
 nav .links a{padding:.6rem 0;color:var(--accent);transition:color .4s}nav .links a:hover{color:var(--fg)}
+nav .nav-categories,nav .nav-quick-actions{display:flex;align-items:center;gap:clamp(.65rem,2vw,2rem)}
 .socials{position:absolute;z-index:3;top:calc(env(safe-area-inset-top,0px) + 30px + clamp(41px,5.5vw,61px));left:6vw;display:flex;gap:4px}
 .socials a{display:grid;place-items:center;width:44px;height:44px;border-radius:50%;background:rgba(21,34,46,.72)}
 .socials a:hover,.socials a:focus-visible{background:#365873}
@@ -153,7 +154,6 @@ nav .logo img{width:96px}
 @media(prefers-reduced-motion:no-preference){#cart-open.cart-zoom{animation:cart-zoom .38s ease-out}}
 @keyframes cart-zoom{0%{transform:scale(1)}40%{transform:scale(1.3)}70%{transform:scale(.95)}100%{transform:scale(1)}}
 #cart-count{position:absolute;top:-3px;right:-4px;min-width:17px;padding:2px 4px;border-radius:1rem;background:var(--accent);color:var(--bg);font:700 10px/1.3 var(--font-body)}
-@media(max-width:480px){nav{padding-inline:3vw;letter-spacing:.06em}nav .links{gap:.45rem}nav .logo img{width:clamp(60px,18vw,86px)}}
 .nav-search{position:relative;display:flex;align-items:center;gap:.4rem;flex:0 1 140px;min-width:0;height:32px;padding:0 .6rem;border:1px solid var(--line);border-radius:1rem;background:var(--surface);color:var(--mut);transition:flex-basis .3s ease,border-color .2s ease}
 .nav-search:focus-within{flex-basis:220px;border-color:var(--fg)}
 .nav-search input{flex:1;min-width:0;border:0;background:transparent;color:var(--fg);font:inherit;letter-spacing:.02em;text-transform:none}
@@ -354,20 +354,32 @@ html:has(#account-panel[open]){overflow:hidden}
 .account-pending{margin-top:1.4rem;color:var(--mut);line-height:1.6}
 .account-meta{margin-top:1.2rem;color:var(--mut);line-height:1.7}
 .account-meta strong{color:var(--fg);font-weight:500}
-@media(max-width:560px){
-  nav{align-items:flex-start}
-  nav .links{flex-wrap:wrap;justify-content:flex-end;row-gap:.45rem}
-  .nav-search{order:5;flex:1 0 100%;max-width:none}
+@media(max-width:900px){
+  nav{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:.3rem .75rem;padding:calc(env(safe-area-inset-top,0px) + .55rem) 5vw .4rem;border-bottom:1px solid var(--line);background:rgba(16,28,38,.94);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);letter-spacing:.08em}
+  nav .logo{grid-column:1;grid-row:1}
+  nav .logo img{width:104px}
+  nav .links{display:contents}
+  nav .nav-quick-actions{grid-column:2;grid-row:1;gap:.8rem}
+  nav .nav-quick-actions .nav-auth{min-height:44px}
+  .nav-search,.nav-search:focus-within{grid-column:1 / -1;grid-row:2;width:100%;height:44px;flex-basis:auto;border-radius:.45rem;background:rgba(34,53,68,.9)}
+  .nav-search input{font-size:.85rem}
+  nav .nav-categories{grid-column:1 / -1;grid-row:3;gap:1.4rem;min-width:0;overflow-x:auto;scrollbar-width:none}
+  nav .nav-categories::-webkit-scrollbar{display:none}
+  nav .nav-categories a{display:inline-flex;align-items:center;flex:none;min-height:40px;white-space:nowrap}
+  .socials{top:calc(env(safe-area-inset-top,0px) + 10.5rem)}
+  #catalog{padding-top:11rem}
+  #catalog .collection,#destaques{scroll-margin-top:11rem}
+  .nogl #catalog{padding-top:11rem}
+  .listing-page,.account-page{padding-top:calc(11rem + env(safe-area-inset-top,0px))}
   .nav-auth-long{display:none}
   .nav-auth-short{display:inline}
-  .account-page{padding-top:calc(9rem + env(safe-area-inset-top,0px))}
   .field-row{grid-template-columns:1fr}
   .account-toolbar{align-items:flex-start;flex-direction:column}
   .identity-review div{grid-template-columns:1fr;gap:.2rem}
 }
 @media(max-width:420px){
-  nav .links{gap:.35rem;font-size:.64rem}
-  .nav-search{flex-basis:100%}
+  nav .nav-categories{gap:1rem}
+  nav .nav-quick-actions{gap:.45rem}
 }
 .admin-shell{min-height:100dvh;width:100%;background:radial-gradient(ellipse at 82% 0,rgba(71,111,144,.18),transparent 46%),var(--bg)}
 .admin-layout{display:flex;align-items:flex-start;min-height:100dvh;width:100%}
@@ -721,7 +733,7 @@ body.dialog-open{overflow:hidden}
   .listing-media{max-height:min(72vh,26rem)}
 }
 @media(max-width:560px){
-  .listing-page{padding-top:calc(9rem + env(safe-area-inset-top,0px))}
+  .listing-page{padding-top:calc(11rem + env(safe-area-inset-top,0px))}
 }
 
 /* Listings: management */

@@ -196,12 +196,12 @@ export function initKnifeScene({ canvas, logoSrc, finishSrc }) {
 
   /* Camera path: arrives at the edge, swings around the tip, crosses behind, wraps the pommel, pulls back */
   const V = (a) => new T.Vector3(a[0], a[1], a[2])
-  const camPath = new T.CatmullRomCurve3([[0, .35, 9.2], [2.9, .45, 3.2], [4.8, .3, -.8], [.6, .3, -3.6], [-4.2, .5, -1.8], [-3.4, .7, 2.6], [0, 1, 13]].map(V), false, 'centripetal')
+  const camPath = new T.CatmullRomCurve3([[0, .35, 7.8], [2.9, .45, 3.2], [4.8, .3, -.8], [.6, .3, -3.6], [-4.2, .5, -1.8], [-3.4, .7, 2.6], [0, 1, 13]].map(V), false, 'centripetal')
   const tgtPath = new T.CatmullRomCurve3([[0, 0, 0], [1.8, -.05, 0], [1.4, 0, 0], [.2, 0, 0], [-1.4, .1, 0], [-2.2, .1, 0], [0, -.4, 0]].map(V), false, 'centripetal')
 
   // A shared camera tours two independently moving products. Cup chapters occupy
   // the gaps between the existing blade, profile and handle chapters.
-  const setCameraPath = new T.CatmullRomCurve3([[.3, .6, 11.2], [-1.6, .6, 6.8], [3.2, 1.3, 5.6], [-3.5, 1.8, 7], [3.8, 2.5, 5], [-3, .9, 6.5], [.3, 1, 13]].map(V), false, 'centripetal')
+  const setCameraPath = new T.CatmullRomCurve3([[.3, .6, 9.4], [-1.6, .6, 6.8], [3.2, 1.3, 5.6], [-3.5, 1.8, 7], [3.8, 2.5, 5], [-3, .9, 6.5], [.3, 1, 13]].map(V), false, 'centripetal')
   const setTargetPath = new T.CatmullRomCurve3([[.1, 0, 0], [-.8, 0, 0], [1.35, .1, 0], [-.6, 0, 0], [1.45, .2, 0], [-1, 0, 0], [0, -.4, 0]].map(V), false, 'centripetal')
 
   const cupPath = new T.CatmullRomCurve3([[3.25, .2, -.4], [3.6, .65, -.8], [2.9, .35, .9], [3.5, -.15, -.6], [2.9, .65, .8], [3.6, .25, -.8], [4.2, -.5, -2]].map(V), false, 'centripetal')
@@ -292,15 +292,17 @@ export function initKnifeScene({ canvas, logoSrc, finishSrc }) {
     fanArt.style.setProperty('--crest-presence', crestPresence.toFixed(3))
     const withCup = Boolean(cup)
     const portrait = innerWidth < 700
+    const opening = 1 - clamp(p * 6)
     const cupFocus = withCup ? Math.max(0, 1 - Math.min(Math.abs(p - 1 / 3), Math.abs(p - 2 / 3)) / .14) : 0
     if (withCup) {
       cup.group.visible = cut === 0
-      cup.group.scale.setScalar(.53)
+      cup.group.scale.setScalar(.53 + .22 * opening)
     }
     step(cupProgress, pT, dt, 16, 8)
     const cupP = reduce ? pT : clamp(cupProgress.x)
     if (withCup) {
       cupPath.getPoint(cupP, cup.group.position)
+      if (portrait) cup.group.position.x -= 1.35 * opening
       cup.group.rotation.set(.08 * Math.sin(cupP * Math.PI * 2), -.12 + .35 * Math.sin(cupP * Math.PI * 2), -.04 + (reduce ? 0 : Math.sin(t * .45) * .025))
       if (currentTeam.id === 'corinthians') {
         const backView = clamp((cupP - .42) / .18)
@@ -311,7 +313,7 @@ export function initKnifeScene({ canvas, logoSrc, finishSrc }) {
       }
       if (!reduce) cup.group.position.y += Math.sin(t * .55) * .035
     }
-    knife.scale.setScalar(withCup ? (portrait ? .6 : .82) * (1 - cupFocus * .15) : 1)
+    knife.scale.setScalar(withCup ? (portrait ? .6 + .12 * opening : .82 + .1 * opening) * (1 - cupFocus * .15) : 1)
     knife.position.z = -cupFocus * 1.4
     knife.position.x = withCup ? -.65 : 0
     barbecue.style.opacity = .74 * (1 - clamp(p / .16))
@@ -325,16 +327,16 @@ export function initKnifeScene({ canvas, logoSrc, finishSrc }) {
     if (withCup) {
       // Pull back along the viewing ray on narrow screens, and reserve the
       // lower half for the chapter copy without moving either product.
-      tp.sub(tt).multiplyScalar(portrait ? Math.max(1.35, 1.2 / camera.aspect) : fit).add(tt)
-      if (portrait) { tp.y -= 1.75; tt.y -= 1.75 }
+      tp.sub(tt).multiplyScalar(portrait ? Math.max(1.35, (1.2 - .25 * opening) / camera.aspect) : fit).add(tt)
+      if (portrait) { tp.y -= 1; tt.y -= 1 }
       scene.fog.near = 24; scene.fog.far = 50
     } else {
       tp.multiplyScalar(fit)
-      const portraitDistance = Math.max(0, 9.6 / camera.aspect - 9.2 * fit) * (1 - clamp(p * 6))
+      const portraitDistance = Math.max(0, 8.2 / camera.aspect - 7.8 * fit) * opening
       tp.z += portraitDistance
       scene.fog.near = 11 + portraitDistance
       scene.fog.far = 26 + portraitDistance
-      const portraitLift = portrait ? 1.6 * (1 - clamp(p * 6)) : 0
+      const portraitLift = portrait ? 1.6 * opening : 0
       tp.y -= portraitLift; tt.y -= portraitLift
     }
     tp.x += mx.x * .35; tp.y += -my.x * .2
