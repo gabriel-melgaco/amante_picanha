@@ -6,14 +6,17 @@ import {
 
 export const ENDPOINTS = {
   quotes: '/api/shipping/quotes/',
+  estimate: '/api/shipping/quotes/estimate/',
   quote: id => `/api/shipping/quotes/${encodeURIComponent(id)}/`,
 }
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+const POSTAL_CODE_PATTERN = /^[0-9]{8}$/
 const MONEY_PATTERN = /^(?:0|[1-9][0-9]{0,9})\.[0-9]{2}$/
 const ISO_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/
 const CONTROL_PATTERN = /[\u0000-\u001f\u007f]/
 const QUOTE_KEYS = ['quote_id', 'expires_at', 'subtotal', 'options']
+const ESTIMATE_KEYS = ['postal_code', 'subtotal', 'options']
 const OPTION_KEYS = [
   'service_id',
   'company_name',
@@ -120,6 +123,32 @@ export function validShippingQuote(quote) {
   return true
 }
 
+export function validShippingEstimate(estimate) {
+  if (!hasExactKeys(estimate, ESTIMATE_KEYS)) return false
+  if (
+    typeof estimate.postal_code !== 'string'
+    || !POSTAL_CODE_PATTERN.test(estimate.postal_code)
+  ) {
+    return false
+  }
+  const subtotalCents = moneyCents(estimate.subtotal)
+  if (subtotalCents === null || subtotalCents <= 0) return false
+  if (
+    !Array.isArray(estimate.options)
+    || estimate.options.length === 0
+    || estimate.options.length > 100
+  ) {
+    return false
+  }
+  const seen = new Set()
+  for (const option of estimate.options) {
+    if (!validOption(option, subtotalCents)) return false
+    if (seen.has(option.service_id)) return false
+    seen.add(option.service_id)
+  }
+  return true
+}
+
 function fieldsOf(data) {
   const fields = data?.fields
   if (!fields || typeof fields !== 'object' || Array.isArray(fields)) return null
@@ -209,6 +238,41 @@ export async function calculateShippingQuote(payload, { signal } = {}) {
     }
     return { kind: 'invalid_response', status: result.status }
   }
+  return failure(result)
+}
+
+export async function estimateShippingQuote(payload, { signal } = {}) {
+  const csrf = await ensureCsrfToken()
+  if (!csrf.ok) {
+    if (csrf.kind === 'network' || csrf.kind === 'timeout') {
+      return { kind: csrf.kind, status: 0 }
+    }
+    if (csrf.kind === 'disabled') {
+      return { kind: 'disabled', status: 503, code: csrf.code ?? null }
+    }
+    if (csrf.kind === 'csrf' || csrf.status === 403) {
+      clearCsrfToken()
+      return { kind: 'csrf', status: 403, code: csrf.code ?? null }
+    }
+    return { kind: 'http', status: csrf.status ?? 0, code: csrf.code ?? null }
+  }
+  const result = await requestJson(ENDPOINTS.estimate, {
+    method: 'POST',
+    body: payload,
+    signal,
+    timeoutMs: 60000,
+    headers: { 'X-CSRFToken': csrf.token },
+  })
+  if (result.ok) {
+    if (
+      hasExactKeys(result.data, ['estimate'])
+      && validShippingEstimate(result.data.estimate)
+    ) {
+      return { kind: 'ok', status: result.status, estimate: result.data.estimate }
+    }
+    return { kind: 'invalid_response', status: result.status }
+  }
+  if (result.error === 'aborted') return { kind: 'aborted', status: 0 }
   return failure(result)
 }
 
