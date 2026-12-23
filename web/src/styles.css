@@ -7,8 +7,11 @@ body{background:var(--bg);color:var(--fg);font-family:var(--font-body);font-weig
 #team-crest{position:fixed;z-index:1;top:48%;left:52%;width:min(68vw,56rem);height:min(76vh,56rem);object-fit:contain;transform:translate(-50%,-50%);filter:grayscale(1) contrast(1.8) url(#crest-engraving);mix-blend-mode:screen;opacity:calc(var(--crest-presence,0) * .16);pointer-events:none;user-select:none}
 #fan-art{position:fixed;z-index:1;inset:0;width:100vw;height:100vh;object-fit:cover;object-position:center bottom;mix-blend-mode:screen;opacity:calc(var(--crest-presence,0) * .1);pointer-events:none;user-select:none}
 #team-crest[hidden],.nogl #team-crest,.catalog-open #team-crest,.nogl #fan-art,.catalog-open #fan-art{display:none}
-#gl{z-index:1;transition:opacity .25s ease}
-#gl.model-switching{opacity:0!important}
+#gl{z-index:1}
+#gl.model-leaving{animation:model-leave .32s cubic-bezier(.5,0,1,.7) both}
+#gl.model-entering{animation:model-enter .42s cubic-bezier(.16,1,.3,1) both}
+@keyframes model-leave{to{transform:translate3d(-110vw,-1.5rem,0) rotate(-2deg)}}
+@keyframes model-enter{from{transform:translate3d(110vw,1.5rem,0) rotate(2deg)}}
 @media(max-width:700px){#team-crest{top:34%;left:50%;width:110vw;height:52vh;opacity:calc(var(--crest-presence,0) * .11)}#fan-art{top:16%;left:0;width:100vw;height:auto;object-fit:contain;opacity:calc(var(--crest-presence,0) * .08)}}
 .barbecue{position:absolute;overflow:hidden;container-type:size;inset:0;background:linear-gradient(to top,rgba(12,22,31,.7),transparent 65%),url("../../assets/picanha-na-brasa.webp") 65% center/cover no-repeat;opacity:.56}
 .grill-motion{display:none}
@@ -62,7 +65,7 @@ nav .nav-categories,nav .nav-quick-actions{display:flex;align-items:center;gap:c
 .model-clock:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .catalog-open .model-clock,.cutting .model-clock,.nogl .model-clock{visibility:hidden;pointer-events:none}
 @keyframes model-clock{to{stroke-dashoffset:0}}
-@media(prefers-reduced-motion:reduce){#gl{transition:none}.model-clock-progress{animation:none}}
+@media(prefers-reduced-motion:reduce){#gl.model-leaving,#gl.model-entering,.model-clock-progress{animation:none}}
 @media(max-width:1000px){.knife-selector{bottom:calc(4.5rem + env(safe-area-inset-bottom,0px))}}
 @media(max-width:1000px){.model-clock{bottom:calc(4.5rem + env(safe-area-inset-bottom,0px))}}
 .scroll-cue:not([hidden]){display:flex}
