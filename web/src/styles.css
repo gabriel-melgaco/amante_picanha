@@ -131,7 +131,7 @@ nav .logo img{width:96px}
 #z{display:none}
 }
 
-#catalog .carousel .grid{
+#catalog .carousel .grid,#destaques.carousel .grid{
   grid-template-columns:minmax(0,1fr);justify-items:center;perspective:1200px;
   overflow:clip;touch-action:pan-y pinch-zoom;cursor:grab;user-select:none;padding:.5rem 0 1rem
 }
@@ -144,9 +144,13 @@ nav .logo img{width:96px}
 .carousel .card[inert]{pointer-events:none}
 .carousel .card[data-position="left"]{transform:translate3d(-113%,0,-70px) rotateY(8deg);opacity:.65}
 .carousel .card[data-position="right"]{transform:translate3d(113%,0,-70px) rotateY(-8deg);opacity:.65}
-.carousel .card[data-position="left"],.carousel .card[data-position="right"]{cursor:pointer}
+.carousel .card[data-position="left-far"]{transform:translate3d(-226%,0,-130px) rotateY(8deg);opacity:.55}
+.carousel .card[data-position="right-far"]{transform:translate3d(226%,0,-130px) rotateY(-8deg);opacity:.55}
+.carousel .card:is([data-position="left"],[data-position="right"],[data-position="left-far"],[data-position="right-far"]){cursor:pointer}
 .carousel .card[data-position="back"]{transform:translateZ(-300px) scale(.8);opacity:0}
 .carousel .card[data-position="center"]{transform:translateZ(0);z-index:2}
+@media(min-width:1200px){.carousel--wide .card{width:min(18%,16rem)}}
+@media(max-width:1199px){.carousel .card:is([data-position="left-far"],[data-position="right-far"]){visibility:hidden}}
 .carousel .card:focus-within{border-color:var(--accent)}
 @media(hover:hover) and (pointer:fine){
   .carousel .grid:not(.dragging) .card[data-position="center"]:hover{border-color:var(--accent);box-shadow:0 14px 32px rgb(0 0 0 / .42)}
@@ -628,8 +632,8 @@ body.dialog-open{overflow:hidden}
 .card--listing h3 a:focus-visible,.card--listing .product-more:focus-visible{outline:2px solid #1b6f9c;outline-offset:3px}
 @media(hover:hover) and (pointer:fine){
   @media(prefers-reduced-motion:no-preference){
-    .card.card--listing:not([data-position="left"]):not([data-position="right"]):hover{transform:perspective(1100px) translateY(-.35rem) rotateX(1.2deg);box-shadow:0 1px 0 rgba(255,255,255,.95) inset,0 11px 0 -3px #ddd5c8,0 19px 0 -7px #bdb3a3,0 32px 46px rgba(3,9,15,.5)}
-    .card--listing:not([data-position="left"]):not([data-position="right"]):hover .card-media img{transform:perspective(1000px) rotateX(1.1deg) scale(1.045)}
+    .card.card--listing:is([data-position="center"],:not([data-position])):hover{transform:perspective(1100px) translateY(-.35rem) rotateX(1.2deg);box-shadow:0 1px 0 rgba(255,255,255,.95) inset,0 11px 0 -3px #ddd5c8,0 19px 0 -7px #bdb3a3,0 32px 46px rgba(3,9,15,.5)}
+    .card--listing:is([data-position="center"],:not([data-position])):hover .card-media img{transform:perspective(1000px) rotateX(1.1deg) scale(1.045)}
   }
 }
 @media (prefers-reduced-motion:reduce){

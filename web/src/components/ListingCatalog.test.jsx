@@ -207,7 +207,7 @@ describe('listing catalog', () => {
       /\.card\.card--listing\{[^}]*box-shadow:[^}]*rgba/,
     )
     expect(styles).toMatch(
-      /@media\(prefers-reduced-motion:no-preference\)\{\s*\.card\.card--listing:not\(\[data-position="left"\]\):not\(\[data-position="right"\]\):hover\{[^}]*perspective\(/,
+      /@media\(prefers-reduced-motion:no-preference\)\{\s*\.card\.card--listing:is\(\[data-position="center"\],:not\(\[data-position\]\)\):hover\{[^}]*perspective\(/,
     )
     expect(styles).toMatch(
       /#destaques\{[^}]*width:min\(1380px,calc\(100% - 12vw\)\)[^}]*margin-inline:auto/,
@@ -218,7 +218,7 @@ describe('listing catalog', () => {
     expect(styles).not.toMatch(/\.card\.card--listing:hover\{/)
     expect(styles).not.toMatch(/\.card--listing:hover \.card-media img\{/)
     expect(styles).toMatch(
-      /\.card--listing:not\(\[data-position="left"\]\):not\(\[data-position="right"\]\):hover \.card-media img\{/,
+      /\.card--listing:is\(\[data-position="center"\],:not\(\[data-position\]\)\):hover \.card-media img\{/,
     )
   })
 
@@ -391,6 +391,24 @@ describe('listing catalog', () => {
     expect(cards[1]).toHaveAttribute('data-position', 'center')
     expect(screen.getByRole('status')).toHaveTextContent('2 de 3')
     expect(screen.getByTestId('current-path')).toHaveTextContent('/')
+  })
+
+  it('rotates the carousel to a farther visible card when it is clicked', async () => {
+    const user = userEvent.setup()
+    renderCollection(Array.from({ length: 5 }, (_, index) => listingProduct({
+      id: index + 1,
+      slug: `faca-${index + 1}`,
+      name: `Faca ${index + 1}`,
+    })))
+    const cards = screen.getAllByRole('article')
+
+    expect(cards.map(card => card.dataset.position)).toEqual([
+      'center', 'right', 'right-far', 'left-far', 'left',
+    ])
+    await user.click(within(cards[2]).getByRole('link', { name: 'Ver opções' }))
+
+    expect(cards[2]).toHaveAttribute('data-position', 'center')
+    expect(screen.getByRole('status')).toHaveTextContent('3 de 5')
   })
 
   it('orders only the featured section by editorial sort order', () => {

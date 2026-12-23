@@ -4,7 +4,7 @@ import { useCart } from '../lib/CartContext.jsx'
 import { formatBRL } from '../lib/cart.js'
 
 /**
- * @param {{ product: import('../data/mock-products.js').Product & { listing?: boolean, soldOut?: boolean, discountPercent?: string|null }, position?: 'center'|'right'|'left'|'back', inert?: boolean, collectionSlug?: string, onSelect?: () => void }} props
+ * @param {{ product: import('../data/mock-products.js').Product & { listing?: boolean, soldOut?: boolean, discountPercent?: string|null }, position?: 'center'|'right'|'left'|'right-far'|'left-far'|'back', inert?: boolean, collectionSlug?: string, onSelect?: () => void }} props
  */
 export default function ProductCard({ product, position, inert, collectionSlug, onSelect }) {
   const { add } = useCart()

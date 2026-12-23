@@ -118,7 +118,7 @@ export default function Collection({ slug, title, products, searchHit }) {
     <section
       id={slug}
       ref={sectionRef}
-      className={carousel ? 'collection carousel' : 'collection'}
+      className={carousel ? `collection carousel${total >= 4 ? ' carousel--wide' : ''}` : 'collection'}
       aria-label={title}
       aria-roledescription={carousel ? 'carrossel' : undefined}
       onKeyDown={handleKeyDown}
@@ -143,7 +143,7 @@ export default function Collection({ slug, title, products, searchHit }) {
             >
               {products.map((product, index) => {
                 const position = carouselPosition(index, current, total)
-                const selectable = position === 'left' || position === 'right'
+                const selectable = position === 'left' || position === 'right' || position === 'left-far' || position === 'right-far'
                 return (
                   <ProductCard
                     key={product.slug}
