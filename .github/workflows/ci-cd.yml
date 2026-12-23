@@ -31,29 +31,13 @@ jobs:
       - run: npm run build
 
   api:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     concurrency:
       group: ci-api-${{ github.ref }}
       cancel-in-progress: true
     defaults:
       run:
         working-directory: api
-    services:
-      postgres:
-        # Espelho oficial no ECR Público evita o 429 anônimo do Docker Hub
-        # em runners hospedados.
-        image: public.ecr.aws/docker/library/postgres:17-alpine
-        env:
-          POSTGRES_DB: amante_picanha
-          POSTGRES_USER: amante
-          POSTGRES_PASSWORD: amante
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U amante"
-          --health-interval 5s
-          --health-timeout 3s
-          --health-retries 12
     env:
       DJANGO_SECRET_KEY: ci-only
       DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1,testserver
@@ -66,6 +50,11 @@ jobs:
       POSTGRES_HOST: localhost
     steps:
       - uses: actions/checkout@v4
+      - name: Start PostgreSQL
+        run: |
+          sudo systemctl start postgresql.service
+          sudo -u postgres psql -v ON_ERROR_STOP=1 -c "CREATE ROLE amante LOGIN PASSWORD 'amante'"
+          sudo -u postgres createdb --owner=amante amante_picanha
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'

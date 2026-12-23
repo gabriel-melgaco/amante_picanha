@@ -598,10 +598,9 @@ class ReleaseTests(unittest.TestCase):
         self.assertNotIn("up -d --build web", workflow)
         self.assertNotIn("refs/heads/main'", workflow)
         self.assertNotIn("pull_request_target", workflow)
-        self.assertIn(
-            "image: public.ecr.aws/docker/library/postgres:17-alpine",
-            workflow,
-        )
+        self.assertIn("runs-on: ubuntu-26.04", workflow)
+        self.assertIn("sudo systemctl start postgresql.service", workflow)
+        self.assertIn("sudo -u postgres createdb --owner=amante amante_picanha", workflow)
 
 
 if __name__ == "__main__":
