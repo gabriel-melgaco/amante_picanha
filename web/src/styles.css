@@ -149,8 +149,16 @@ nav .logo img{width:96px}
 .carousel .card:is([data-position="left"],[data-position="right"],[data-position="left-far"],[data-position="right-far"]){cursor:pointer}
 .carousel .card[data-position="back"]{transform:translateZ(-300px) scale(.8);opacity:0}
 .carousel .card[data-position="center"]{transform:translateZ(0);z-index:2}
-@media(min-width:1200px){.carousel--wide .card{width:min(18%,16rem)}}
-@media(max-width:1199px){.carousel .card:is([data-position="left-far"],[data-position="right-far"]){visibility:hidden}}
+@media(min-width:1440px){
+  .carousel--wide .card{width:clamp(14rem,18%,16rem)}
+  .carousel--wide .product-info{gap:.4rem;padding:.85rem}
+  .carousel--wide .card h3{font-size:1.15rem;line-height:1.2}
+  .carousel--wide .product-action{gap:.5rem;padding-top:.7rem}
+  .carousel--wide .product-action strong{font-size:1rem}
+  .carousel--wide .product-action strong.product-price--highlight{font-size:1.1rem}
+  .carousel--wide .product-more{padding-inline:.7rem;font-size:.78rem}
+}
+@media(max-width:1439px){.carousel .card:is([data-position="left-far"],[data-position="right-far"]){visibility:hidden}}
 .carousel .card:focus-within{border-color:var(--accent)}
 @media(hover:hover) and (pointer:fine){
   .carousel .grid:not(.dragging) .card[data-position="center"]:hover{border-color:var(--accent);box-shadow:0 14px 32px rgb(0 0 0 / .42)}
