@@ -116,7 +116,13 @@ print("HAS_CSRF=%s" % int(b"csrfToken" in body))
 
 BEAT_SCHEDULE_PROBE = r"""
 import json
+import os
 import sys
+
+os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")
+import django
+
+django.setup()
 
 from celery.schedules import maybe_schedule
 from django.conf import settings

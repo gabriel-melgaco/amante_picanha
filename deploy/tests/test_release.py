@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 from deploy.release import (  # noqa: E402
+    BEAT_SCHEDULE_PROBE,
     CLIENTS_MIGRATIONS,
     EXPECTED_SCHEMA,
     PAYMENT_BEAT_TASKS,
@@ -1391,6 +1392,15 @@ class ReleaseTests(unittest.TestCase):
                 fake.tags["amante-picanha-web:local"],
                 fake.old_image_ids["web"],
             )
+
+    def test_beat_schedule_probe_bootstraps_django_before_model_imports(self):
+        probe = BEAT_SCHEDULE_PROBE
+        setup_index = probe.index("django.setup()")
+        settings_index = probe.index('"config.settings"')
+        model_index = probe.index("from django_celery_beat.models")
+        self.assertLess(settings_index, setup_index)
+        self.assertLess(setup_index, model_index)
+        compile(probe, "beat_schedule_probe", "exec")
 
     def test_workflow_has_no_global_cancellation_or_old_pull_deploy(self):
         workflow = (ROOT / ".github/workflows/ci-cd.yml").read_text()
