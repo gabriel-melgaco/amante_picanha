@@ -11,6 +11,9 @@ export const PAYMENT_ENDPOINTS = {
   attempt: (orderId, attemptId) => (
     `/api/orders/${encodeURIComponent(orderId)}/payments/${encodeURIComponent(attemptId)}/`
   ),
+  operationRecovery: (orderId, operationId) => (
+    `/api/orders/${encodeURIComponent(orderId)}/payments/operations/${encodeURIComponent(operationId)}/`
+  ),
   managementSettings: '/api/management/payments/settings/',
   managementAttempts: '/api/management/payments/attempts/',
   managementIncidents: '/api/management/payments/incidents/',
@@ -31,6 +34,19 @@ const ATTEMPT_STATUS_LABELS = {
   expired: 'Expirado',
   uncertain: 'Inconclusivo',
 }
+const OPERATION_RECOVERY_STATES = new Set([
+  'attempt_found',
+  'in_flight',
+  'inconclusive',
+  'pending_observation',
+  'absence_confirmed',
+  'order_not_payable',
+])
+const OPERATION_RECOVERY_ATTEMPT_STATES = new Set([
+  'attempt_found',
+  'in_flight',
+  'inconclusive',
+])
 const ATTEMPT_KEYS = [
   'attempt_id',
   'order_id',
@@ -118,6 +134,7 @@ const ERROR_KINDS = {
   installment_unavailable: 'installment_unavailable',
   installment_interest_unverified: 'installment_interest_unverified',
   payment_operation_conflict: 'operation_conflict',
+  payment_operation_closed: 'operation_closed',
   payment_rate_limited: 'rate_limited',
   payment_provider_disabled: 'provider_unavailable',
   payment_provider_not_configured: 'provider_unavailable',
@@ -272,6 +289,35 @@ export function validPaymentAttemptDetail(attempt) {
   if (attempt.method === 'pix' && attempt.three_ds !== null) return false
   if (attempt.method === 'card' && attempt.pix !== null) return false
   return true
+}
+
+export function validPaymentOperationRecovery(recovery) {
+  if (
+    !hasExactKeys(recovery, [
+      'order_id',
+      'operation_id',
+      'state',
+      'attempt',
+      'retry_after_seconds',
+    ])
+    || typeof recovery.order_id !== 'string'
+    || !UUID_PATTERN.test(recovery.order_id)
+    || typeof recovery.operation_id !== 'string'
+    || !UUID_PATTERN.test(recovery.operation_id)
+    || !OPERATION_RECOVERY_STATES.has(recovery.state)
+    || !Number.isInteger(recovery.retry_after_seconds)
+    || recovery.retry_after_seconds < 0
+    || recovery.retry_after_seconds > 86400
+  ) {
+    return false
+  }
+  if (OPERATION_RECOVERY_ATTEMPT_STATES.has(recovery.state)) {
+    return Boolean(
+      validPaymentAttemptSummary(recovery.attempt)
+      && recovery.attempt.order_id === recovery.order_id,
+    )
+  }
+  return recovery.attempt === null
 }
 
 function validInstallment(installment) {
@@ -562,9 +608,22 @@ function failure(result) {
   return { kind: 'http', status, code, detail }
 }
 
-async function mutate(path, method, body, { signal, timeoutMs } = {}) {
+async function mutate(
+  path,
+  method,
+  body,
+  { signal, timeoutMs, notSent = false } = {},
+) {
   const csrf = await ensureCsrfToken()
   if (!csrf.ok) {
+    if (notSent) {
+      return {
+        kind: 'not_sent',
+        status: 0,
+        reason: csrf.kind ?? 'csrf',
+        ...(typeof csrf.code === 'string' ? { code: csrf.code } : {}),
+      }
+    }
     if (csrf.kind === 'network' || csrf.kind === 'timeout') {
       return { kind: csrf.kind, status: 0 }
     }
@@ -616,7 +675,7 @@ export async function createPaymentAttempt(orderId, payload, { signal } = {}) {
     PAYMENT_ENDPOINTS.attempts(orderId),
     'POST',
     payload,
-    { signal, timeoutMs: 30000 },
+    { signal, timeoutMs: 30000, notSent: true },
   )
   if (result.ok) {
     if (
@@ -665,6 +724,27 @@ export async function fetchPaymentAttempt(orderId, attemptId, { signal } = {}) {
     return { kind: 'invalid_response', status: result.status }
   }
   return { kind: 'ok', status: result.status, attempt: result.data.attempt }
+}
+
+export async function recoverPaymentOperation(
+  orderId,
+  operationId,
+  { signal } = {},
+) {
+  const result = await requestJson(
+    PAYMENT_ENDPOINTS.operationRecovery(orderId, operationId),
+    { signal },
+  )
+  if (!result.ok) return failure(result)
+  if (
+    !hasExactKeys(result.data, ['recovery'])
+    || !validPaymentOperationRecovery(result.data.recovery)
+    || result.data.recovery.order_id !== orderId
+    || result.data.recovery.operation_id !== operationId
+  ) {
+    return { kind: 'invalid_response', status: result.status }
+  }
+  return { kind: 'ok', status: result.status, recovery: result.data.recovery }
 }
 
 export async function fetchManagedPaymentSettings({ signal } = {}) {

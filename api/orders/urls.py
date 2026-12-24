@@ -25,6 +25,11 @@ urlpatterns = [
         name="payment_attempts",
     ),
     path(
+        "<str:order_id>/payments/operations/<str:operation_id>/",
+        payment_views.OrderPaymentOperationRecoveryView.as_view(),
+        name="payment_operation_recovery",
+    ),
+    path(
         "<str:order_id>/payments/<str:attempt_id>/",
         payment_views.OrderPaymentAttemptDetailView.as_view(),
         name="payment_attempt",

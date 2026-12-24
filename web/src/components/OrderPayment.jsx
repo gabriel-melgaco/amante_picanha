@@ -5,6 +5,7 @@ import {
   fetchPaymentConfig,
   fetchPaymentOptions,
   newPaymentOperationId,
+  recoverPaymentOperation,
 } from '../api/payments.js'
 import { formatBRL } from '../lib/cart.js'
 import AuthAlert from './AuthAlert.jsx'
@@ -91,6 +92,7 @@ function isAmbiguousCreateResult(result) {
     || result.kind === 'invalid_response'
     || result.kind === 'server'
     || result.kind === 'http'
+    || result.kind === 'csrf'
   ) {
     return true
   }
@@ -162,8 +164,12 @@ function paymentErrorMessage(result) {
       return 'Esta operação já foi usada com outra intenção.'
     case 'rate_limited':
       return 'Muitas tentativas de pagamento. Aguarde alguns instantes e tente novamente.'
+    case 'operation_closed':
+      return 'Esta operação foi encerrada sem cobrança. Tente novamente.'
     case 'provider_unavailable':
       return 'O provedor de pagamento está indisponível no momento. Nenhuma nova cobrança foi criada.'
+    case 'not_sent':
+      return 'Não foi possível preparar o envio do pagamento. Nenhuma cobrança foi enviada. Tente novamente.'
     case 'anonymous':
       return 'Sua sessão expirou. Entre novamente para pagar.'
     case 'verification_required':
@@ -383,6 +389,7 @@ export default function OrderPayment({
   const [brickEpoch, setBrickEpoch] = useState(0)
   const [pendingIntent, setPendingIntent] = useState(null)
   const [recoveryChecking, setRecoveryChecking] = useState(false)
+  const [recoveryMessage, setRecoveryMessage] = useState('')
   const mounted = useRef(true)
   const brickController = useRef(null)
   const submitCardRef = useRef(null)
@@ -404,7 +411,10 @@ export default function OrderPayment({
   const clearPendingIntent = useCallback(() => {
     pendingIntentRef.current = null
     clearStoredIntent(intentKey)
-    if (mounted.current) setPendingIntent(null)
+    if (mounted.current) {
+      setPendingIntent(null)
+      setRecoveryMessage('')
+    }
   }, [intentKey])
 
   const persistPendingIntent = useCallback(intent => {
@@ -442,6 +452,7 @@ export default function OrderPayment({
       if (event.key !== intentKey) return
       const stored = readStoredIntent(intentKey)
       pendingIntentRef.current = stored
+      if (!stored) setRecoveryMessage('')
       if (mounted.current) setPendingIntent(stored)
     }
     window.addEventListener('storage', handleStorage)
@@ -479,16 +490,85 @@ export default function OrderPayment({
 
   async function recoverPendingIntent() {
     if (recoveryChecking) return
+    const current = pendingIntentRef.current || readStoredIntent(intentKey)
+    if (!current) {
+      onOrderRefresh?.()
+      return
+    }
+    pendingIntentRef.current = current
     setRecoveryChecking(true)
+    setRecoveryMessage('')
     try {
-      const refreshed = await onOrderRefresh?.()
-      if (
-        refreshed?.payment?.attempt_id
-        && String(refreshed.payment.attempt_id) !== String(pendingIntentRef.current?.base_attempt_id ?? '')
-      ) {
-        clearPendingIntent()
-        await requestAttemptDetail(refreshed.payment.attempt_id)
+      let result
+      try {
+        result = await recoverPaymentOperation(
+          orderId,
+          current.operation_id,
+        )
+      } catch {
+        result = { kind: 'network', status: 0 }
       }
+      if (!mounted.current) return
+      if (result.kind !== 'ok') {
+        setRecoveryMessage(
+          result.kind === 'not_found'
+            ? 'Não foi possível localizar esta operação neste pedido. Não gere outra cobrança; atualize o pedido antes de tentar novamente.'
+            : result.kind === 'rate_limited'
+              ? paymentErrorMessage(result)
+              : 'Não foi possível confirmar o estado da operação agora. Não gere outra cobrança; use "Verificar situação" novamente. Se persistir, será necessária revisão financeira.',
+        )
+        return
+      }
+      const { recovery } = result
+      if (
+        recovery.operation_id !== current.operation_id
+        || recovery.order_id !== orderId
+      ) {
+        setRecoveryMessage(
+          'Não foi possível confirmar a operação original. Não gere outra cobrança; consulte novamente.',
+        )
+        return
+      }
+      if (recovery.state === 'absence_confirmed') {
+        clearPendingIntent()
+        setActionError('')
+        setNotice(
+          'A operação anterior foi encerrada sem cobrança registrada. Você pode tentar novamente.',
+        )
+        onOrderRefresh?.()
+        return
+      }
+      if (recovery.state === 'order_not_payable') {
+        clearPendingIntent()
+        setActionError('')
+        onOrderRefresh?.()
+        return
+      }
+      if (recovery.attempt) {
+        const found = {
+          ...recovery.attempt,
+          pix: null,
+          three_ds: null,
+          sync_error: '',
+        }
+        clearPendingIntent()
+        setActionError('')
+        setAttempt(found)
+        const detailAttempt = await requestAttemptDetail(
+          recovery.attempt.attempt_id,
+        )
+        if (!mounted.current) return
+        if (detailAttempt === null) {
+          setAttempt(found)
+        }
+        onOrderRefresh?.()
+        return
+      }
+      setActionError('')
+      setRecoveryMessage(
+        'Não foi possível confirmar se a operação anterior foi recebida. Não gere outra cobrança; aguarde e use "Verificar situação" novamente. Se persistir, será necessária revisão financeira.',
+      )
+      onOrderRefresh?.()
     } finally {
       if (mounted.current) setRecoveryChecking(false)
     }
@@ -977,10 +1057,26 @@ export default function OrderPayment({
     )
   }
 
+  const pendingAlert = pendingIntent ? (
+    <AuthAlert tone="info">
+      <strong>Cobrança em confirmação.</strong>{' '}
+      {recoveryMessage || 'Não gere outra cobrança até confirmar o estado no servidor.'}{' '}
+      <button
+        className="account-inline"
+        type="button"
+        onClick={recoverPendingIntent}
+        disabled={recoveryChecking}
+      >
+        {recoveryChecking ? 'Verificando…' : 'Verificar situação'}
+      </button>
+    </AuthAlert>
+  ) : null
+
   if (optionsState.phase === 'error' || !options) {
     return (
       <section className="order-detail-section" aria-labelledby="payment-title">
         <h3 id="payment-title">Pagamento</h3>
+        {pendingAlert}
         <AuthAlert tone="error">
           Não foi possível carregar os meios de pagamento.{' '}
           <button
@@ -1012,20 +1108,7 @@ export default function OrderPayment({
           O pedido permanece reservado enquanto a cobrança é verificada. Não gere outra cobrança.
         </AuthAlert>
       )}
-      {pendingIntent && (
-        <AuthAlert tone="info">
-          <strong>Cobrança em confirmação.</strong>{' '}
-          Não gere outra cobrança até confirmar o estado no servidor.{' '}
-          <button
-            className="account-inline"
-            type="button"
-            onClick={recoverPendingIntent}
-            disabled={recoveryChecking}
-          >
-            {recoveryChecking ? 'Verificando…' : 'Verificar situação'}
-          </button>
-        </AuthAlert>
-      )}
+      {pendingAlert}
       {actionError && <AuthAlert tone="error" autoFocus>{actionError}</AuthAlert>}
       {notice && <AuthAlert tone="info">{notice}</AuthAlert>}
       {brickError && <AuthAlert tone="error">{brickError}</AuthAlert>}

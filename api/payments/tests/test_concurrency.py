@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from allauth.account.models import EmailAddress
 from django.contrib.auth import get_user_model
+from django.core.cache import cache
 from django.db import close_old_connections
 from django.test import TransactionTestCase, override_settings
 from django.utils import timezone
@@ -19,20 +20,31 @@ from orders.models import (
     Order,
     StockReservation,
 )
-from orders.services import cancel_owned_order, create_order, expire_overdue_orders
+from orders.services import (
+    OrderConflict,
+    cancel_order_by_id,
+    cancel_owned_order,
+    create_order,
+    expire_overdue_orders,
+)
 from orders.tests.utils import priced_service
 from payments.gateway import ProviderResponse
 from payments.models import (
     PaymentAttempt,
+    PaymentIncident,
     PaymentInstallmentRate,
+    PaymentOperationRecovery,
     PaymentSettings,
 )
 from payments.services import (
+    PaymentConflict,
+    _claim_webhook_event,
     _mark_uncertain_after_provider_error,
     create_payment_attempt,
     parse_and_store_webhook,
     process_webhook_event,
     reconcile_attempt,
+    recover_payment_operation,
 )
 from payments.tests.utils import (
     FakeGateway,
@@ -490,3 +502,525 @@ class PaymentConcurrencyTests(TransactionTestCase):
             ).count(),
             1,
         )
+
+    def _late_approval_scenario(self, suffix):
+        order, variant, _listing = self.make_order(
+            stock=2, suffix=f"LATE{suffix}"
+        )
+        remote_order_id = f"ORD01LATE{suffix}{uuid.uuid4().hex[:6].upper()}"
+        captured = {}
+
+        def declined_create(create_payload, key):
+            captured["payload"] = create_payload
+            return provider_order(
+                create_payload,
+                order_id=remote_order_id,
+                status="failed",
+                status_detail="cc_rejected_other_reason",
+                payment_status="failed",
+                payment_status_detail="cc_rejected_other_reason",
+            )
+
+        self.gateway.create_handler = declined_create
+        attempt, _ = create_payment_attempt(
+            self.user,
+            order.pk,
+            {
+                "operation_id": str(uuid.uuid4()),
+                "method": "pix",
+                "settings_version": 0,
+            },
+        )
+        self.assertEqual(attempt.status, PaymentAttempt.Status.DECLINED)
+        approved = provider_order(
+            captured["payload"], order_id=remote_order_id
+        )
+        headers = signed_webhook_headers(remote_order_id)
+        event, created = parse_and_store_webhook(
+            {
+                "x-signature": headers["HTTP_X_SIGNATURE"],
+                "x-request-id": headers["HTTP_X_REQUEST_ID"],
+            },
+            {"data.id": remote_order_id, "type": "order"},
+            webhook_body(approved),
+        )
+        self.assertTrue(created)
+        self.gateway.get_handler = lambda order_id: approved
+        return order, variant, attempt, event
+
+    def test_cancel_racing_late_approval_review_never_cancels_or_releases(self):
+        from orders import services as order_services
+
+        for mode in ("owned", "internal"):
+            with self.subTest(mode=mode):
+                order, variant, attempt, event = self._late_approval_scenario(
+                    f"{mode.upper()}{uuid.uuid4().hex[:5].upper()}"
+                )
+                now = timezone.now()
+                precheck_reached = threading.Event()
+                allow_cancel = threading.Event()
+                original_precheck = order_services._reconcile_before_transition
+
+                def wrapped_precheck(order_id, *, reason, now):
+                    result = original_precheck(
+                        order_id, reason=reason, now=now
+                    )
+                    precheck_reached.set()
+                    self.assertTrue(allow_cancel.wait(timeout=10))
+                    return result
+
+                cancel_result = {}
+
+                def cancel():
+                    close_old_connections()
+                    try:
+                        user = User.objects.get(pk=self.user.pk)
+                        if mode == "owned":
+                            stored, changed = cancel_owned_order(
+                                user, order.pk, now=now
+                            )
+                        else:
+                            stored, changed = cancel_order_by_id(
+                                order.pk, now=now
+                            )
+                        cancel_result["value"] = (stored.status, changed)
+                    except Exception as exc:
+                        cancel_result["error"] = exc
+                    finally:
+                        close_old_connections()
+
+                with patch(
+                    "orders.services._reconcile_before_transition",
+                    side_effect=wrapped_precheck,
+                ):
+                    worker = threading.Thread(target=cancel)
+                    worker.start()
+                    self.assertTrue(precheck_reached.wait(timeout=10))
+                    result = process_webhook_event(event.pk, now=now)
+                    self.assertEqual(result["status"], "processed")
+                    allow_cancel.set()
+                    worker.join(timeout=20)
+                    self.assertFalse(worker.is_alive())
+
+                stored = Order.objects.get(pk=order.pk)
+                self.assertEqual(stored.status, Order.Status.AWAITING_PAYMENT)
+                self.assertTrue(stored.payment_review_required)
+                self.assertEqual(stored.payment_review_reason, "late_approval")
+                self.assertTrue(
+                    PaymentIncident.objects.filter(
+                        order=order,
+                        kind="late_approval",
+                        detail_code="approved_after_declined",
+                    ).exists()
+                )
+                self.assertEqual(
+                    StockReservation.objects.get(order=order).status,
+                    "active",
+                )
+                self.assertEqual(
+                    Variant.objects.get(pk=variant.pk).stock_quantity, 2
+                )
+                self.assertEqual(
+                    StockMovement.objects.filter(variant_id=variant.pk).count(),
+                    0,
+                )
+                self.assertEqual(
+                    PaymentAttempt.objects.get(pk=attempt.pk).status, "approved"
+                )
+                if "error" in cancel_result:
+                    self.assertEqual(
+                        getattr(cancel_result["error"], "code", None),
+                        "payment_review_required",
+                    )
+                else:
+                    self.assertEqual(
+                        cancel_result.get("value"),
+                        (Order.Status.AWAITING_PAYMENT, False),
+                    )
+
+    def test_cancel_committing_before_late_approval_keeps_incident_auditable(self):
+        from orders import services as order_services
+        from payments import services as payment_services
+
+        order, variant, attempt, event = self._late_approval_scenario(
+            f"REVERSE{uuid.uuid4().hex[:5].upper()}"
+        )
+        now = timezone.now()
+        precheck_reached = threading.Event()
+        allow_cancel = threading.Event()
+        webhook_at_lock = threading.Event()
+        allow_webhook = threading.Event()
+        original_precheck = order_services._reconcile_before_transition
+        original_lock = payment_services._lock_order_and_resources
+        lock_paused = {"done": False}
+
+        def wrapped_precheck(order_id, *, reason, now):
+            result = original_precheck(order_id, reason=reason, now=now)
+            precheck_reached.set()
+            self.assertTrue(allow_cancel.wait(timeout=10))
+            return result
+
+        def wrapped_lock(order_id):
+            if not lock_paused["done"]:
+                lock_paused["done"] = True
+                webhook_at_lock.set()
+                self.assertTrue(allow_webhook.wait(timeout=10))
+            return original_lock(order_id)
+
+        cancel_result = {}
+        webhook_result = {}
+
+        def cancel():
+            close_old_connections()
+            try:
+                user = User.objects.get(pk=self.user.pk)
+                stored, changed = cancel_owned_order(
+                    user, order.pk, now=now
+                )
+                cancel_result["value"] = (stored.status, changed)
+            except Exception as exc:
+                cancel_result["error"] = exc
+            finally:
+                close_old_connections()
+
+        def webhook():
+            close_old_connections()
+            try:
+                webhook_result["value"] = process_webhook_event(
+                    event.pk, now=now
+                )
+            except Exception as exc:
+                webhook_result["error"] = exc
+            finally:
+                close_old_connections()
+
+        with patch(
+            "orders.services._reconcile_before_transition",
+            side_effect=wrapped_precheck,
+        ), patch(
+            "payments.services._lock_order_and_resources",
+            side_effect=wrapped_lock,
+        ):
+            cancel_worker = threading.Thread(target=cancel)
+            cancel_worker.start()
+            self.assertTrue(precheck_reached.wait(timeout=10))
+            webhook_worker = threading.Thread(target=webhook)
+            webhook_worker.start()
+            self.assertTrue(webhook_at_lock.wait(timeout=10))
+            allow_cancel.set()
+            cancel_worker.join(timeout=20)
+            self.assertFalse(cancel_worker.is_alive())
+            allow_webhook.set()
+            webhook_worker.join(timeout=20)
+            self.assertFalse(webhook_worker.is_alive())
+
+        self.assertNotIn("error", cancel_result, cancel_result)
+        self.assertEqual(
+            cancel_result.get("value"), (Order.Status.CANCELLED, True)
+        )
+        self.assertNotIn("error", webhook_result, webhook_result)
+        self.assertEqual(
+            webhook_result.get("value", {}).get("status"), "processed"
+        )
+        stored = Order.objects.get(pk=order.pk)
+        self.assertEqual(stored.status, Order.Status.CANCELLED)
+        self.assertTrue(
+            PaymentIncident.objects.filter(
+                order=order,
+                kind="late_approval",
+                detail_code="approved_after_declined",
+            ).exists()
+        )
+        self.assertEqual(
+            StockReservation.objects.get(order=order).status, "released"
+        )
+        self.assertEqual(
+            Variant.objects.get(pk=variant.pk).stock_quantity, 2
+        )
+        self.assertEqual(
+            StockMovement.objects.filter(variant_id=variant.pk).count(),
+            0,
+        )
+        self.assertEqual(
+            PaymentAttempt.objects.get(pk=attempt.pk).status, "approved"
+        )
+
+    def test_cancel_without_review_or_blocking_attempt_still_cancels(self):
+        order, variant, _listing = self.make_order(
+            stock=2, suffix=f"NORMAL{uuid.uuid4().hex[:5].upper()}"
+        )
+        stored, changed = cancel_owned_order(self.user, order.pk)
+        self.assertTrue(changed)
+        self.assertEqual(stored.status, Order.Status.CANCELLED)
+        self.assertEqual(
+            StockReservation.objects.get(order=order).status, "released"
+        )
+        self.assertEqual(Variant.objects.get(pk=variant.pk).stock_quantity, 2)
+
+    def test_same_operation_concurrent_create_reaches_one_remote_charge(self):
+        from payments import services as payment_services
+
+        order, _variant, _listing = self.make_order(
+            stock=2, suffix=f"SAMEOP{uuid.uuid4().hex[:4].upper()}"
+        )
+        operation_id = str(uuid.uuid4())
+        self.gateway.create_handler = (
+            lambda payload, key: pix_pending_order(
+                payload, order_id="ORD01SAMEOP0001"
+            )
+        )
+        real_existing = payment_services._existing_attempt_replay
+        barrier = threading.Barrier(2)
+        calls = {"count": 0}
+        calls_lock = threading.Lock()
+
+        def racing_existing(*args, **kwargs):
+            result = real_existing(*args, **kwargs)
+            with calls_lock:
+                calls["count"] += 1
+                call_number = calls["count"]
+            if call_number <= 2:
+                barrier.wait(timeout=10)
+            return result
+
+        user_pk = self.user.pk
+        order_pk = order.pk
+
+        def attempt():
+            user = User.objects.get(pk=user_pk)
+            try:
+                stored, replayed = create_payment_attempt(
+                    user,
+                    order_pk,
+                    {
+                        "operation_id": operation_id,
+                        "method": "pix",
+                        "settings_version": 0,
+                    },
+                )
+                return ("ok", str(stored.pk), replayed)
+            except Exception as exc:
+                return (
+                    "error",
+                    type(exc).__name__,
+                    getattr(exc, "code", ""),
+                )
+
+        with patch(
+            "payments.services._existing_attempt_replay",
+            side_effect=racing_existing,
+        ):
+            results = self.run_concurrently(attempt, attempt)
+        self.assertTrue(
+            all(item[0] == "ok" for item in results), results
+        )
+        self.assertEqual(results[0][1], results[1][1])
+        self.assertEqual(
+            sorted(item[2] for item in results), [False, True]
+        )
+        self.assertEqual(self.gateway.create_count, 1)
+        self.assertEqual(
+            PaymentAttempt.objects.filter(order=order).count(), 1
+        )
+        self.assertEqual(
+            StockReservation.objects.get(order=order).status, "active"
+        )
+
+    def test_two_distinct_operations_concurrently_create_only_one_remote_charge(self):
+        order, _variant, _listing = self.make_order(
+            stock=2, suffix=f"TWOOP{uuid.uuid4().hex[:4].upper()}"
+        )
+        self.gateway.create_handler = (
+            lambda payload, key: pix_pending_order(
+                payload, order_id="ORD01TWOOP00001"
+            )
+        )
+        user_pk = self.user.pk
+        order_pk = order.pk
+
+        def attempt(operation_id):
+            user = User.objects.get(pk=user_pk)
+            try:
+                stored, replayed = create_payment_attempt(
+                    user,
+                    order_pk,
+                    {
+                        "operation_id": operation_id,
+                        "method": "pix",
+                        "settings_version": 0,
+                    },
+                )
+                return ("ok", str(stored.pk), replayed)
+            except PaymentConflict as exc:
+                return ("conflict", exc.code, None)
+
+        results = self.run_concurrently(
+            lambda: attempt(str(uuid.uuid4())),
+            lambda: attempt(str(uuid.uuid4())),
+        )
+        successes = [item for item in results if item[0] == "ok"]
+        conflicts = [item for item in results if item[0] == "conflict"]
+        self.assertEqual(len(successes), 1, results)
+        self.assertEqual(len(conflicts), 1, results)
+        self.assertEqual(conflicts[0][1], "payment_in_progress")
+        self.assertEqual(self.gateway.create_count, 1)
+        self.assertEqual(
+            PaymentAttempt.objects.filter(order=order).count(), 1
+        )
+        order.refresh_from_db()
+        self.assertEqual(order.status, Order.Status.AWAITING_PAYMENT)
+        self.assertEqual(
+            StockReservation.objects.get(order=order).status, "active"
+        )
+
+    def test_recovery_closing_operation_blocks_late_original_create(self):
+        from payments import services as payment_services
+
+        cache.clear()
+        order, _variant, _listing = self.make_order(
+            stock=2, suffix=f"LATECLOSE{uuid.uuid4().hex[:4].upper()}"
+        )
+        operation_id = uuid.uuid4()
+        PaymentOperationRecovery.objects.create(
+            user=self.user,
+            order=order,
+            operation_id=operation_id,
+            state=PaymentOperationRecovery.State.OBSERVING,
+            first_observed_at=timezone.now() - timedelta(seconds=121),
+        )
+        self.gateway.create_handler = (
+            lambda payload, key: pix_pending_order(
+                payload, order_id="ORD01LATECLOSE1"
+            )
+        )
+        reached = threading.Event()
+        allow = threading.Event()
+        original_lock = payment_services._lock_order_and_resources
+
+        def delayed_lock(order_id):
+            reached.set()
+            self.assertTrue(allow.wait(timeout=10))
+            return original_lock(order_id)
+
+        holder = {}
+        user_pk = self.user.pk
+        order_pk = order.pk
+
+        def late_create():
+            close_old_connections()
+            try:
+                user = User.objects.get(pk=user_pk)
+                create_payment_attempt(
+                    user,
+                    order_pk,
+                    {
+                        "operation_id": str(operation_id),
+                        "method": "pix",
+                        "settings_version": 0,
+                    },
+                )
+                holder["result"] = "created"
+            except Exception as exc:
+                holder["error"] = exc
+            finally:
+                close_old_connections()
+
+        with patch(
+            "payments.services._lock_order_and_resources",
+            side_effect=delayed_lock,
+        ):
+            worker = threading.Thread(target=late_create)
+            worker.start()
+            self.assertTrue(reached.wait(timeout=10))
+            outcome = recover_payment_operation(
+                self.user, order.pk, operation_id
+            )
+            self.assertEqual(outcome.state, "absence_confirmed")
+            self.assertEqual(
+                PaymentOperationRecovery.objects.get(
+                    order=order, operation_id=operation_id
+                ).state,
+                PaymentOperationRecovery.State.CLOSED,
+            )
+            allow.set()
+            worker.join(timeout=20)
+            self.assertFalse(worker.is_alive())
+
+        self.assertNotIn("result", holder, holder)
+        self.assertIsInstance(holder.get("error"), PaymentConflict)
+        self.assertEqual(
+            holder["error"].code, "payment_operation_closed"
+        )
+        self.assertEqual(self.gateway.create_count, 0)
+        self.assertEqual(PaymentAttempt.objects.count(), 0)
+
+    def test_concurrent_final_webhook_claim_recovery_creates_one_incident(self):
+        order, _variant, _listing = self.make_order(
+            stock=2, suffix=f"WEBFINAL{uuid.uuid4().hex[:4].upper()}"
+        )
+        captured = {}
+
+        def create(payload, key):
+            captured["payload"] = payload
+            return pix_pending_order(
+                payload, order_id="ORD01WEBFINAL01"
+            )
+
+        self.gateway.create_handler = create
+        create_payment_attempt(
+            self.user,
+            order.pk,
+            {
+                "operation_id": str(uuid.uuid4()),
+                "method": "pix",
+                "settings_version": 0,
+            },
+        )
+        approved = provider_order(
+            captured["payload"], order_id="ORD01WEBFINAL01"
+        )
+        headers = signed_webhook_headers("ORD01WEBFINAL01")
+        event, created = parse_and_store_webhook(
+            {
+                "x-signature": headers["HTTP_X_SIGNATURE"],
+                "x-request-id": headers["HTTP_X_REQUEST_ID"],
+            },
+            {"data.id": "ORD01WEBFINAL01", "type": "order"},
+            webhook_body(approved),
+        )
+        self.assertTrue(created)
+        now = timezone.now()
+        with self.settings(PAYMENTS_WEBHOOK_MAX_ATTEMPTS=1):
+            claimed, outcome = _claim_webhook_event(event.pk, now=now)
+            self.assertEqual(outcome, "")
+            self.assertEqual(claimed.status, "queued")
+            self.assertEqual(claimed.attempts, 1)
+            from payments.models import PaymentWebhookEvent
+
+            PaymentWebhookEvent.objects.filter(pk=event.pk).update(
+                next_attempt_at=timezone.now()
+                - timedelta(seconds=1)
+            )
+            results = self.run_concurrently(
+                lambda: process_webhook_event(event.pk)["status"],
+                lambda: process_webhook_event(event.pk)["status"],
+            )
+        self.assertEqual(results, ["exhausted", "exhausted"])
+        event.refresh_from_db()
+        self.assertEqual(
+            event.status, PaymentWebhookEvent.Status.FAILED
+        )
+        self.assertEqual(event.attempts, 1)
+        self.assertIsNone(event.next_attempt_at)
+        self.assertEqual(
+            PaymentIncident.objects.filter(
+                order=order,
+                kind="webhook_retry_exhausted",
+                detail_code="webhook_claim_lease_expired",
+            ).count(),
+            1,
+        )
+        self.assertFalse(
+            any(call[0] == "get" for call in self.gateway.calls)
+        )
+        self.assertEqual(self.gateway.create_count, 1)

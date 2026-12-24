@@ -144,9 +144,17 @@ class PaymentAttempt(models.Model):
     reconcile_attempts = models.PositiveSmallIntegerField(default=0)
     last_reconciled_at = models.DateTimeField(null=True, blank=True)
     post_approval_checks = models.PositiveSmallIntegerField(default=0)
+    post_approval_failures = models.PositiveSmallIntegerField(default=0)
+    post_approval_last_error = models.CharField(
+        max_length=64, blank=True, default=""
+    )
     post_approval_checked_at = models.DateTimeField(
         null=True, blank=True, db_index=True
     )
+    post_approval_next_check_at = models.DateTimeField(
+        null=True, blank=True, db_index=True
+    )
+    post_approval_alerted_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -214,6 +222,52 @@ class PaymentAttempt(models.Model):
 
     def __str__(self):
         return f"Payment attempt {self.pk} ({self.method}/{self.status})"
+
+
+class PaymentOperationRecovery(models.Model):
+    class State(models.TextChoices):
+        OBSERVING = "observing", "Em observação"
+        CLOSED = "closed", "Encerrada"
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="payment_operation_recoveries",
+    )
+    order = models.ForeignKey(
+        "orders.Order",
+        on_delete=models.PROTECT,
+        related_name="payment_operation_recoveries",
+    )
+    operation_id = models.UUIDField()
+    state = models.CharField(
+        max_length=16, choices=State.choices, default=State.OBSERVING
+    )
+    first_observed_at = models.DateTimeField()
+    closed_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("user", "order", "operation_id"),
+                name="payments_operation_recovery_once",
+            ),
+            models.CheckConstraint(
+                condition=Q(state__in=("observing", "closed")),
+                name="payments_operation_recovery_state_valid",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=("order", "operation_id"),
+                name="payments_op_recovery_lookup",
+            ),
+        ]
+
+    def __str__(self):
+        return f"Payment operation recovery {self.operation_id} ({self.state})"
 
 
 class PaymentIncident(models.Model):

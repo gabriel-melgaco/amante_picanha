@@ -1,5 +1,6 @@
 import hashlib
 import json
+import math
 import re
 import time
 import uuid
@@ -30,6 +31,7 @@ from .models import (
     PaymentAttempt,
     PaymentIncident,
     PaymentInstallmentRate,
+    PaymentOperationRecovery,
     PaymentSettings,
     PaymentWebhookEvent,
 )
@@ -185,6 +187,13 @@ class RemoteSearchOutcome:
     kind: str
     matches: tuple = ()
     code: str = ""
+
+
+@dataclass(frozen=True)
+class PaymentOperationRecoveryOutcome:
+    state: str
+    attempt: object = None
+    retry_after_seconds: int = 0
 
 
 def _now():
@@ -2084,6 +2093,191 @@ def _existing_attempt_replay(user, operation_id, signature):
     return existing, True
 
 
+def _parse_operation_uuid(value):
+    try:
+        return uuid.UUID(str(value))
+    except (ValueError, TypeError, AttributeError):
+        raise PaymentNotFound("Payment operation not found.") from None
+
+
+def _operation_recovery_window_seconds():
+    try:
+        return max(
+            1,
+            min(
+                86400,
+                int(
+                    getattr(
+                        settings,
+                        "PAYMENTS_OPERATION_RECOVERY_WINDOW_SECONDS",
+                        120,
+                    )
+                ),
+            ),
+        )
+    except (TypeError, ValueError):
+        return 120
+
+
+def consume_payment_operation_recovery_rate_limit(user_id):
+    try:
+        limit = max(
+            1,
+            int(
+                getattr(
+                    settings,
+                    "PAYMENTS_OPERATION_RECOVERY_RATE_LIMIT_USER",
+                    60,
+                )
+            ),
+        )
+        window = max(
+            1,
+            int(
+                getattr(
+                    settings,
+                    "PAYMENTS_OPERATION_RECOVERY_RATE_WINDOW_SECONDS",
+                    60,
+                )
+            ),
+        )
+    except (TypeError, ValueError):
+        limit, window = 60, 60
+    key = f"payments:recovery:{user_id}"
+    for _attempt in range(3):
+        if cache.add(key, 1, timeout=window):
+            return
+        try:
+            count = cache.incr(key)
+        except ValueError:
+            continue
+        if count > limit:
+            raise PaymentRateLimited(window)
+        return
+    raise PaymentRateLimited(window)
+
+
+def _operation_recovery_closed(user_id, order_id, operation_id):
+    return PaymentOperationRecovery.objects.filter(
+        user_id=user_id,
+        order_id=order_id,
+        operation_id=operation_id,
+        state=PaymentOperationRecovery.State.CLOSED,
+    ).exists()
+
+
+def _operation_recovery_attempt_outcome(attempt, *, now):
+    if attempt.status == PaymentAttempt.Status.UNCERTAIN:
+        return PaymentOperationRecoveryOutcome(
+            "inconclusive", attempt=attempt, retry_after_seconds=5
+        )
+    if (
+        attempt.status == PaymentAttempt.Status.PREPARING
+        and attempt.preparing_until is not None
+        and attempt.preparing_until > now
+    ):
+        return PaymentOperationRecoveryOutcome(
+            "in_flight", attempt=attempt, retry_after_seconds=5
+        )
+    return PaymentOperationRecoveryOutcome(
+        "attempt_found", attempt=attempt, retry_after_seconds=0
+    )
+
+
+def recover_payment_operation(
+    user, order_id, operation_id, *, now=None
+):
+    now = now or _now()
+    parsed_operation = _parse_operation_uuid(operation_id)
+    consume_payment_operation_recovery_rate_limit(user.pk)
+    order = _order_for_user(user, order_id)
+    existing = (
+        PaymentAttempt.objects.select_related("order", "user")
+        .filter(user_id=user.pk, operation_id=parsed_operation)
+        .first()
+    )
+    if existing is not None:
+        if existing.order_id != order.pk:
+            raise PaymentConflict(
+                "payment_operation_conflict",
+                "Esta operação pertence a outro pedido.",
+            )
+        return _operation_recovery_attempt_outcome(existing, now=now)
+    with transaction.atomic():
+        locked_order = (
+            Order.objects.select_for_update()
+            .filter(pk=order.pk, user_id=user.pk)
+            .first()
+        )
+        if locked_order is None:
+            raise PaymentNotFound("Order not found.")
+        existing = (
+            PaymentAttempt.objects.select_related("order", "user")
+            .filter(user_id=user.pk, operation_id=parsed_operation)
+            .order_by("-created_at")
+            .first()
+        )
+        if existing is not None:
+            if existing.order_id != locked_order.pk:
+                raise PaymentConflict(
+                    "payment_operation_conflict",
+                    "Esta operação pertence a outro pedido.",
+                )
+            return _operation_recovery_attempt_outcome(existing, now=now)
+        if (
+            locked_order.status != Order.Status.AWAITING_PAYMENT
+            or locked_order.payment_review_required
+        ):
+            return PaymentOperationRecoveryOutcome(
+                "order_not_payable", retry_after_seconds=0
+            )
+        guard = (
+            PaymentOperationRecovery.objects.select_for_update()
+            .filter(
+                user_id=user.pk,
+                order_id=locked_order.pk,
+                operation_id=parsed_operation,
+            )
+            .first()
+        )
+        if guard is None:
+            guard = PaymentOperationRecovery.objects.create(
+                user_id=user.pk,
+                order=locked_order,
+                operation_id=parsed_operation,
+                state=PaymentOperationRecovery.State.OBSERVING,
+                first_observed_at=now,
+            )
+        if guard.state == PaymentOperationRecovery.State.CLOSED:
+            return PaymentOperationRecoveryOutcome(
+                "absence_confirmed", retry_after_seconds=0
+            )
+        deadline = guard.first_observed_at + timedelta(
+            seconds=_operation_recovery_window_seconds()
+        )
+        if now >= deadline:
+            guard.state = PaymentOperationRecovery.State.CLOSED
+            guard.closed_at = now
+            guard.save(update_fields=["state", "closed_at", "updated_at"])
+            return PaymentOperationRecoveryOutcome(
+                "absence_confirmed", retry_after_seconds=0
+            )
+        remaining = max(
+            1, int(math.ceil((deadline - now).total_seconds()))
+        )
+        return PaymentOperationRecoveryOutcome(
+            "pending_observation",
+            retry_after_seconds=min(86400, remaining),
+        )
+
+
+def _operation_closed_conflict():
+    return PaymentConflict(
+        "payment_operation_closed",
+        "Esta operação foi encerrada sem cobrança. Inicie uma nova operação de pagamento.",
+    )
+
+
 def _preflight_blocking_attempts(order, *, method, now):
     blocking = _blocking_attempts_for_order(order.pk)
     if not blocking:
@@ -2167,6 +2361,10 @@ def create_payment_attempt(user, order_id, data, *, now=None, gateway=None):
     )
     if existing is not None:
         return existing, True
+    if _operation_recovery_closed(
+        user.pk, order.pk, parsed["operation_id"]
+    ):
+        raise _operation_closed_conflict()
 
     consume_payment_rate_limit(user.pk)
     _preflight_blocking_attempts(
@@ -2235,6 +2433,10 @@ def create_payment_attempt(user, order_id, data, *, now=None, gateway=None):
                         "Esta operação já foi usada com outra intenção.",
                     )
                 return existing, True
+            if _operation_recovery_closed(
+                user.pk, locked_order.pk, parsed["operation_id"]
+            ):
+                raise _operation_closed_conflict()
             if locked_order.status == Order.Status.PAID:
                 raise PaymentConflict(
                     "order_already_paid", "O pedido já foi pago."
@@ -3126,6 +3328,39 @@ def _webhook_backoff_seconds(attempts):
     return min(cap, base * (2**exponent))
 
 
+def _finalize_exhausted_webhook_locked(event, *, now):
+    code = _safe_code(
+        event.last_error_code or "webhook_claim_lease_expired",
+        "webhook_claim_lease_expired",
+    )[:64]
+    event.status = PaymentWebhookEvent.Status.FAILED
+    event.last_error_code = code
+    event.next_attempt_at = None
+    event.save(
+        update_fields=["status", "last_error_code", "next_attempt_at"]
+    )
+    attempt = (
+        PaymentAttempt.objects.select_related("order")
+        .filter(pk=event.attempt_id)
+        .first()
+        if event.attempt_id
+        else None
+    )
+    if attempt is not None:
+        _create_incident(
+            attempt.order,
+            attempt,
+            "webhook_retry_exhausted",
+            code,
+            {
+                "source": "webhook",
+                "event_id": str(event.pk),
+                "failure_code": code,
+            },
+            now=now,
+        )
+
+
 def _claim_webhook_event(event_id, *, now):
     with transaction.atomic():
         event = (
@@ -3147,6 +3382,18 @@ def _claim_webhook_event(event_id, *, now):
             PaymentWebhookEvent.Status.IGNORED,
         ):
             return None, "duplicate"
+        if (
+            event.status == PaymentWebhookEvent.Status.QUEUED
+            and event.next_attempt_at is not None
+            and event.next_attempt_at > now
+        ):
+            return None, "in_progress"
+        if (
+            event.status == PaymentWebhookEvent.Status.QUEUED
+            and event.attempts >= webhook_max_attempts()
+        ):
+            _finalize_exhausted_webhook_locked(event, now=now)
+            return None, "exhausted"
         if event.attempts >= webhook_max_attempts():
             return None, "exhausted"
         if (
@@ -3155,12 +3402,6 @@ def _claim_webhook_event(event_id, *, now):
             and event.attempts > 0
         ):
             return None, "exhausted"
-        if (
-            event.status == PaymentWebhookEvent.Status.QUEUED
-            and event.next_attempt_at is not None
-            and event.next_attempt_at > now
-        ):
-            return None, "in_progress"
         attempt = event_attempt
         if attempt is None:
             if event.provider_order_id:
@@ -3345,6 +3586,197 @@ def process_webhook_event(event_id, *, now=None, gateway=None):
     return {"status": "processed", "attempt_id": str(attempt.pk)}
 
 
+def _post_approval_retry_delay_seconds(failures):
+    try:
+        base = max(
+            1,
+            int(
+                getattr(
+                    settings,
+                    "PAYMENTS_POST_APPROVAL_RETRY_BASE_SECONDS",
+                    60,
+                )
+            ),
+        )
+        cap = max(
+            base,
+            int(
+                getattr(
+                    settings,
+                    "PAYMENTS_POST_APPROVAL_RETRY_MAX_SECONDS",
+                    3600,
+                )
+            ),
+        )
+    except (TypeError, ValueError):
+        base, cap = 60, 3600
+    exponent = max(0, min(int(failures) - 1, 10))
+    return min(cap, base * (2**exponent))
+
+
+def _post_approval_failure_code(exc):
+    status = getattr(exc, "status_code", 0)
+    if (
+        isinstance(status, int)
+        and not isinstance(status, bool)
+        and (status == 429 or 500 <= status <= 599)
+    ):
+        return f"provider_http_{status}"[:64]
+    return _safe_code(
+        getattr(exc, "code", "provider_error"), "provider_error"
+    )[:64]
+
+
+def _record_post_approval_success(attempt_id, *, now, interval):
+    with transaction.atomic():
+        locked = (
+            PaymentAttempt.objects.select_for_update()
+            .select_related("order")
+            .filter(pk=attempt_id)
+            .first()
+        )
+        if (
+            locked is None
+            or locked.status != PaymentAttempt.Status.APPROVED
+            or locked.order.status != Order.Status.PAID
+        ):
+            return False
+        locked.post_approval_checks += 1
+        locked.post_approval_failures = 0
+        locked.post_approval_last_error = ""
+        locked.post_approval_checked_at = now
+        locked.post_approval_next_check_at = now + timedelta(
+            seconds=interval
+        )
+        locked.save(
+            update_fields=[
+                "post_approval_checks",
+                "post_approval_failures",
+                "post_approval_last_error",
+                "post_approval_checked_at",
+                "post_approval_next_check_at",
+                "updated_at",
+            ]
+        )
+        return True
+
+
+def _record_post_approval_failure(
+    attempt_id, code, *, now, max_checks
+):
+    clean_code = _safe_code(code, "provider_error")[:64]
+    with transaction.atomic():
+        locked = (
+            PaymentAttempt.objects.select_for_update()
+            .select_related("order")
+            .filter(pk=attempt_id)
+            .first()
+        )
+        if (
+            locked is None
+            or locked.status != PaymentAttempt.Status.APPROVED
+            or locked.order.status != Order.Status.PAID
+        ):
+            return False
+        if locked.post_approval_alerted_at is not None:
+            return False
+        locked.post_approval_failures += 1
+        locked.post_approval_last_error = clean_code
+        locked.post_approval_checked_at = now
+        if locked.post_approval_failures >= max_checks:
+            locked.post_approval_next_check_at = None
+            locked.post_approval_alerted_at = now
+            _create_incident(
+                locked.order,
+                locked,
+                "post_approval_reconciliation_exhausted",
+                clean_code,
+                {
+                    "source": "post_approval",
+                    "failure_code": clean_code,
+                },
+                now=now,
+            )
+        else:
+            locked.post_approval_next_check_at = now + timedelta(
+                seconds=_post_approval_retry_delay_seconds(
+                    locked.post_approval_failures
+                )
+            )
+        locked.save(
+            update_fields=[
+                "post_approval_failures",
+                "post_approval_last_error",
+                "post_approval_checked_at",
+                "post_approval_next_check_at",
+                "post_approval_alerted_at",
+                "updated_at",
+            ]
+        )
+        return True
+
+
+def _alert_post_approval_window_gaps(
+    *, now, window_cutoff, batch_size
+):
+    attempts = list(
+        PaymentAttempt.objects.select_related("order")
+        .filter(
+            status=PaymentAttempt.Status.APPROVED,
+            order__status=Order.Status.PAID,
+            approved_at__lt=window_cutoff,
+            post_approval_alerted_at__isnull=True,
+            post_approval_failures__gt=0,
+        )
+        .order_by("approved_at", "pk")[:batch_size]
+    )
+    alerted = 0
+    for attempt in attempts:
+        with transaction.atomic():
+            locked = (
+                PaymentAttempt.objects.select_for_update()
+                .select_related("order")
+                .filter(pk=attempt.pk)
+                .first()
+            )
+            if (
+                locked is None
+                or locked.status != PaymentAttempt.Status.APPROVED
+                or locked.order.status != Order.Status.PAID
+                or locked.post_approval_alerted_at is not None
+                or locked.approved_at is None
+                or locked.approved_at >= window_cutoff
+                or locked.post_approval_failures <= 0
+            ):
+                continue
+            code = _safe_code(
+                locked.post_approval_last_error,
+                "post_approval_monitoring_failed",
+            )[:64]
+            locked.post_approval_alerted_at = now
+            locked.post_approval_next_check_at = None
+            locked.save(
+                update_fields=[
+                    "post_approval_alerted_at",
+                    "post_approval_next_check_at",
+                    "updated_at",
+                ]
+            )
+            _create_incident(
+                locked.order,
+                locked,
+                "post_approval_reconciliation_exhausted",
+                code,
+                {
+                    "source": "post_approval",
+                    "failure_code": code,
+                },
+                now=now,
+            )
+            alerted += 1
+    return alerted
+
+
 def _reconcile_post_approval_payments(*, now, gateway=None):
     try:
         interval = max(
@@ -3403,6 +3835,11 @@ def _reconcile_post_approval_payments(*, now, gateway=None):
         max_checks = 60
     interval_cutoff = now - timedelta(seconds=interval)
     window_cutoff = now - timedelta(days=window_days)
+    _alert_post_approval_window_gaps(
+        now=now,
+        window_cutoff=window_cutoff,
+        batch_size=batch_size,
+    )
     attempts = list(
         PaymentAttempt.objects.select_related("order")
         .filter(
@@ -3410,10 +3847,19 @@ def _reconcile_post_approval_payments(*, now, gateway=None):
             order__status=Order.Status.PAID,
             approved_at__gte=window_cutoff,
             post_approval_checks__lt=max_checks,
+            post_approval_failures__lt=max_checks,
+            post_approval_alerted_at__isnull=True,
         )
         .filter(
-            Q(post_approval_checked_at__isnull=True)
-            | Q(post_approval_checked_at__lte=interval_cutoff)
+            Q(post_approval_next_check_at__lte=now)
+            | Q(
+                post_approval_next_check_at__isnull=True,
+                post_approval_checked_at__isnull=True,
+            )
+            | Q(
+                post_approval_next_check_at__isnull=True,
+                post_approval_checked_at__lte=interval_cutoff,
+            )
         )
         .order_by("post_approval_checked_at", "created_at", "pk")[:batch_size]
     )
@@ -3430,25 +3876,17 @@ def _reconcile_post_approval_payments(*, now, gateway=None):
                 raise_errors=True,
                 source="post_approval",
             )
-        except PaymentProviderError:
-            pass
-        with transaction.atomic():
-            _lock_order_and_resources(attempt.order_id)
-            locked = (
-                PaymentAttempt.objects.select_for_update()
-                .filter(pk=attempt.pk)
-                .first()
+        except PaymentProviderError as exc:
+            _record_post_approval_failure(
+                attempt.pk,
+                _post_approval_failure_code(exc),
+                now=now,
+                max_checks=max_checks,
             )
-            if locked is not None:
-                locked.post_approval_checks += 1
-                locked.post_approval_checked_at = now
-                locked.save(
-                    update_fields=[
-                        "post_approval_checks",
-                        "post_approval_checked_at",
-                        "updated_at",
-                    ]
-                )
+        else:
+            _record_post_approval_success(
+                attempt.pk, now=now, interval=interval
+            )
     return checked
 
 

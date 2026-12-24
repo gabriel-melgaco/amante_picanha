@@ -272,6 +272,20 @@ def serialize_attempt_detail(attempt, *, remote_data=None, sync_error=""):
     return payload
 
 
+def serialize_operation_recovery(order_id, operation_id, outcome):
+    return {
+        "order_id": str(order_id),
+        "operation_id": str(operation_id),
+        "state": outcome.state,
+        "attempt": (
+            serialize_attempt_summary(outcome.attempt)
+            if outcome.attempt is not None
+            else None
+        ),
+        "retry_after_seconds": int(outcome.retry_after_seconds),
+    }
+
+
 def serialize_settings(settings_obj):
     rates = _installment_rates(settings_obj)
     return {

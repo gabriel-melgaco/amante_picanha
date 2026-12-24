@@ -11,6 +11,7 @@ vi.mock('../api/payments.js', () => ({
   fetchPaymentAttempt: vi.fn(),
   fetchPaymentConfig: vi.fn(),
   fetchPaymentOptions: vi.fn(),
+  recoverPaymentOperation: vi.fn(),
   newPaymentOperationId: paymentMocks.newPaymentOperationId,
 }))
 
@@ -20,6 +21,7 @@ import {
   fetchPaymentAttempt,
   fetchPaymentConfig,
   fetchPaymentOptions,
+  recoverPaymentOperation,
 } from '../api/payments.js'
 
 const ORDER_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
@@ -123,6 +125,21 @@ function baseOrder(overrides = {}) {
   }
 }
 
+function recoveryResult(overrides = {}) {
+  return {
+    kind: 'ok',
+    status: 200,
+    recovery: {
+      order_id: ORDER_ID,
+      operation_id: OP_1,
+      state: 'pending_observation',
+      attempt: null,
+      retry_after_seconds: 120,
+      ...overrides,
+    },
+  }
+}
+
 const USER = { id: 1, email: 'ana@example.invalid' }
 
 function storageKey() {
@@ -161,6 +178,7 @@ beforeEach(() => {
     },
   })
   fetchPaymentAttempt.mockResolvedValue({ kind: 'not_found', status: 404 })
+  recoverPaymentOperation.mockResolvedValue({ kind: 'network', status: 0 })
 })
 
 afterEach(() => {
@@ -374,6 +392,284 @@ describe('OrderPayment idempotency and recovery', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Gerar QR Code Pix' }))
     await waitFor(() => expect(createPaymentAttempt).toHaveBeenCalledTimes(2))
     expect(createPaymentAttempt.mock.calls[1][1].operation_id).toBe(OP_2)
+  })
+
+  it('keeps checkout blocked during observation and releases only after confirmed absence', async () => {
+    paymentMocks.newPaymentOperationId
+      .mockReturnValueOnce(OP_1)
+      .mockReturnValueOnce(OP_2)
+    createPaymentAttempt
+      .mockResolvedValueOnce({ kind: 'timeout', status: 0 })
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        status: 201,
+        attempt: summary(),
+        replayed: false,
+      })
+    fetchPaymentAttempt.mockResolvedValueOnce({
+      kind: 'ok',
+      status: 200,
+      attempt: detail({}, {
+        pix: {
+          qr_code: '000201after-absence',
+          qr_code_base64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB',
+          ticket_url: null,
+        },
+      }),
+    })
+    renderPayment()
+
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Gerar QR Code Pix' }),
+    )
+    expect(await screen.findByText(/Cobrança em confirmação/)).toBeInTheDocument()
+    expect(window.localStorage.getItem(storageKey())).toContain(OP_1)
+
+    recoverPaymentOperation.mockResolvedValueOnce(
+      recoveryResult({
+        state: 'pending_observation',
+        attempt: null,
+        retry_after_seconds: 120,
+      }),
+    )
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Verificar situação' }),
+    )
+    await waitFor(() => {
+      expect(recoverPaymentOperation).toHaveBeenCalledWith(ORDER_ID, OP_1)
+    })
+    expect(
+      await screen.findByText(/Não foi possível confirmar se a operação anterior/),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: 'Gerar QR Code Pix' }),
+    ).toBeDisabled()
+    expect(window.localStorage.getItem(storageKey())).toContain(OP_1)
+    expect(createPaymentAttempt).toHaveBeenCalledTimes(1)
+
+    recoverPaymentOperation.mockResolvedValueOnce(
+      recoveryResult({
+        state: 'absence_confirmed',
+        attempt: null,
+        retry_after_seconds: 0,
+      }),
+    )
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Verificar situação' }),
+    )
+    await waitFor(() => {
+      expect(recoverPaymentOperation).toHaveBeenCalledTimes(2)
+    })
+    expect(window.localStorage.getItem(storageKey())).toBeNull()
+    expect(
+      await screen.findByText(/sem cobrança registrada/),
+    ).toBeInTheDocument()
+    const generate = screen.getByRole('button', { name: 'Gerar QR Code Pix' })
+    expect(generate).toBeEnabled()
+    expect(createPaymentAttempt).toHaveBeenCalledTimes(1)
+
+    await userEvent.click(generate)
+    await waitFor(() => expect(createPaymentAttempt).toHaveBeenCalledTimes(2))
+    expect(createPaymentAttempt.mock.calls[1][1].operation_id).toBe(OP_2)
+  })
+
+  it('recovers the same server attempt when the create response was lost', async () => {
+    createPaymentAttempt.mockResolvedValueOnce({ kind: 'timeout', status: 0 })
+    const pendingSummary = summary()
+    recoverPaymentOperation.mockResolvedValueOnce(
+      recoveryResult({
+        state: 'in_flight',
+        attempt: pendingSummary,
+        retry_after_seconds: 5,
+      }),
+    )
+    fetchPaymentAttempt.mockResolvedValueOnce({
+      kind: 'ok',
+      status: 200,
+      attempt: detail({}, {
+        pix: {
+          qr_code: '000201recovered-same-attempt',
+          qr_code_base64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB',
+          ticket_url: null,
+        },
+      }),
+    })
+    renderPayment()
+
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Gerar QR Code Pix' }),
+    )
+    expect(await screen.findByText(/Cobrança em confirmação/)).toBeInTheDocument()
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Verificar situação' }),
+    )
+    await waitFor(() => {
+      expect(recoverPaymentOperation).toHaveBeenCalledWith(ORDER_ID, OP_1)
+    })
+    await waitFor(() => {
+      expect(fetchPaymentAttempt).toHaveBeenCalledWith(
+        ORDER_ID,
+        ATTEMPT_ID,
+        expect.anything(),
+      )
+    })
+    expect(await screen.findByAltText('QR Code Pix')).toBeInTheDocument()
+    expect(
+      screen.getByDisplayValue('000201recovered-same-attempt'),
+    ).toBeInTheDocument()
+    expect(window.localStorage.getItem(storageKey())).toBeNull()
+    expect(
+      screen.queryByText(/Cobrança em confirmação/),
+    ).not.toBeInTheDocument()
+    expect(createPaymentAttempt).toHaveBeenCalledTimes(1)
+    expect(paymentMocks.newPaymentOperationId).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the stable operation after an early empty recovery and applies the late original response', async () => {
+    const pendingCreate = deferred()
+    createPaymentAttempt.mockImplementationOnce(() => pendingCreate.promise)
+    recoverPaymentOperation.mockResolvedValueOnce(
+      recoveryResult({
+        state: 'pending_observation',
+        attempt: null,
+        retry_after_seconds: 120,
+      }),
+    )
+    fetchPaymentAttempt.mockResolvedValueOnce({
+      kind: 'ok',
+      status: 200,
+      attempt: detail({}, {
+        pix: {
+          qr_code: '000201late-original-response',
+          qr_code_base64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB',
+          ticket_url: null,
+        },
+      }),
+    })
+    renderPayment()
+
+    const generate = await screen.findByRole('button', {
+      name: 'Gerar QR Code Pix',
+    })
+    fireEvent.click(generate)
+    await waitFor(() => expect(createPaymentAttempt).toHaveBeenCalledTimes(1))
+    expect(
+      JSON.parse(window.localStorage.getItem(storageKey())).operation_id,
+    ).toBe(OP_1)
+
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Verificar situação' }),
+    )
+    await waitFor(() => {
+      expect(recoverPaymentOperation).toHaveBeenCalledWith(ORDER_ID, OP_1)
+    })
+    expect(window.localStorage.getItem(storageKey())).toContain(OP_1)
+    expect(
+      screen.getByRole('button', { name: /Gerando Pix|Gerar QR Code Pix/ }),
+    ).toBeDisabled()
+
+    await act(async () => {
+      pendingCreate.resolve({
+        kind: 'ok',
+        status: 201,
+        attempt: summary(),
+        replayed: false,
+      })
+    })
+    expect(await screen.findByAltText('QR Code Pix')).toBeInTheDocument()
+    expect(window.localStorage.getItem(storageKey())).toBeNull()
+    expect(createPaymentAttempt).toHaveBeenCalledTimes(1)
+    expect(paymentMocks.newPaymentOperationId).toHaveBeenCalledTimes(1)
+  })
+
+  it('clears a recovered declined attempt and only then allows a new operation id', async () => {
+    paymentMocks.newPaymentOperationId
+      .mockReturnValueOnce(OP_1)
+      .mockReturnValueOnce(OP_2)
+    createPaymentAttempt
+      .mockResolvedValueOnce({ kind: 'timeout', status: 0 })
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        status: 201,
+        attempt: summary(),
+        replayed: false,
+      })
+    const declinedSummary = summary({
+      status: 'declined',
+      status_label: 'Recusado',
+    })
+    recoverPaymentOperation.mockResolvedValueOnce(
+      recoveryResult({
+        state: 'attempt_found',
+        attempt: declinedSummary,
+        retry_after_seconds: 0,
+      }),
+    )
+    fetchPaymentAttempt
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        status: 200,
+        attempt: detail({
+          status: 'declined',
+          status_label: 'Recusado',
+        }),
+      })
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        status: 200,
+        attempt: detail({}, {
+          pix: {
+            qr_code: '000201after-decline',
+            qr_code_base64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB',
+            ticket_url: null,
+          },
+        }),
+      })
+    renderPayment()
+
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Gerar QR Code Pix' }),
+    )
+    expect(await screen.findByText(/Cobrança em confirmação/)).toBeInTheDocument()
+    expect(createPaymentAttempt).toHaveBeenCalledTimes(1)
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Verificar situação' }),
+    )
+    expect(await screen.findByText('Pagamento recusado.')).toBeInTheDocument()
+    expect(window.localStorage.getItem(storageKey())).toBeNull()
+    expect(createPaymentAttempt).toHaveBeenCalledTimes(1)
+
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Gerar QR Code Pix' }),
+    )
+    await waitFor(() => expect(createPaymentAttempt).toHaveBeenCalledTimes(2))
+    expect(createPaymentAttempt.mock.calls[1][1].operation_id).toBe(OP_2)
+    expect(await screen.findByAltText('QR Code Pix')).toBeInTheDocument()
+  })
+
+  it('clears a proven pre-POST not_sent failure without trapping the form', async () => {
+    createPaymentAttempt.mockResolvedValueOnce({
+      kind: 'not_sent',
+      status: 0,
+      reason: 'csrf',
+    })
+    renderPayment()
+
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Gerar QR Code Pix' }),
+    )
+    expect(
+      await screen.findByText(/Nenhuma cobrança foi enviada/),
+    ).toBeInTheDocument()
+    expect(window.localStorage.getItem(storageKey())).toBeNull()
+    expect(
+      screen.queryByText(/Cobrança em confirmação/),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: 'Gerar QR Code Pix' }),
+    ).toBeEnabled()
+    expect(createPaymentAttempt).toHaveBeenCalledTimes(1)
+    expect(recoverPaymentOperation).not.toHaveBeenCalled()
   })
 })
 

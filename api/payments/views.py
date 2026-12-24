@@ -19,6 +19,7 @@ from .http import (
     serialize_admin_incident,
     serialize_attempt_detail,
     serialize_attempt_summary,
+    serialize_operation_recovery,
     serialize_settings,
 )
 from orders.http import paginated_payload
@@ -33,6 +34,7 @@ from .services import (
     get_payment_settings,
     parse_and_store_webhook,
     public_payment_options,
+    recover_payment_operation,
     refresh_attempt_for_owner,
     serialize_payment_config,
     update_payment_settings,
@@ -192,6 +194,37 @@ class OrderPaymentAttemptDetailView(View):
                     attempt,
                     remote_data=remote_data,
                     sync_error=sync_error,
+                )
+            }
+        )
+
+
+class OrderPaymentOperationRecoveryView(View):
+    http_method_names = ["get"]
+
+    def dispatch(self, request, *args, **kwargs):
+        return _authorized_dispatch(self, request, *args, **kwargs)
+
+    def get(self, request, order_id, operation_id):
+        parsed_order = _parse_uuid(order_id)
+        parsed_operation = _parse_uuid(operation_id)
+        if parsed_order is None or parsed_operation is None:
+            return _service_error(PaymentNotFound())
+        try:
+            outcome = recover_payment_operation(
+                self.user, parsed_order, parsed_operation
+            )
+        except (
+            PaymentNotFound,
+            PaymentConflict,
+            PaymentRateLimited,
+            DatabaseError,
+        ) as exc:
+            return _service_error(exc)
+        return private_json(
+            {
+                "recovery": serialize_operation_recovery(
+                    parsed_order, parsed_operation, outcome
                 )
             }
         )

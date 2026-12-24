@@ -873,8 +873,17 @@ def _release_order_reservations(order, now):
     )
 
 
+def _payment_review_open(order):
+    return bool(
+        getattr(order, "payment_review_required", False)
+        or getattr(order, "payment_review_reason", "")
+    )
+
+
 def _transition_locked_order(order, requested_status, now):
     if order.status == Order.Status.PAID:
+        return order, False
+    if _payment_review_open(order):
         return order, False
     if order.status != Order.Status.AWAITING_PAYMENT:
         _release_order_reservations(order, now)
@@ -897,15 +906,11 @@ def _transition_locked_order(order, requested_status, now):
         order.status = Order.Status.CANCELLED
         order.cancelled_at = order.cancelled_at or now
         order.expired_at = None
-    order.payment_review_required = False
-    order.payment_review_reason = ""
     order.save(
         update_fields=[
             "status",
             "expired_at",
             "cancelled_at",
-            "payment_review_required",
-            "payment_review_reason",
             "updated_at",
         ]
     )
@@ -973,6 +978,12 @@ def cancel_owned_order(user, order_id, *, now=None):
             )
             if order is None:
                 raise OrderNotFound("Order not found.")
+            if _payment_review_open(order):
+                raise OrderConflict(
+                    "payment_review_required",
+                    "Há uma cobrança em análise. O pedido não foi liberado.",
+                    retry_after=5,
+                )
             if _blocking_payment_attempts(order.pk).exists():
                 continue
             return _transition_locked_order(order, Order.Status.CANCELLED, now)
@@ -1016,6 +1027,12 @@ def cancel_order_by_id(order_id, *, now=None):
             )
             if order is None:
                 raise OrderNotFound("Order not found.")
+            if _payment_review_open(order):
+                raise OrderConflict(
+                    "payment_review_required",
+                    "Há uma cobrança em análise. O pedido não foi liberado.",
+                    retry_after=5,
+                )
             if _blocking_payment_attempts(order.pk).exists():
                 continue
             return _transition_locked_order(order, Order.Status.CANCELLED, now)
@@ -1069,13 +1086,16 @@ def expire_overdue_orders(limit=None, *, now=None):
             changed = False
             if (
                 order.status == Order.Status.AWAITING_PAYMENT
-                and not order.payment_review_required
+                and not _payment_review_open(order)
                 and effective_order_deadline(order) <= now
             ):
                 order, changed = _transition_locked_order(
                     order, Order.Status.EXPIRED, now
                 )
-            elif order.status != Order.Status.AWAITING_PAYMENT:
+            elif (
+                order.status != Order.Status.AWAITING_PAYMENT
+                and not _payment_review_open(order)
+            ):
                 _release_order_reservations(order, now)
             if changed and order.status == Order.Status.EXPIRED:
                 expired += 1

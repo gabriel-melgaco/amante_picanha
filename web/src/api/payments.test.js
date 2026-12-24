@@ -8,12 +8,14 @@ import {
   fetchPaymentAttempt,
   fetchPaymentConfig,
   fetchPaymentOptions,
+  recoverPaymentOperation,
   updateManagedPaymentSettings,
   validAdminPaymentAttempt,
   validPaymentAttemptDetail,
   validPaymentAttemptSummary,
   validPaymentConfig,
   validPaymentIncident,
+  validPaymentOperationRecovery,
   validPaymentOptions,
   validPaymentSettings,
   validMercadoPagoUrl,
@@ -272,6 +274,23 @@ describe('payments API contracts', () => {
     }
     expect(validPaymentIncident(incident)).toBe(true)
     expect(validPaymentIncident({ ...incident, status_label: 'Resolvido' })).toBe(false)
+
+    const recovery = {
+      order_id: ORDER_ID,
+      operation_id: '11111111-1111-4111-8111-111111111111',
+      state: 'pending_observation',
+      attempt: null,
+      retry_after_seconds: 120,
+    }
+    expect(validPaymentOperationRecovery(recovery)).toBe(true)
+    expect(validPaymentOperationRecovery({ ...recovery, state: 'absence_confirmed', retry_after_seconds: 0 })).toBe(true)
+    expect(validPaymentOperationRecovery({ ...recovery, state: 'attempt_found', attempt: SUMMARY, retry_after_seconds: 0 })).toBe(true)
+    expect(validPaymentOperationRecovery({ ...recovery, state: 'attempt_found', attempt: null })).toBe(false)
+    expect(validPaymentOperationRecovery({ ...recovery, attempt: SUMMARY })).toBe(false)
+    expect(validPaymentOperationRecovery({ ...recovery, state: 'pending_observation', attempt: { ...SUMMARY, order_id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc' } })).toBe(false)
+    expect(validPaymentOperationRecovery({ ...recovery, state: 'unknown' })).toBe(false)
+    expect(validPaymentOperationRecovery({ ...recovery, retry_after_seconds: -1 })).toBe(false)
+    expect(validPaymentOperationRecovery({ ...recovery, extra: true })).toBe(false)
   })
 
   it('fetches options, config and attempt detail, and creates attempts with CSRF', async () => {
@@ -404,5 +423,93 @@ describe('payments API contracts', () => {
     resetAuthApiForTests()
     mockFetch(jsonResponse({ code: 'payment_settings_conflict' }, 409))
     expect((await updateManagedPaymentSettings({})).kind).toBe('settings_conflict')
+  })
+
+  it('fetches an operation recovery with strict validation and safe error mapping', async () => {
+    const operationId = '11111111-1111-4111-8111-111111111111'
+    const recovery = {
+      order_id: ORDER_ID,
+      operation_id: operationId,
+      state: 'attempt_found',
+      attempt: SUMMARY,
+      retry_after_seconds: 0,
+    }
+    const fetchMock = mockFetch(jsonResponse({ recovery }))
+    const result = await recoverPaymentOperation(ORDER_ID, operationId)
+    expect(result.kind).toBe('ok')
+    expect(result.recovery).toEqual(recovery)
+    expect(fetchMock.mock.calls[0][0]).toBe(
+      `/api/orders/${ORDER_ID}/payments/operations/${operationId}/`,
+    )
+    expect(fetchMock.mock.calls[0][1].method).toBe('GET')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    resetAuthApiForTests()
+    mockFetch(jsonResponse({ recovery: { ...recovery, extra: true } }))
+    expect((await recoverPaymentOperation(ORDER_ID, operationId)).kind).toBe('invalid_response')
+
+    resetAuthApiForTests()
+    mockFetch(jsonResponse({ recovery: { ...recovery, state: 'attempt_found', attempt: null, retry_after_seconds: 0 } }))
+    expect((await recoverPaymentOperation(ORDER_ID, operationId)).kind).toBe('invalid_response')
+
+    resetAuthApiForTests()
+    mockFetch(jsonResponse({ code: 'payment_rate_limited', detail: 'slow' }, 429))
+    expect(await recoverPaymentOperation(ORDER_ID, operationId)).toMatchObject({
+      kind: 'rate_limited',
+      status: 429,
+    })
+
+    resetAuthApiForTests()
+    mockFetch(jsonResponse({ code: 'payment_not_found' }, 404))
+    expect((await recoverPaymentOperation(ORDER_ID, operationId)).kind).toBe('not_found')
+  })
+
+  it('returns not_sent when CSRF bootstrap fails before POST, but keeps post-dispatch failures ambiguous', async () => {
+    const operationId = '11111111-1111-4111-8111-111111111111'
+    const payload = {
+      operation_id: operationId,
+      method: 'pix',
+      settings_version: 1,
+    }
+
+    resetAuthApiForTests()
+    const offlineFetch = vi.fn().mockRejectedValueOnce(new Error('offline'))
+    vi.stubGlobal('fetch', offlineFetch)
+    const offline = await createPaymentAttempt(ORDER_ID, payload)
+    expect(offline).toMatchObject({ kind: 'not_sent', reason: 'network', status: 0 })
+    expect(offlineFetch).toHaveBeenCalledTimes(1)
+    expect(offlineFetch.mock.calls[0][0]).toBe('/api/accounts/csrf/')
+    expect(offlineFetch.mock.calls.some(([url]) => url === `/api/orders/${ORDER_ID}/payments/`)).toBe(false)
+
+    resetAuthApiForTests()
+    const csrfFailedFetch = vi.fn(async () => (
+      jsonResponse({ code: 'csrf_failed', detail: 'expired' }, 403)
+    ))
+    vi.stubGlobal('fetch', csrfFailedFetch)
+    const csrfFailed = await createPaymentAttempt(ORDER_ID, payload)
+    expect(csrfFailed).toMatchObject({ kind: 'not_sent', reason: 'csrf' })
+    expect(csrfFailedFetch).toHaveBeenCalledTimes(1)
+    expect(csrfFailedFetch.mock.calls[0][0]).toBe('/api/accounts/csrf/')
+
+    resetAuthApiForTests()
+    const disabledFetch = vi.fn(async () => (
+      jsonResponse({ code: 'authentication_api_disabled' }, 503)
+    ))
+    vi.stubGlobal('fetch', disabledFetch)
+    const disabled = await createPaymentAttempt(ORDER_ID, payload)
+    expect(disabled).toMatchObject({ kind: 'not_sent', reason: 'disabled' })
+    expect(disabledFetch).toHaveBeenCalledTimes(1)
+
+    resetAuthApiForTests()
+    mockFetch(jsonResponse({ code: 'csrf_failed', detail: 'expired' }, 403))
+    const dispatchedCsrf = await createPaymentAttempt(ORDER_ID, payload)
+    expect(dispatchedCsrf.kind).toBe('csrf')
+    expect(dispatchedCsrf.kind).not.toBe('not_sent')
+
+    resetAuthApiForTests()
+    mockFetch(new Error('connection reset'))
+    const dispatched = await createPaymentAttempt(ORDER_ID, payload)
+    expect(dispatched.kind).toBe('network')
+    expect(dispatched.kind).not.toBe('not_sent')
   })
 })

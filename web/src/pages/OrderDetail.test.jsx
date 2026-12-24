@@ -21,6 +21,7 @@ vi.mock('../api/payments.js', () => ({
   fetchPaymentOptions: vi.fn(),
   fetchPaymentConfig: vi.fn(),
   fetchPaymentAttempt: vi.fn(),
+  recoverPaymentOperation: vi.fn(),
   createPaymentAttempt: vi.fn(),
   newPaymentOperationId: vi.fn(() => '11111111-1111-4111-8111-111111111111'),
 }))

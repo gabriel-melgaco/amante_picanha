@@ -4,6 +4,7 @@ import uuid
 from datetime import timedelta
 from unittest.mock import patch
 
+from django.core.cache import cache
 from django.utils import timezone
 
 from orders.models import (
@@ -14,7 +15,11 @@ from orders.models import (
 from orders.services import OrderConflict, cancel_owned_order, expire_overdue_orders
 from payments.config import get_mercado_pago_runtime
 from payments.gateway import PaymentProviderError, ProviderResponse
-from payments.models import PaymentAttempt, PaymentIncident
+from payments.models import (
+    PaymentAttempt,
+    PaymentIncident,
+    PaymentOperationRecovery,
+)
 from payments.services import (
     _apply_remote_snapshot,
     reconcile_and_cancel_order,
@@ -983,3 +988,212 @@ class PaymentAttemptAPITests(PaymentAPITestBase):
         self.assertEqual(order.status, Order.Status.AWAITING_PAYMENT)
         self.assertFalse(order.payment_review_required)
         self.assertEqual(StockMovement.objects.count(), 0)
+
+    def _recovery_url(self, order_id, operation_id):
+        return (
+            f"/api/orders/{order_id}/payments/operations/"
+            f"{operation_id}/"
+        )
+
+    def test_operation_recovery_requires_auth_verified_email_owner_and_rate_limit(self):
+        cache.clear()
+        order, _listing, _variant, _quote = self.make_payment_order()
+        operation_id = uuid.uuid4()
+        url = self._recovery_url(order.pk, operation_id)
+
+        self.client.logout()
+        self.assertEqual(self.client.get(url).status_code, 401)
+
+        unverified = self.create_user(
+            "unverified-recovery@example.com", verified=False
+        )
+        self.client.force_login(unverified)
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(
+            response.json()["code"], "email_verification_required"
+        )
+
+        other = self.create_user(
+            "other-recovery@example.com", verified=True
+        )
+        self.client.force_login(other)
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.json()["code"], "payment_not_found")
+
+        self.client.force_login(self.user)
+        self.assertEqual(
+            self.client.get(
+                self._recovery_url(order.pk, "not-a-uuid")
+            ).status_code,
+            404,
+        )
+        cache.clear()
+        with self.settings(
+            PAYMENTS_OPERATION_RECOVERY_RATE_LIMIT_USER=1,
+            PAYMENTS_OPERATION_RECOVERY_RATE_WINDOW_SECONDS=60,
+        ):
+            first = self.client.get(url)
+            self.assertEqual(first.status_code, 200, first.content.decode())
+            second = self.client.get(url)
+            self.assertEqual(second.status_code, 429)
+            self.assertEqual(second.json()["code"], "payment_rate_limited")
+            self.assertEqual(second["Retry-After"], "60")
+        self.assertEqual(PaymentAttempt.objects.count(), 0)
+        self.assertEqual(self.gateway.create_count, 0)
+
+    def test_operation_recovery_waits_safe_window_and_closes_late_operation(self):
+        cache.clear()
+        order, _listing, _variant, _quote = self.make_payment_order()
+        operation_id = str(uuid.uuid4())
+        url = self._recovery_url(order.pk, operation_id)
+
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, 200, response.content.decode())
+        recovery = response.json()["recovery"]
+        self.assertEqual(
+            set(recovery),
+            {
+                "order_id",
+                "operation_id",
+                "state",
+                "attempt",
+                "retry_after_seconds",
+            },
+        )
+        self.assertEqual(recovery["order_id"], str(order.pk))
+        self.assertEqual(recovery["operation_id"], operation_id)
+        self.assertEqual(recovery["state"], "pending_observation")
+        self.assertIsNone(recovery["attempt"])
+        self.assertGreater(recovery["retry_after_seconds"], 0)
+        self.assertLessEqual(recovery["retry_after_seconds"], 120)
+        guard = PaymentOperationRecovery.objects.get(
+            order=order, operation_id=operation_id
+        )
+        self.assertEqual(
+            guard.state, PaymentOperationRecovery.State.OBSERVING
+        )
+        self.assertEqual(
+            self.client.get(url).json()["recovery"]["state"],
+            "pending_observation",
+        )
+        self.assertEqual(self.gateway.create_count, 0)
+
+        PaymentOperationRecovery.objects.filter(pk=guard.pk).update(
+            first_observed_at=timezone.now() - timedelta(seconds=121)
+        )
+        response = self.client.get(url)
+        recovery = response.json()["recovery"]
+        self.assertEqual(recovery["state"], "absence_confirmed")
+        self.assertIsNone(recovery["attempt"])
+        self.assertEqual(recovery["retry_after_seconds"], 0)
+        guard.refresh_from_db()
+        self.assertEqual(
+            guard.state, PaymentOperationRecovery.State.CLOSED
+        )
+        self.assertIsNotNone(guard.closed_at)
+
+        late = self.post_attempt(
+            order.pk,
+            self.attempt_payload("pix", operation_id=operation_id),
+        )
+        self.assertEqual(late.status_code, 409, late.content.decode())
+        self.assertEqual(late.json()["code"], "payment_operation_closed")
+        self.assertEqual(self.gateway.create_count, 0)
+        self.assertEqual(PaymentAttempt.objects.count(), 0)
+        self.assertEqual(
+            self.client.get(url).json()["recovery"]["state"],
+            "absence_confirmed",
+        )
+
+        self.gateway.create_handler = lambda payload, key: pix_pending_order(
+            payload, order_id="ORD01NEWOPRECOV1"
+        )
+        created = self.post_attempt(order.pk, self.attempt_payload("pix"))
+        self.assertEqual(created.status_code, 201, created.content.decode())
+        self.assertEqual(self.gateway.create_count, 1)
+
+    def test_operation_recovery_reports_in_flight_inconclusive_and_existing_attempt_safely(self):
+        cache.clear()
+        order, _listing, _variant, _quote = self.make_payment_order()
+        captured = {}
+
+        def timeout_create(payload, key):
+            captured["payload"] = payload
+            raise PaymentProviderError("payment_provider_timeout", retryable=True)
+
+        self.gateway.create_handler = timeout_create
+        timeout_op = uuid.uuid4()
+        response = self.post_attempt(
+            order.pk,
+            self.attempt_payload("pix", operation_id=str(timeout_op)),
+        )
+        self.assertEqual(response.status_code, 201, response.content.decode())
+        uncertain_id = response.json()["attempt"]["attempt_id"]
+        recovery = self.client.get(
+            self._recovery_url(order.pk, timeout_op)
+        ).json()["recovery"]
+        self.assertEqual(recovery["state"], "inconclusive")
+        self.assertEqual(recovery["attempt"]["attempt_id"], uncertain_id)
+        self.assertEqual(recovery["attempt"]["status"], "uncertain")
+        serialized = json.dumps(recovery)
+        self.assertNotIn("qr_code", serialized)
+        self.assertNotIn("TEST-access-secret", serialized)
+        self.assertNotIn("card_token", serialized)
+        self.assertEqual(self.gateway.create_count, 1)
+
+        order2, _l2, _v2, _q2 = self.make_payment_order()
+        now = timezone.now()
+        inflight_id = uuid.uuid4()
+        inflight_op = uuid.uuid4()
+        PaymentAttempt.objects.create(
+            id=inflight_id,
+            order=order2,
+            user=self.user,
+            method="pix",
+            operation_id=inflight_op,
+            intent_signature="d" * 64,
+            reference=f"AP{inflight_id.hex}",
+            provider_idempotency_key=str(inflight_id),
+            status="preparing",
+            base_amount=order2.total,
+            rate_percent="0.0000",
+            surcharge_amount="0.00",
+            total_amount=order2.total,
+            installment_amount=order2.total,
+            installments=1,
+            settings_version=0,
+            environment="sandbox",
+            credential_fingerprint=hashlib.sha256(
+                b"TEST-access-secret"
+            ).hexdigest(),
+            preparing_until=now + timedelta(minutes=2),
+        )
+        recovery = self.client.get(
+            self._recovery_url(order2.pk, inflight_op)
+        ).json()["recovery"]
+        self.assertEqual(recovery["state"], "in_flight")
+        self.assertEqual(recovery["attempt"]["attempt_id"], str(inflight_id))
+        self.assertEqual(recovery["attempt"]["status"], "preparing")
+        self.assertGreater(recovery["retry_after_seconds"], 0)
+        self.assertEqual(self.gateway.create_count, 1)
+
+        order3, _l3, _v3, _q3 = self.make_payment_order()
+        self.gateway.create_handler = lambda payload, key: pix_pending_order(
+            payload, order_id="ORD01RECOVPEND01"
+        )
+        pending_op = uuid.uuid4()
+        created = self.post_attempt(
+            order3.pk,
+            self.attempt_payload("pix", operation_id=str(pending_op)),
+        )
+        self.assertEqual(created.status_code, 201, created.content.decode())
+        pending_id = created.json()["attempt"]["attempt_id"]
+        recovery = self.client.get(
+            self._recovery_url(order3.pk, pending_op)
+        ).json()["recovery"]
+        self.assertEqual(recovery["state"], "attempt_found")
+        self.assertEqual(recovery["attempt"]["attempt_id"], pending_id)
+        self.assertEqual(recovery["attempt"]["status"], "pending")
+        self.assertNotIn("qr_code", json.dumps(recovery))

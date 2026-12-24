@@ -59,13 +59,13 @@ def reconcile_pending_payments(self):
         except (TypeError, ValueError):
             batch_size = 100
         pending_events = list(
-            PaymentWebhookEvent.objects.filter(attempts__lt=max_attempts)
-            .filter(
+            PaymentWebhookEvent.objects.filter(
                 Q(
                     status__in=(
                         PaymentWebhookEvent.Status.RECEIVED,
                         PaymentWebhookEvent.Status.FAILED,
                     ),
+                    attempts__lt=max_attempts,
                     next_attempt_at__isnull=True,
                 )
                 | Q(
@@ -73,6 +73,7 @@ def reconcile_pending_payments(self):
                         PaymentWebhookEvent.Status.RECEIVED,
                         PaymentWebhookEvent.Status.FAILED,
                     ),
+                    attempts__lt=max_attempts,
                     next_attempt_at__lte=now,
                 )
                 | Q(
