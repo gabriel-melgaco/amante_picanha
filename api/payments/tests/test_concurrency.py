@@ -1,3 +1,4 @@
+import json
 import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -44,6 +45,7 @@ from payments.services import (
     parse_and_store_webhook,
     process_webhook_event,
     reconcile_attempt,
+    reconcile_pending_payments,
     recover_payment_operation,
 )
 from payments.tests.utils import (
@@ -1956,6 +1958,119 @@ class PaymentConcurrencyTests(TransactionTestCase):
                     ).count(),
                     1,
                 )
+
+    def test_concurrent_post_approval_ticks_at_grace_deadline_create_one_incident(self):
+        order, variant, _listing = self.make_order(
+            stock=2,
+            suffix=f"POSTTICK{uuid.uuid4().hex[:4].upper()}",
+        )
+        remote_order_id = f"ORD01POSTTICK{uuid.uuid4().hex[:6].upper()}"
+        captured = {}
+
+        def create(payload, key):
+            captured["payload"] = payload
+            return provider_order(payload, order_id=remote_order_id)
+
+        self.gateway.create_handler = create
+        attempt, _ = create_payment_attempt(
+            self.user,
+            order.pk,
+            {
+                "operation_id": str(uuid.uuid4()),
+                "method": "pix",
+                "settings_version": 0,
+            },
+        )
+        self.assertEqual(attempt.status, "approved")
+        now = timezone.now()
+        approved_at = now - timedelta(days=1, seconds=300)
+        window_end = approved_at + timedelta(days=1)
+        PaymentAttempt.objects.filter(pk=attempt.pk).update(
+            approved_at=approved_at,
+            post_approval_checks=60,
+            post_approval_failures=0,
+            post_approval_checked_at=window_end - timedelta(seconds=1200),
+            post_approval_next_check_at=now,
+            post_approval_alerted_at=None,
+            post_approval_last_error="",
+        )
+        get_barrier = threading.Barrier(2)
+
+        def failing_get(order_key):
+            try:
+                get_barrier.wait(timeout=10)
+            except threading.BrokenBarrierError:
+                pass
+            return ProviderResponse(503, {"message": "do-not-leak-secret"})
+
+        self.gateway.get_handler = failing_get
+        with override_settings(
+            PAYMENTS_POST_APPROVAL_RECONCILE_WINDOW_DAYS=1,
+            PAYMENTS_POST_APPROVAL_RECONCILE_INTERVAL_SECONDS=1200,
+            PAYMENTS_POST_APPROVAL_RECONCILE_MAX_CHECKS=73,
+            PAYMENTS_POST_APPROVAL_RECONCILE_GRACE_SECONDS=300,
+            PAYMENTS_POST_APPROVAL_RETRY_BASE_SECONDS=60,
+            PAYMENTS_POST_APPROVAL_RETRY_MAX_SECONDS=300,
+        ):
+            results = self.run_concurrently(
+                lambda: reconcile_pending_payments(now=now),
+                lambda: reconcile_pending_payments(now=now),
+            )
+            repeated = reconcile_pending_payments(
+                now=now + timedelta(seconds=1)
+            )
+        self.assertEqual(
+            [result["post_approval_checked"] for result in results],
+            [1, 1],
+        )
+        self.assertEqual(repeated["post_approval_checked"], 0)
+        attempt.refresh_from_db()
+        order.refresh_from_db()
+        self.assertEqual(attempt.status, "approved")
+        self.assertEqual(attempt.post_approval_checks, 60)
+        self.assertEqual(attempt.post_approval_failures, 1)
+        self.assertEqual(
+            attempt.post_approval_last_error, "provider_http_503"
+        )
+        self.assertIsNone(attempt.post_approval_next_check_at)
+        self.assertEqual(attempt.post_approval_alerted_at, now)
+        self.assertEqual(order.status, Order.Status.PAID)
+        self.assertEqual(
+            PaymentIncident.objects.filter(
+                order=order,
+                kind="post_approval_reconciliation_exhausted",
+            ).count(),
+            1,
+        )
+        incident = PaymentIncident.objects.get(
+            order=order,
+            kind="post_approval_reconciliation_exhausted",
+        )
+        self.assertEqual(incident.detail_code, "provider_http_503")
+        self.assertNotIn("secret", json.dumps(incident.evidence))
+        self.assertEqual(
+            PaymentIncident.objects.filter(
+                order=order, kind="post_approval_incident"
+            ).count(),
+            0,
+        )
+        self.assertEqual(
+            StockMovement.objects.filter(
+                variant_id=variant.pk, origin="order_payment"
+            ).count(),
+            1,
+        )
+        self.assertEqual(
+            Variant.objects.get(pk=variant.pk).stock_quantity, 1
+        )
+        self.assertEqual(
+            StockReservation.objects.get(order=order).status, "consumed"
+        )
+        self.assertEqual(self.gateway.create_count, 1)
+        self.assertEqual(
+            len([call for call in self.gateway.calls if call[0] == "get"]),
+            2,
+        )
 
     def test_webhook_external_get_does_not_hold_event_or_order_locks(self):
         from django.db import OperationalError, transaction

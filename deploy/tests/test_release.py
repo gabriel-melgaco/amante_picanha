@@ -1,3 +1,4 @@
+import ast
 import io
 import json
 import os
@@ -7,7 +8,7 @@ import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -76,6 +77,21 @@ def applied_migrations():
     return "".join(f"[X] {name}\n" for name in CLIENTS_MIGRATIONS).encode()
 
 
+def probe_imports_validate_helper(probe):
+    tree = ast.parse(probe)
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.ImportFrom)
+            and node.module == "config.beat_snapshot"
+            and any(
+                alias.name == "validate_beat_snapshot"
+                for alias in node.names
+            )
+        ):
+            return True
+    return False
+
+
 class FakeDocker:
     def __init__(self, sha=SHA):
         self.sha = sha
@@ -130,8 +146,11 @@ class FakeDocker:
         self.beat_snapshot_new_process_old_snapshot = False
         self.beat_snapshot_process_mismatch = False
         self.rollback_beat_health_failing = False
+        self.rollback_beat_snapshot_missing_timestamp = False
         self.rollback_beat_snapshot_stale = False
+        self.rollback_beat_snapshot_predates_process = False
         self.rollback_beat_process_failing = False
+        self.rollback_beat_probe_succeeded = False
         self.missing_beat_tasks = set()
         self.disabled_beat_tasks = set()
         self.wrong_timing_beat_tasks = set()
@@ -415,6 +434,23 @@ class FakeDocker:
                 "beat_snapshot" in arg or "PeriodicTask" in arg
                 for arg in args
             ):
+                probe_code = (
+                    args[args.index("-c") + 1] if "-c" in args else ""
+                )
+                # The 440d9dc image has config.beat_snapshot without
+                # validate_beat_snapshot; importing that name fails there.
+                if (
+                    not is_new
+                    and probe_code
+                    and probe_imports_validate_helper(probe_code)
+                ):
+                    return Result(
+                        1,
+                        b"",
+                        b"ImportError: cannot import name "
+                        b"'validate_beat_snapshot' from "
+                        b"'config.beat_snapshot' (440d9dc image)",
+                    )
                 if is_new and self.beat_schedule_failing:
                     return Result(1, b"", b"cannot inspect schedule")
                 task_to_name = {
@@ -449,7 +485,11 @@ class FakeDocker:
                     loaded.append(name)
                 expected = sorted(task_to_name)
                 timestamp_ok = not (
-                    is_new and self.beat_snapshot_missing_timestamp
+                    (is_new and self.beat_snapshot_missing_timestamp)
+                    or (
+                        not is_new
+                        and self.rollback_beat_snapshot_missing_timestamp
+                    )
                 )
                 fresh = timestamp_ok and not (
                     (is_new and self.beat_snapshot_stale)
@@ -458,14 +498,17 @@ class FakeDocker:
                 started_ok = timestamp_ok and not (
                     is_new and self.beat_snapshot_new_process_old_snapshot
                 )
+                if not is_new and self.rollback_beat_snapshot_predates_process:
+                    started_ok = False
                 process_identity_ok = not (
-                    (is_new and (
-                        self.beat_process_failing
-                        or self.beat_snapshot_process_mismatch
-                    ))
-                    or (
-                        not is_new and self.rollback_beat_process_failing
+                    (
+                        is_new
+                        and (
+                            self.beat_process_failing
+                            or self.beat_snapshot_process_mismatch
+                        )
                     )
+                    or (not is_new and self.rollback_beat_process_failing)
                 )
                 age = "5.000" if fresh else "3600.000"
                 all_ok = (
@@ -474,6 +517,8 @@ class FakeDocker:
                     and started_ok
                     and process_identity_ok
                 )
+                if not is_new and all_ok:
+                    self.rollback_beat_probe_succeeded = True
                 return Result(
                     0,
                     (
@@ -493,6 +538,8 @@ class FakeDocker:
                         f"SNAPSHOT_STARTED_OK={'1' if started_ok else '0'}\n"
                         f"SNAPSHOT_AGE_SECONDS={age}\n"
                         f"PROCESS_OK={'1' if all_ok else '0'}\n"
+                        f"SNAPSHOT_VALIDATOR="
+                        f"{'native' if is_new else 'legacy_compat'}\n"
                         f"SNAPSHOT_SCHEDULER={self.beat_scheduler}\n"
                     ).encode(),
                 )
@@ -1469,10 +1516,11 @@ class ReleaseTests(unittest.TestCase):
                 self.assertEqual(failure["image_rollback"], "completed")
 
     def test_rollback_worker_readiness_failure_is_partial_after_image_restored(self):
-        for flag in (
-            "rollback_worker_ping_failing",
-            "rollback_worker_registered_failing",
-        ):
+        cases = (
+            ("rollback_worker_ping_failing", "ping"),
+            ("rollback_worker_registered_failing", "register"),
+        )
+        for flag, expected_text in cases:
             with self.subTest(flag=flag), tempfile.TemporaryDirectory() as tmp:
                 fake = FakeDocker()
                 fake.beat_health_failing = True
@@ -1494,6 +1542,10 @@ class ReleaseTests(unittest.TestCase):
                     ["api", "celery-beat"],
                 )
                 self.assertIn("celery-worker", failure["rollback_failed"])
+                self.assertIn(
+                    expected_text,
+                    failure["rollback_failed"]["celery-worker"],
+                )
                 self.assertEqual(failure["image_rollback"], "partial")
                 self.assertTrue(failure["proxy_refreshed"])
                 self.assertEqual(
@@ -1566,6 +1618,7 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(failure["rollback_failed"], {})
             self.assertEqual(failure["image_rollback"], "completed")
             self.assertTrue(failure["proxy_refreshed"])
+            self.assertTrue(fake.rollback_beat_probe_succeeded)
             joined = [" ".join(call) for call in fake.calls]
             self.assertGreaterEqual(
                 sum("inspect ping" in item for item in joined), 2
@@ -1573,6 +1626,202 @@ class ReleaseTests(unittest.TestCase):
             self.assertGreaterEqual(
                 sum("beat_snapshot" in item for item in joined), 2
             )
+
+    def test_rollback_to_440d9dc_v1_snapshot_without_helper_is_completed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = FakeDocker()
+            fake.beat_schedule_failing = True
+            release, fake, root = self.make_release(tmp, fake=fake)
+            code, output, errors = self.run_release(release)
+
+            self.assertEqual(code, 1)
+            self.assertIn("stage=beat-readiness", errors)
+            failure = json.loads(
+                (root / "state" / "last-failure.json").read_text()
+            )
+            self.assertEqual(
+                failure["services_image_restored"],
+                ["api", "celery-beat", "celery-worker"],
+            )
+            self.assertEqual(
+                failure["services_rolled_back"],
+                ["api", "celery-beat", "celery-worker"],
+            )
+            self.assertEqual(failure["rollback_failed"], {})
+            self.assertEqual(failure["image_rollback"], "completed")
+            self.assertTrue(failure["proxy_refreshed"])
+            self.assertTrue(fake.rollback_beat_probe_succeeded)
+            self.assertEqual(
+                fake.service_images["celery-beat"],
+                fake.old_image_ids["celery-beat"],
+            )
+
+    def test_rollback_beat_legacy_snapshot_failures_remain_partial(self):
+        cases = (
+            (
+                "rollback_beat_snapshot_missing_timestamp",
+                "timestamp",
+            ),
+            ("rollback_beat_snapshot_stale", "stale"),
+            ("rollback_beat_snapshot_predates_process", "predates"),
+            ("rollback_beat_process_failing", "process"),
+        )
+        for flag, expected_text in cases:
+            with self.subTest(flag=flag), tempfile.TemporaryDirectory() as tmp:
+                fake = FakeDocker()
+                fake.beat_schedule_failing = True
+                setattr(fake, flag, True)
+                release, fake, root = self.make_release(tmp, fake=fake)
+                code, output, errors = self.run_release(release)
+
+                self.assertEqual(code, 1)
+                self.assertIn("stage=beat-readiness", errors)
+                failure = json.loads(
+                    (root / "state" / "last-failure.json").read_text()
+                )
+                self.assertEqual(
+                    failure["services_image_restored"],
+                    ["api", "celery-beat", "celery-worker"],
+                )
+                self.assertEqual(
+                    failure["services_rolled_back"],
+                    ["api", "celery-worker"],
+                )
+                self.assertIn("celery-beat", failure["rollback_failed"])
+                self.assertIn(
+                    expected_text,
+                    failure["rollback_failed"]["celery-beat"],
+                )
+                self.assertEqual(failure["image_rollback"], "partial")
+                self.assertTrue(failure["proxy_refreshed"])
+                self.assertFalse(fake.rollback_beat_probe_succeeded)
+                self.assertEqual(
+                    fake.service_images["celery-beat"],
+                    fake.old_image_ids["celery-beat"],
+                )
+
+    def test_probe_snapshot_health_compat_validates_v1_without_helper(self):
+        from deploy.release import _probe_snapshot_health_compat
+
+        now = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
+        started = now - timedelta(minutes=5)
+        base = {
+            "version": 1,
+            "pid": 42,
+            "scheduler": (
+                "django_celery_beat.schedulers:DatabaseScheduler"
+            ),
+            "updated_at": (now - timedelta(seconds=5)).isoformat(),
+            "entries": {},
+        }
+        healthy = _probe_snapshot_health_compat(
+            base,
+            pid=42,
+            now=now,
+            max_age_seconds=60,
+            live_start_ticks=1000,
+            live_started_at=started,
+        )
+        self.assertTrue(healthy["timestamp_ok"])
+        self.assertTrue(healthy["fresh"])
+        self.assertTrue(healthy["process_ok"])
+        self.assertTrue(healthy["started_ok"])
+        self.assertAlmostEqual(healthy["age_seconds"], 5.0)
+
+        stale = _probe_snapshot_health_compat(
+            {
+                **base,
+                "updated_at": (now - timedelta(seconds=61)).isoformat(),
+            },
+            pid=42,
+            now=now,
+            max_age_seconds=60,
+            live_start_ticks=1000,
+            live_started_at=started,
+        )
+        self.assertTrue(stale["timestamp_ok"])
+        self.assertFalse(stale["fresh"])
+        self.assertTrue(stale["process_ok"])
+
+        future = _probe_snapshot_health_compat(
+            {
+                **base,
+                "updated_at": (now + timedelta(seconds=10)).isoformat(),
+            },
+            pid=42,
+            now=now,
+            max_age_seconds=60,
+            live_start_ticks=1000,
+            live_started_at=started,
+        )
+        self.assertFalse(future["fresh"])
+
+        for invalid in (None, "", "not-a-timestamp", "2026-01-01T12:00:00"):
+            with self.subTest(updated_at=invalid):
+                result = _probe_snapshot_health_compat(
+                    {**base, "updated_at": invalid},
+                    pid=42,
+                    now=now,
+                    max_age_seconds=60,
+                    live_start_ticks=1000,
+                    live_started_at=started,
+                )
+                self.assertFalse(result["timestamp_ok"])
+                self.assertFalse(result["fresh"])
+                self.assertFalse(result["started_ok"])
+                self.assertIsNone(result["age_seconds"])
+
+        wrong_pid = _probe_snapshot_health_compat(
+            {**base, "pid": 99},
+            pid=42,
+            now=now,
+            max_age_seconds=60,
+            live_start_ticks=1000,
+            live_started_at=started,
+        )
+        self.assertFalse(wrong_pid["process_ok"])
+
+        new_process_old_snapshot = _probe_snapshot_health_compat(
+            {
+                **base,
+                "updated_at": (now - timedelta(minutes=4)).isoformat(),
+            },
+            pid=42,
+            now=now,
+            max_age_seconds=300,
+            live_start_ticks=1000,
+            live_started_at=now - timedelta(minutes=2),
+        )
+        self.assertTrue(new_process_old_snapshot["timestamp_ok"])
+        self.assertTrue(new_process_old_snapshot["fresh"])
+        self.assertTrue(new_process_old_snapshot["process_ok"])
+        self.assertFalse(new_process_old_snapshot["started_ok"])
+
+        wrong_ticks = _probe_snapshot_health_compat(
+            {**base, "process_start_ticks": 1001},
+            pid=42,
+            now=now,
+            max_age_seconds=60,
+            live_start_ticks=1000,
+            live_started_at=started,
+        )
+        self.assertFalse(wrong_ticks["process_ok"])
+
+        missing_ticks_value = _probe_snapshot_health_compat(
+            {**base, "process_start_ticks": None},
+            pid=42,
+            now=now,
+            max_age_seconds=60,
+            live_start_ticks=1000,
+            live_started_at=started,
+        )
+        self.assertFalse(missing_ticks_value["process_ok"])
+
+    def test_beat_schedule_probe_does_not_require_missing_helper(self):
+        probe = BEAT_SCHEDULE_PROBE
+        self.assertFalse(probe_imports_validate_helper(probe))
+        self.assertIn("_probe_snapshot_health_compat", probe)
+        compile(probe, "beat_schedule_probe", "exec")
 
     def test_unhealthy_service_blocks_publication_and_rolls_back(self):
         with tempfile.TemporaryDirectory() as tmp:

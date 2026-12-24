@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import fcntl
 import hashlib
+import inspect
 import json
 import os
 import re
@@ -21,7 +22,7 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import BinaryIO, Callable, Mapping, Sequence
 
@@ -114,10 +115,170 @@ print("HAS_ROOT=%s" % int(b'id="root"' in body))
 print("HAS_CSRF=%s" % int(b"csrfToken" in body))
 """
 
-BEAT_SCHEDULE_PROBE = r"""
+def _probe_parse_snapshot_timestamp(value):
+    if (
+        not isinstance(value, str)
+        or not value
+        or len(value) > 64
+        or value != value.strip()
+    ):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return None
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        return None
+    return parsed.astimezone(timezone.utc)
+
+
+def _probe_snapshot_max_age_seconds():
+    try:
+        value = int(
+            os.environ.get(
+                "CELERY_BEAT_SNAPSHOT_MAX_AGE_SECONDS", "60"
+            )
+        )
+    except (TypeError, ValueError):
+        value = 60
+    return max(5, min(3600, value))
+
+
+def _probe_snapshot_process_start_ticks(pid):
+    try:
+        with open(f"/proc/{int(pid)}/stat", "r", encoding="utf-8") as handle:
+            content = handle.read()
+    except (OSError, ValueError):
+        return None
+    close_index = content.rfind(")")
+    if close_index < 0:
+        return None
+    fields = content[close_index + 2 :].split()
+    if len(fields) < 20:
+        return None
+    try:
+        return int(fields[19])
+    except (TypeError, ValueError):
+        return None
+
+
+def _probe_snapshot_started_at(pid, ticks):
+    if ticks is None:
+        return None
+    try:
+        with open("/proc/stat", "r", encoding="utf-8") as handle:
+            boot_time = None
+            for line in handle:
+                if line.startswith("btime "):
+                    boot_time = int(line.split()[1])
+                    break
+        clock_ticks = os.sysconf("SC_CLK_TCK")
+    except (OSError, ValueError):
+        return None
+    if boot_time is None or clock_ticks <= 0:
+        return None
+    return datetime.fromtimestamp(
+        boot_time + int(ticks) / clock_ticks, tz=timezone.utc
+    )
+
+
+def _probe_snapshot_health_compat(
+    snapshot,
+    *,
+    pid,
+    now=None,
+    max_age_seconds=None,
+    live_start_ticks=None,
+    live_started_at=None,
+):
+    result = {
+        "timestamp_ok": False,
+        "fresh": False,
+        "process_ok": False,
+        "started_ok": False,
+        "age_seconds": None,
+    }
+    if not isinstance(snapshot, dict):
+        return result
+    updated_at = _probe_parse_snapshot_timestamp(snapshot.get("updated_at"))
+    if updated_at is not None:
+        result["timestamp_ok"] = True
+        current = now or datetime.now(timezone.utc)
+        if current.tzinfo is None or current.utcoffset() is None:
+            current = current.replace(tzinfo=timezone.utc)
+        age_seconds = (current - updated_at).total_seconds()
+        result["age_seconds"] = age_seconds
+        limit = (
+            _probe_snapshot_max_age_seconds()
+            if max_age_seconds is None
+            else max(0.0, float(max_age_seconds))
+        )
+        result["fresh"] = -5 <= age_seconds <= limit
+
+    try:
+        expected_pid = int(pid)
+    except (TypeError, ValueError):
+        expected_pid = None
+    snapshot_pid = snapshot.get("pid")
+    pid_matches = bool(
+        expected_pid is not None
+        and isinstance(snapshot_pid, int)
+        and not isinstance(snapshot_pid, bool)
+        and snapshot_pid == expected_pid
+    )
+    if live_start_ticks is None and expected_pid is not None:
+        live_start_ticks = _probe_snapshot_process_start_ticks(expected_pid)
+    if "process_start_ticks" in snapshot:
+        snapshot_ticks = snapshot.get("process_start_ticks")
+        ticks_match = bool(
+            isinstance(snapshot_ticks, int)
+            and not isinstance(snapshot_ticks, bool)
+            and live_start_ticks is not None
+            and snapshot_ticks == int(live_start_ticks)
+        )
+    else:
+        # v1 snapshots (440d9dc) only recorded pid; require the live process
+        # and reject a snapshot older than that process (PID reuse).
+        ticks_match = live_start_ticks is not None
+    result["process_ok"] = bool(pid_matches and ticks_match)
+
+    if (
+        live_started_at is None
+        and expected_pid is not None
+        and live_start_ticks is not None
+    ):
+        live_started_at = _probe_snapshot_started_at(
+            expected_pid, live_start_ticks
+        )
+    if live_started_at is not None and updated_at is not None:
+        if (
+            live_started_at.tzinfo is None
+            or live_started_at.utcoffset() is None
+        ):
+            live_started_at = live_started_at.replace(tzinfo=timezone.utc)
+        result["started_ok"] = updated_at >= (
+            live_started_at - timedelta(seconds=1)
+        )
+    return result
+
+
+_BEAT_SNAPSHOT_COMPAT_SOURCE = "\n\n".join(
+    inspect.getsource(function)
+    for function in (
+        _probe_parse_snapshot_timestamp,
+        _probe_snapshot_max_age_seconds,
+        _probe_snapshot_process_start_ticks,
+        _probe_snapshot_started_at,
+        _probe_snapshot_health_compat,
+    )
+)
+
+BEAT_SCHEDULE_PROBE = (
+    r"""
 import json
 import os
 import sys
+from datetime import datetime, timedelta, timezone
 
 os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")
 import django
@@ -128,11 +289,17 @@ from celery.schedules import maybe_schedule
 from django.conf import settings
 from django_celery_beat.models import PeriodicTask
 
-from config.beat_snapshot import (
-    schedule_to_data,
-    snapshot_path,
-    validate_beat_snapshot,
+from config import beat_snapshot
+
+schedule_to_data = beat_snapshot.schedule_to_data
+snapshot_path = beat_snapshot.snapshot_path
+validate_beat_snapshot = getattr(
+    beat_snapshot, "validate_beat_snapshot", None
 )
+
+"""
+    + _BEAT_SNAPSHOT_COMPAT_SOURCE
+    + r"""
 
 expected_spec = json.loads(sys.argv[1])
 
@@ -211,6 +378,7 @@ snapshot_health = {
     "started_ok": False,
     "age_seconds": None,
 }
+snapshot_validator = "unavailable"
 if isinstance(snapshot, dict):
     snap_entries = snapshot.get("entries")
     if (
@@ -243,7 +411,14 @@ if isinstance(snapshot, dict):
             pid = int(handle.read().strip())
         with open(f"/proc/{pid}/cmdline", "rb") as handle:
             cmdline = handle.read().decode("utf-8", "replace")
-        snapshot_health = validate_beat_snapshot(snapshot, pid=pid)
+        if callable(validate_beat_snapshot):
+            snapshot_health = validate_beat_snapshot(snapshot, pid=pid)
+            snapshot_validator = "native"
+        else:
+            snapshot_health = _probe_snapshot_health_compat(
+                snapshot, pid=pid
+            )
+            snapshot_validator = "legacy_compat"
         process_ok = bool(
             "celery" in cmdline
             and "beat" in cmdline
@@ -274,11 +449,13 @@ print("SNAPSHOT_PROCESS_OK=" + ("1" if snapshot_health["process_ok"] else "0"))
 print("SNAPSHOT_STARTED_OK=" + ("1" if snapshot_health["started_ok"] else "0"))
 print("SNAPSHOT_AGE_SECONDS=" + age_text)
 print("PROCESS_OK=" + ("1" if process_ok else "0"))
+print("SNAPSHOT_VALIDATOR=" + snapshot_validator)
 print(
     "SNAPSHOT_SCHEDULER="
     + str(snapshot.get("scheduler", "") if isinstance(snapshot, dict) else "")
 )
 """
+)
 
 SCHEMA_SQL = """
 SELECT

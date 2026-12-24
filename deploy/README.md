@@ -389,9 +389,17 @@ snapshot tenha `updated_at` válido, posterior ao início do processo do beat,
 recente (falha fechada se ausente, inválido ou obsoleto) e identidade de
 processo (`pid` + `process_start_ticks`) igual à do pidfile/processo vivo, além
 de comparar as entradas com o scheduler em execução — não apenas com o banco.
-O script não confia em `inspect ping`/`registered` sem destino nem em linhas do
-banco ou no processo vivo para proclamar o beat agendado. Uma tag/label correta
-da API não prova readiness de worker ou beat.
+No rollback, o probe executa dentro da imagem restaurada: se ela não tiver
+`validate_beat_snapshot` (por exemplo `440d9dc`), o próprio probe valida o
+snapshot v1 (scheduler, tarefas, PID/processo vivo, timestamp, recência e
+`updated_at` posterior ao início do processo, o que rejeita PID reutilizado).
+Se a imagem não fornecer evidência suficiente (sem `config/beat_snapshot`,
+snapshot ausente/inválido/obsoleto, processo divergente ou `/proc` ilegível), a
+readiness falha fechada e o rollback fica incompleto/não verificado — nunca
+sucesso pela ausência do helper. O script não confia em
+`inspect ping`/`registered` sem destino nem em linhas do banco ou no processo
+vivo para proclamar o beat agendado. Uma tag/label correta da API não prova
+readiness de worker ou beat.
 
 Cada recriação de `api`, `web`, `celery-worker` ou `celery-beat` é registrada
 como tentativa **antes** do `compose up`; se o comando falhar depois de trocar
@@ -467,9 +475,10 @@ Nginx. O estado real por serviço fica em `last-failure.json`
 `rollback_failed`, `proxy_refresh_error`). `services_image_restored` separa a
 imagem anterior restaurada de `services_rolled_back` (serviço pronto): o
 worker-alvo só entra como pronto após `ping`/`registered`, e o beat após
-pidfile/snapshot fresco e agenda efetiva do processo anterior; se a readiness
-falhar após a imagem voltar, `rollback_failed` registra o serviço e
-`image_rollback` fica `partial`. Se o rollback automático não completar (por
+pidfile, probe/snapshot fresco e agenda efetiva do processo anterior (inclusive
+na imagem `440d9dc` com snapshot v1); se a readiness falhar após a imagem
+voltar, `rollback_failed` registra o serviço e `image_rollback` fica
+`partial`. Se o rollback automático não completar (por
 exemplo, falha de compose/tag/readiness em um serviço), inspecione `docker
 compose logs <serviço>` e o `last-failure.json`; use a tag `rollback-*`
 específica do serviço com `docker tag <rollback> <repo>:local` + `up -d

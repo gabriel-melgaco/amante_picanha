@@ -1297,7 +1297,7 @@ class PaymentWebhookTests(PaymentAPITestBase):
                 Variant.objects.get(pk=variant.pk).stock_quantity, 2
             )
 
-    def test_post_approval_window_end_alert_keeps_reversal_webhook_processable(self):
+    def test_post_approval_post_grace_failure_alert_keeps_reversal_webhook_processable(self):
         order_id = f"ORD01POSTWIN{uuid.uuid4().hex[:8].upper()}"
         order, variant, attempt, payload, _ = self._paid_attempt_fixture(
             order_id
@@ -1313,6 +1313,7 @@ class PaymentWebhookTests(PaymentAPITestBase):
             PAYMENTS_POST_APPROVAL_RETRY_BASE_SECONDS=60,
             PAYMENTS_POST_APPROVAL_RETRY_MAX_SECONDS=300,
             PAYMENTS_POST_APPROVAL_RECONCILE_INTERVAL_SECONDS=21600,
+            PAYMENTS_POST_APPROVAL_RECONCILE_GRACE_SECONDS=300,
         ):
             failed = reconcile_pending_payments(now=now)
             self.assertEqual(failed["post_approval_checked"], 1)
@@ -1320,11 +1321,20 @@ class PaymentWebhookTests(PaymentAPITestBase):
             self.assertEqual(attempt.post_approval_failures, 1)
             self.assertIsNone(attempt.post_approval_alerted_at)
 
-            after_window = approved_at + timedelta(days=1, minutes=1)
-            ended = reconcile_pending_payments(now=after_window)
+            after_grace = approved_at + timedelta(
+                days=1, minutes=5, seconds=1
+            )
+            ended = reconcile_pending_payments(now=after_grace)
             self.assertEqual(ended["post_approval_checked"], 0)
             attempt.refresh_from_db()
             self.assertIsNotNone(attempt.post_approval_alerted_at)
+            self.assertEqual(attempt.post_approval_failures, 1)
+            self.assertEqual(
+                attempt.post_approval_last_error, "provider_http_503"
+            )
+            self.assertEqual(
+                len([c for c in self.gateway.calls if c[0] == "get"]), 1
+            )
             incident = PaymentIncident.objects.get(
                 order=order, kind="post_approval_reconciliation_exhausted"
             )
@@ -1333,9 +1343,12 @@ class PaymentWebhookTests(PaymentAPITestBase):
             self.assertNotIn("secret", json.dumps(incident.evidence))
 
             repeated = reconcile_pending_payments(
-                now=after_window + timedelta(hours=1)
+                now=after_grace + timedelta(hours=1)
             )
             self.assertEqual(repeated["post_approval_checked"], 0)
+            self.assertEqual(
+                len([c for c in self.gateway.calls if c[0] == "get"]), 1
+            )
             self.assertEqual(
                 PaymentIncident.objects.filter(
                     order=order,
@@ -1357,7 +1370,7 @@ class PaymentWebhookTests(PaymentAPITestBase):
             )
             self.gateway.get_handler = lambda order_key: refunded_remote
             processed = process_webhook_event(
-                event.pk, now=after_window + timedelta(hours=2)
+                event.pk, now=after_grace + timedelta(hours=2)
             )
             self.assertEqual(processed["status"], "processed")
             reversal = PaymentIncident.objects.get(
@@ -1954,7 +1967,7 @@ class PaymentWebhookTests(PaymentAPITestBase):
                 1,
             )
 
-    def test_post_approval_last_failure_at_grace_boundary_still_alerts_failure_once(self):
+    def test_post_approval_failure_at_exact_grace_boundary_alerts_once_with_sanitized_failure(self):
         order_id = f"ORD01POSTFAILG{uuid.uuid4().hex[:6].upper()}"
         order, variant, attempt, payload, window_end = (
             self._prepare_post_approval_boundary(order_id)
@@ -1981,32 +1994,39 @@ class PaymentWebhookTests(PaymentAPITestBase):
             )
             self.assertEqual(attempt.post_approval_checked_at, exact_now)
             self.assertIsNone(attempt.post_approval_next_check_at)
-            self.assertIsNone(attempt.post_approval_alerted_at)
+            self.assertEqual(attempt.post_approval_alerted_at, exact_now)
             self.assertEqual(
                 len([c for c in self.gateway.calls if c[0] == "get"]), 1
             )
-
-            alerted = reconcile_pending_payments(
-                now=exact_now + timedelta(seconds=1)
-            )
-            self.assertEqual(alerted["post_approval_checked"], 0)
-            attempt.refresh_from_db()
-            self.assertIsNotNone(attempt.post_approval_alerted_at)
-            self.assertIsNone(attempt.post_approval_next_check_at)
             incident = PaymentIncident.objects.get(
                 order=order,
                 kind="post_approval_reconciliation_exhausted",
             )
             self.assertEqual(incident.detail_code, "provider_http_503")
+            self.assertEqual(
+                incident.evidence.get("failure_code"), "provider_http_503"
+            )
+            self.assertEqual(incident.evidence.get("source"), "post_approval")
             self.assertNotIn("secret", json.dumps(incident.evidence))
+
+            repeated = reconcile_pending_payments(
+                now=exact_now + timedelta(seconds=1)
+            )
+            self.assertEqual(repeated["post_approval_checked"], 0)
+            attempt.refresh_from_db()
+            self.assertEqual(attempt.post_approval_failures, 1)
+            self.assertEqual(
+                attempt.post_approval_last_error, "provider_http_503"
+            )
+            self.assertEqual(attempt.post_approval_alerted_at, exact_now)
             self.assertEqual(
                 len([c for c in self.gateway.calls if c[0] == "get"]), 1
             )
 
-            repeated = reconcile_pending_payments(
+            later = reconcile_pending_payments(
                 now=exact_now + timedelta(hours=1)
             )
-            self.assertEqual(repeated["post_approval_checked"], 0)
+            self.assertEqual(later["post_approval_checked"], 0)
             self.assertEqual(
                 len([c for c in self.gateway.calls if c[0] == "get"]), 1
             )
@@ -2066,7 +2086,7 @@ class PaymentWebhookTests(PaymentAPITestBase):
         )
         self.assertEqual(Variant.objects.get(pk=variant.pk).stock_quantity, 2)
 
-    def test_post_approval_failure_during_grace_alerts_on_next_tick_without_retry_loop(self):
+    def test_post_approval_failure_within_grace_schedules_retry_and_recovers(self):
         order_id = f"ORD01POSTGRFAIL{uuid.uuid4().hex[:6].upper()}"
         order, variant, attempt, payload, window_end = (
             self._prepare_post_approval_boundary(order_id)
@@ -2074,7 +2094,8 @@ class PaymentWebhookTests(PaymentAPITestBase):
         self.gateway.get_handler = ProviderResponse(
             503, {"message": "do-not-leak-secret"}
         )
-        late_now = window_end + timedelta(seconds=30)
+        failed_at = window_end + timedelta(seconds=30)
+        retry_at = window_end + timedelta(seconds=90)
         with self.settings(
             PAYMENTS_POST_APPROVAL_RECONCILE_WINDOW_DAYS=1,
             PAYMENTS_POST_APPROVAL_RECONCILE_INTERVAL_SECONDS=1200,
@@ -2083,7 +2104,7 @@ class PaymentWebhookTests(PaymentAPITestBase):
             PAYMENTS_POST_APPROVAL_RETRY_BASE_SECONDS=60,
             PAYMENTS_POST_APPROVAL_RETRY_MAX_SECONDS=300,
         ):
-            failed = reconcile_pending_payments(now=late_now)
+            failed = reconcile_pending_payments(now=failed_at)
             self.assertEqual(failed["post_approval_checked"], 1)
             attempt.refresh_from_db()
             self.assertEqual(attempt.post_approval_checks, 60)
@@ -2091,7 +2112,232 @@ class PaymentWebhookTests(PaymentAPITestBase):
             self.assertEqual(
                 attempt.post_approval_last_error, "provider_http_503"
             )
-            self.assertEqual(attempt.post_approval_checked_at, late_now)
+            self.assertEqual(attempt.post_approval_checked_at, failed_at)
+            self.assertEqual(attempt.post_approval_next_check_at, retry_at)
+            self.assertIsNone(attempt.post_approval_alerted_at)
+            self.assertFalse(
+                PaymentIncident.objects.filter(
+                    order=order,
+                    kind="post_approval_reconciliation_exhausted",
+                ).exists()
+            )
+            self.assertEqual(
+                len([c for c in self.gateway.calls if c[0] == "get"]), 1
+            )
+
+            not_due = reconcile_pending_payments(
+                now=window_end + timedelta(seconds=60)
+            )
+            self.assertEqual(not_due["post_approval_checked"], 0)
+            attempt.refresh_from_db()
+            self.assertEqual(attempt.post_approval_checks, 60)
+            self.assertEqual(attempt.post_approval_failures, 1)
+            self.assertEqual(
+                attempt.post_approval_last_error, "provider_http_503"
+            )
+            self.assertEqual(attempt.post_approval_checked_at, failed_at)
+            self.assertEqual(attempt.post_approval_next_check_at, retry_at)
+            self.assertIsNone(attempt.post_approval_alerted_at)
+            self.assertEqual(
+                len([c for c in self.gateway.calls if c[0] == "get"]), 1
+            )
+            self.assertEqual(
+                PaymentIncident.objects.filter(
+                    order=order,
+                    kind="post_approval_reconciliation_exhausted",
+                ).count(),
+                0,
+            )
+
+            self.gateway.get_handler = lambda key: provider_order(
+                payload, order_id=order_id
+            )
+            recovered = reconcile_pending_payments(now=retry_at)
+            self.assertEqual(recovered["post_approval_checked"], 1)
+            attempt.refresh_from_db()
+            self.assertEqual(attempt.post_approval_checks, 61)
+            self.assertEqual(attempt.post_approval_failures, 0)
+            self.assertEqual(attempt.post_approval_last_error, "")
+            self.assertEqual(attempt.post_approval_checked_at, retry_at)
+            self.assertIsNone(attempt.post_approval_next_check_at)
+            self.assertIsNone(attempt.post_approval_alerted_at)
+            self.assertEqual(
+                len([c for c in self.gateway.calls if c[0] == "get"]), 2
+            )
+            self.assertEqual(self.gateway.create_count, 1)
+            self.assertEqual(
+                PaymentIncident.objects.filter(
+                    order=order,
+                    kind="post_approval_reconciliation_exhausted",
+                ).count(),
+                0,
+            )
+
+            repeated = reconcile_pending_payments(
+                now=window_end + timedelta(seconds=301)
+            )
+            self.assertEqual(repeated["post_approval_checked"], 0)
+            self.assertEqual(
+                len([c for c in self.gateway.calls if c[0] == "get"]), 2
+            )
+            self.assertEqual(self.gateway.create_count, 1)
+            self.assertEqual(
+                PaymentIncident.objects.filter(
+                    order=order,
+                    kind="post_approval_reconciliation_exhausted",
+                ).count(),
+                0,
+            )
+        order.refresh_from_db()
+        self.assertEqual(order.status, Order.Status.PAID)
+        self.assertEqual(
+            StockMovement.objects.filter(variant_id=variant.pk).count(), 1
+        )
+        self.assertEqual(Variant.objects.get(pk=variant.pk).stock_quantity, 2)
+        self.assertEqual(
+            StockReservation.objects.get(order=order).status, "consumed"
+        )
+
+    def test_post_approval_failure_retries_at_deadline_and_recovers(self):
+        order_id = f"ORD01POSTDEADL{uuid.uuid4().hex[:6].upper()}"
+        order, variant, attempt, payload, window_end = (
+            self._prepare_post_approval_boundary(order_id)
+        )
+        self.gateway.get_handler = ProviderResponse(
+            503, {"message": "do-not-leak-secret"}
+        )
+        first_failure = window_end + timedelta(seconds=30)
+        second_failure = window_end + timedelta(seconds=90)
+        third_failure = window_end + timedelta(seconds=210)
+        deadline = window_end + timedelta(seconds=300)
+        with self.settings(
+            PAYMENTS_POST_APPROVAL_RECONCILE_WINDOW_DAYS=1,
+            PAYMENTS_POST_APPROVAL_RECONCILE_INTERVAL_SECONDS=1200,
+            PAYMENTS_POST_APPROVAL_RECONCILE_MAX_CHECKS=73,
+            PAYMENTS_POST_APPROVAL_RECONCILE_GRACE_SECONDS=300,
+            PAYMENTS_POST_APPROVAL_RETRY_BASE_SECONDS=60,
+            PAYMENTS_POST_APPROVAL_RETRY_MAX_SECONDS=300,
+        ):
+            for index, at, expected_failures, expected_next in (
+                (1, first_failure, 1, second_failure),
+                (2, second_failure, 2, third_failure),
+                (3, third_failure, 3, deadline),
+            ):
+                result = reconcile_pending_payments(now=at)
+                self.assertEqual(
+                    result["post_approval_checked"], 1, index
+                )
+                attempt.refresh_from_db()
+                self.assertEqual(
+                    attempt.post_approval_failures, expected_failures
+                )
+                self.assertEqual(
+                    attempt.post_approval_checks, 60
+                )
+                self.assertEqual(
+                    attempt.post_approval_last_error,
+                    "provider_http_503",
+                )
+                self.assertEqual(attempt.post_approval_checked_at, at)
+                self.assertEqual(
+                    attempt.post_approval_next_check_at, expected_next
+                )
+                self.assertIsNone(attempt.post_approval_alerted_at)
+                self.assertEqual(
+                    len([c for c in self.gateway.calls if c[0] == "get"]),
+                    index,
+                )
+            self.assertEqual(
+                PaymentIncident.objects.filter(
+                    order=order,
+                    kind="post_approval_reconciliation_exhausted",
+                ).count(),
+                0,
+            )
+
+            self.gateway.get_handler = lambda key: provider_order(
+                payload, order_id=order_id
+            )
+            recovered = reconcile_pending_payments(now=deadline)
+            self.assertEqual(recovered["post_approval_checked"], 1)
+            attempt.refresh_from_db()
+            self.assertEqual(attempt.post_approval_checks, 61)
+            self.assertEqual(attempt.post_approval_failures, 0)
+            self.assertEqual(attempt.post_approval_last_error, "")
+            self.assertEqual(attempt.post_approval_checked_at, deadline)
+            self.assertIsNone(attempt.post_approval_next_check_at)
+            self.assertIsNone(attempt.post_approval_alerted_at)
+            self.assertEqual(
+                len([c for c in self.gateway.calls if c[0] == "get"]), 4
+            )
+            self.assertEqual(self.gateway.create_count, 1)
+            self.assertEqual(
+                PaymentIncident.objects.filter(
+                    order=order,
+                    kind="post_approval_reconciliation_exhausted",
+                ).count(),
+                0,
+            )
+
+            repeated = reconcile_pending_payments(
+                now=deadline + timedelta(seconds=1)
+            )
+            self.assertEqual(repeated["post_approval_checked"], 0)
+            self.assertEqual(
+                len([c for c in self.gateway.calls if c[0] == "get"]), 4
+            )
+        order.refresh_from_db()
+        self.assertEqual(order.status, Order.Status.PAID)
+        self.assertEqual(
+            StockMovement.objects.filter(variant_id=variant.pk).count(), 1
+        )
+        self.assertEqual(Variant.objects.get(pk=variant.pk).stock_quantity, 2)
+        self.assertEqual(
+            StockReservation.objects.get(order=order).status, "consumed"
+        )
+
+    def test_post_approval_completed_final_observation_ignores_late_failure(self):
+        from payments import services as payment_services
+
+        order_id = f"ORD01POSTLATEF{uuid.uuid4().hex[:6].upper()}"
+        order, variant, attempt, payload, window_end = (
+            self._prepare_post_approval_boundary(order_id)
+        )
+        self.gateway.get_handler = lambda key: provider_order(
+            payload, order_id=order_id
+        )
+        deadline = window_end + timedelta(seconds=300)
+        with self.settings(
+            PAYMENTS_POST_APPROVAL_RECONCILE_WINDOW_DAYS=1,
+            PAYMENTS_POST_APPROVAL_RECONCILE_INTERVAL_SECONDS=1200,
+            PAYMENTS_POST_APPROVAL_RECONCILE_MAX_CHECKS=73,
+            PAYMENTS_POST_APPROVAL_RECONCILE_GRACE_SECONDS=300,
+            PAYMENTS_POST_APPROVAL_RETRY_BASE_SECONDS=60,
+            PAYMENTS_POST_APPROVAL_RETRY_MAX_SECONDS=300,
+        ):
+            result = reconcile_pending_payments(now=deadline)
+            self.assertEqual(result["post_approval_checked"], 1)
+            attempt.refresh_from_db()
+            self.assertEqual(attempt.post_approval_checks, 61)
+            self.assertEqual(attempt.post_approval_failures, 0)
+            self.assertEqual(attempt.post_approval_checked_at, deadline)
+            self.assertIsNone(attempt.post_approval_next_check_at)
+            self.assertIsNone(attempt.post_approval_alerted_at)
+
+            self.assertFalse(
+                payment_services._record_post_approval_failure(
+                    attempt.pk,
+                    "provider_http_503",
+                    now=deadline,
+                    max_checks=73,
+                    window_days=1,
+                )
+            )
+            attempt.refresh_from_db()
+            self.assertEqual(attempt.post_approval_checks, 61)
+            self.assertEqual(attempt.post_approval_failures, 0)
+            self.assertEqual(attempt.post_approval_last_error, "")
+            self.assertEqual(attempt.post_approval_checked_at, deadline)
             self.assertIsNone(attempt.post_approval_next_check_at)
             self.assertIsNone(attempt.post_approval_alerted_at)
             self.assertFalse(
@@ -2100,32 +2346,120 @@ class PaymentWebhookTests(PaymentAPITestBase):
                     kind="post_approval_reconciliation_exhausted",
                 ).exists()
             )
+        order.refresh_from_db()
+        self.assertEqual(order.status, Order.Status.PAID)
+        self.assertEqual(
+            StockMovement.objects.filter(variant_id=variant.pk).count(), 1
+        )
+        self.assertEqual(Variant.objects.get(pk=variant.pk).stock_quantity, 2)
 
-            alerted = reconcile_pending_payments(
-                now=late_now + timedelta(seconds=60)
+    def test_post_approval_completed_final_observation_ignores_duplicate_success(self):
+        from payments import services as payment_services
+
+        order_id = f"ORD01POSTLATES{uuid.uuid4().hex[:6].upper()}"
+        _order, _variant, attempt, payload, window_end = (
+            self._prepare_post_approval_boundary(order_id)
+        )
+        self.gateway.get_handler = lambda key: provider_order(
+            payload, order_id=order_id
+        )
+        deadline = window_end + timedelta(seconds=300)
+        with self.settings(
+            PAYMENTS_POST_APPROVAL_RECONCILE_WINDOW_DAYS=1,
+            PAYMENTS_POST_APPROVAL_RECONCILE_INTERVAL_SECONDS=1200,
+            PAYMENTS_POST_APPROVAL_RECONCILE_MAX_CHECKS=73,
+            PAYMENTS_POST_APPROVAL_RECONCILE_GRACE_SECONDS=300,
+            PAYMENTS_POST_APPROVAL_RETRY_BASE_SECONDS=60,
+            PAYMENTS_POST_APPROVAL_RETRY_MAX_SECONDS=300,
+        ):
+            result = reconcile_pending_payments(now=deadline)
+            self.assertEqual(result["post_approval_checked"], 1)
+            attempt.refresh_from_db()
+            self.assertEqual(attempt.post_approval_checks, 61)
+            self.assertFalse(
+                payment_services._record_post_approval_success(
+                    attempt.pk,
+                    now=deadline,
+                    interval=1200,
+                    window_days=1,
+                    max_checks=73,
+                    required_checks=73,
+                )
             )
+            attempt.refresh_from_db()
+            self.assertEqual(attempt.post_approval_checks, 61)
+            self.assertEqual(attempt.post_approval_failures, 0)
+            self.assertEqual(attempt.post_approval_checked_at, deadline)
+            self.assertIsNone(attempt.post_approval_next_check_at)
+            self.assertIsNone(attempt.post_approval_alerted_at)
+
+    def test_post_approval_failure_without_ticks_until_after_grace_alerts_once(self):
+        order_id = f"ORD01POSTSILENT{uuid.uuid4().hex[:6].upper()}"
+        order, variant, attempt, payload, window_end = (
+            self._prepare_post_approval_boundary(order_id)
+        )
+        self.gateway.get_handler = ProviderResponse(
+            503, {"message": "do-not-leak-secret"}
+        )
+        failed_at = window_end + timedelta(seconds=30)
+        late_now = window_end + timedelta(seconds=301)
+        with self.settings(
+            PAYMENTS_POST_APPROVAL_RECONCILE_WINDOW_DAYS=1,
+            PAYMENTS_POST_APPROVAL_RECONCILE_INTERVAL_SECONDS=1200,
+            PAYMENTS_POST_APPROVAL_RECONCILE_MAX_CHECKS=73,
+            PAYMENTS_POST_APPROVAL_RECONCILE_GRACE_SECONDS=300,
+            PAYMENTS_POST_APPROVAL_RETRY_BASE_SECONDS=60,
+            PAYMENTS_POST_APPROVAL_RETRY_MAX_SECONDS=300,
+        ):
+            failed = reconcile_pending_payments(now=failed_at)
+            self.assertEqual(failed["post_approval_checked"], 1)
+            attempt.refresh_from_db()
+            self.assertEqual(attempt.post_approval_failures, 1)
+            self.assertEqual(
+                attempt.post_approval_last_error, "provider_http_503"
+            )
+            self.assertEqual(
+                attempt.post_approval_next_check_at,
+                failed_at + timedelta(seconds=60),
+            )
+            self.assertIsNone(attempt.post_approval_alerted_at)
+
+            alerted = reconcile_pending_payments(now=late_now)
             self.assertEqual(alerted["post_approval_checked"], 0)
             attempt.refresh_from_db()
-            self.assertIsNotNone(attempt.post_approval_alerted_at)
+            self.assertEqual(attempt.post_approval_checks, 60)
+            self.assertEqual(attempt.post_approval_failures, 1)
+            self.assertEqual(
+                attempt.post_approval_last_error, "provider_http_503"
+            )
+            self.assertEqual(attempt.post_approval_checked_at, failed_at)
             self.assertIsNone(attempt.post_approval_next_check_at)
+            self.assertEqual(attempt.post_approval_alerted_at, late_now)
+            self.assertEqual(
+                len([c for c in self.gateway.calls if c[0] == "get"]), 1
+            )
             incident = PaymentIncident.objects.get(
                 order=order,
                 kind="post_approval_reconciliation_exhausted",
             )
             self.assertEqual(incident.detail_code, "provider_http_503")
+            self.assertEqual(
+                incident.evidence.get("failure_code"), "provider_http_503"
+            )
+            self.assertEqual(incident.evidence.get("source"), "post_approval")
             self.assertNotIn("secret", json.dumps(incident.evidence))
-            get_calls = [
-                call for call in self.gateway.calls if call[0] == "get"
-            ]
-            self.assertEqual(len(get_calls), 1)
 
             repeated = reconcile_pending_payments(
                 now=late_now + timedelta(hours=1)
             )
             self.assertEqual(repeated["post_approval_checked"], 0)
+            attempt.refresh_from_db()
+            self.assertEqual(attempt.post_approval_failures, 1)
             self.assertEqual(
-                len([call for call in self.gateway.calls if call[0] == "get"]),
-                1,
+                attempt.post_approval_last_error, "provider_http_503"
+            )
+            self.assertEqual(
+                len([c for c in self.gateway.calls if c[0] == "get"]), 1
             )
             self.assertEqual(
                 PaymentIncident.objects.filter(
@@ -2140,6 +2474,9 @@ class PaymentWebhookTests(PaymentAPITestBase):
             StockMovement.objects.filter(variant_id=variant.pk).count(), 1
         )
         self.assertEqual(Variant.objects.get(pk=variant.pk).stock_quantity, 2)
+        self.assertEqual(
+            StockReservation.objects.get(order=order).status, "consumed"
+        )
 
     @unittest.skipUnless(
         connection.vendor == "postgresql",

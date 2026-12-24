@@ -3722,6 +3722,17 @@ def _alert_post_approval_configuration(
     )
 
 
+def _post_approval_coverage_complete(locked, window_end):
+    return bool(
+        window_end is not None
+        and locked.post_approval_checks > 0
+        and locked.post_approval_failures == 0
+        and locked.post_approval_checked_at is not None
+        and locked.post_approval_checked_at >= window_end
+        and locked.post_approval_next_check_at is None
+    )
+
+
 def _record_post_approval_success(
     attempt_id,
     *,
@@ -3741,6 +3752,13 @@ def _record_post_approval_success(
             or locked.post_approval_alerted_at is not None
         ):
             return False
+        window_end = (
+            locked.approved_at + timedelta(days=window_days)
+            if locked.approved_at is not None
+            else None
+        )
+        if _post_approval_coverage_complete(locked, window_end):
+            return False
         if locked.post_approval_checks >= capacity:
             _alert_post_approval_configuration(
                 order,
@@ -3753,11 +3771,6 @@ def _record_post_approval_success(
         locked.post_approval_failures = 0
         locked.post_approval_last_error = ""
         locked.post_approval_checked_at = now
-        window_end = (
-            locked.approved_at + timedelta(days=window_days)
-            if locked.approved_at is not None
-            else None
-        )
         next_check_at = now + timedelta(seconds=interval)
         if window_end is not None and (
             now >= window_end or next_check_at >= window_end
@@ -3824,6 +3837,13 @@ def _record_post_approval_failure(
             return False
         if locked.post_approval_alerted_at is not None:
             return False
+        window_end = (
+            locked.approved_at + timedelta(days=window_days)
+            if locked.approved_at is not None
+            else None
+        )
+        if _post_approval_coverage_complete(locked, window_end):
+            return False
         if locked.post_approval_failures >= capacity:
             _alert_post_approval_configuration(
                 order,
@@ -3835,7 +3855,19 @@ def _record_post_approval_failure(
         locked.post_approval_failures += 1
         locked.post_approval_last_error = clean_code
         locked.post_approval_checked_at = now
-        if locked.post_approval_failures >= max_checks:
+        deadline = (
+            window_end
+            + timedelta(seconds=_post_approval_grace_seconds())
+            if window_end is not None
+            else None
+        )
+        # A failed GET inside grace still has a retry due (capped at the
+        # inclusive deadline). Once the deadline itself fails, coverage is
+        # exhausted and the incident is created in this same transaction.
+        if (
+            locked.post_approval_failures >= max_checks
+            or (deadline is not None and now >= deadline)
+        ):
             locked.post_approval_next_check_at = None
             locked.post_approval_alerted_at = now
             locked.save(
@@ -3860,18 +3892,13 @@ def _record_post_approval_failure(
                 now=now,
             )
             return True
-        window_end = (
-            locked.approved_at + timedelta(days=window_days)
-            if locked.approved_at is not None
-            else None
-        )
         next_check_at = now + timedelta(
             seconds=_post_approval_retry_delay_seconds(
                 locked.post_approval_failures
             )
         )
-        if window_end is not None and next_check_at > window_end:
-            next_check_at = window_end if now < window_end else None
+        if deadline is not None and next_check_at > deadline:
+            next_check_at = deadline
         locked.post_approval_next_check_at = next_check_at
         locked.save(
             update_fields=[
@@ -3897,10 +3924,14 @@ def _alert_post_approval_window_gaps(
     required_checks,
 ):
     config_inconsistent = max_checks < required_checks
+    window_delta = timedelta(days=window_days)
+    grace_cutoff = window_cutoff - timedelta(seconds=grace_seconds)
+    # Failures during grace still have a retry due (capped at the inclusive
+    # deadline); only past it is the uncovered window an incident.
     queryset = PaymentAttempt.objects.select_related("order").filter(
         status=PaymentAttempt.Status.APPROVED,
         order__status=Order.Status.PAID,
-        approved_at__lt=window_cutoff,
+        approved_at__lt=grace_cutoff,
         post_approval_alerted_at__isnull=True,
     )
     if config_inconsistent:
@@ -3921,7 +3952,7 @@ def _alert_post_approval_window_gaps(
                 or order.status != Order.Status.PAID
                 or locked.post_approval_alerted_at is not None
                 or locked.approved_at is None
-                or locked.approved_at >= window_cutoff
+                or locked.approved_at >= grace_cutoff
             ):
                 continue
             if locked.post_approval_failures > 0:
@@ -3957,8 +3988,6 @@ def _alert_post_approval_window_gaps(
             )
             alerted += 1
 
-    window_delta = timedelta(days=window_days)
-    grace_cutoff = window_cutoff - timedelta(seconds=grace_seconds)
     # The exact grace boundary is still eligible for a final observation;
     # alert a coverage gap only once the window+grace deadline has passed.
     gap_attempts = list(
