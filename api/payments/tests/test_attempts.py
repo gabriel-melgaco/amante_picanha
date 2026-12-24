@@ -1197,3 +1197,56 @@ class PaymentAttemptAPITests(PaymentAPITestBase):
         self.assertEqual(recovery["attempt"]["attempt_id"], pending_id)
         self.assertEqual(recovery["attempt"]["status"], "pending")
         self.assertNotIn("qr_code", json.dumps(recovery))
+
+    def test_card_attempt_recovery_does_not_expose_or_persist_sensitive_payment_data(self):
+        order, _listing, _variant, _quote = self.make_payment_order()
+        token = "s" * 32
+        self.gateway.create_handler = lambda payload, key: challenge_order(
+            payload, order_id="ORD01RECOVERYSAFE1"
+        )
+        payload = self.attempt_payload(
+            "card",
+            installments=2,
+            token=token,
+            operation_id=str(uuid.uuid4()),
+        )
+        created = self.post_attempt(order.pk, payload)
+        self.assertEqual(created.status_code, 201, created.content.decode())
+        created_text = created.content.decode()
+        for secret in (token, "card_token", "device_id", "cvv", "pan"):
+            self.assertNotIn(secret, created_text)
+        attempt_rows = json.dumps(
+            list(PaymentAttempt.objects.values()), default=str
+        )
+        for secret in (token, "device_id", "cvv", "pan"):
+            self.assertNotIn(secret, attempt_rows)
+        recovery_response = self.client.get(
+            self._recovery_url(order.pk, payload["operation_id"])
+        )
+        self.assertEqual(
+            recovery_response.status_code, 200,
+            recovery_response.content.decode(),
+        )
+        recovery = recovery_response.json()["recovery"]
+        self.assertEqual(
+            set(recovery),
+            {
+                "order_id",
+                "operation_id",
+                "state",
+                "attempt",
+                "retry_after_seconds",
+            },
+        )
+        serialized = json.dumps(recovery)
+        for forbidden in (
+            token,
+            "card_token",
+            "device_id",
+            "cvv",
+            "pan",
+            "qr_code",
+            "challenge_url",
+        ):
+            self.assertNotIn(forbidden, serialized)
+        self.assertEqual(self.gateway.create_count, 1)

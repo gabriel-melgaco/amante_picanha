@@ -551,21 +551,11 @@ export default function OrderPayment({
       return
     }
     const stored = readActiveStoredIntent(intentKey)
-    if (
-      stored
-      && order.payment?.attempt_id
-      && String(stored.base_attempt_id || '') !== String(order.payment.attempt_id)
-    ) {
-      // The authorized order state now points to a newer server attempt.
-      clearPendingIntent()
-      return
-    }
     pendingIntentRef.current = stored
-    setPendingIntent(stored)
+    if (mounted.current) setPendingIntent(stored)
   }, [
     intentKey,
     order.status,
-    order.payment?.attempt_id,
     clearPendingIntent,
   ])
 
@@ -579,17 +569,35 @@ export default function OrderPayment({
         return
       }
       const stored = readActiveStoredIntent(intentKey)
+      const previous = pendingIntentRef.current
       pendingIntentRef.current = stored
-      if (!stored) setRecoveryMessage('')
+      if (
+        !stored
+        || previous?.operation_id !== stored.operation_id
+      ) {
+        setRecoveryMessage('')
+      }
       if (mounted.current) setPendingIntent(stored)
     }
     window.addEventListener('storage', handleStorage)
     return () => window.removeEventListener('storage', handleStorage)
   }, [intentKey])
 
+  const isOperationActive = useCallback(target => {
+    if (!target) return false
+    const active = readActiveStoredIntent(intentKey)
+    const current = active || pendingIntentRef.current
+    return Boolean(
+      current
+      && current.operation_id === target.operation_id
+      && String(current.order_id) === String(orderId)
+      && String(target.order_id) === String(orderId),
+    )
+  }, [intentKey, orderId])
+
   const requestAttemptDetail = useCallback(async (
     attemptId,
-    { signal, showErrors = false } = {},
+    { signal, showErrors = false, isCurrent, apply = true } = {},
   ) => {
     if (!attemptId) return undefined
     const seq = ++attemptSeqRef.current
@@ -601,6 +609,16 @@ export default function OrderPayment({
     }
     if (!mounted.current || signal?.aborted) return undefined
     if (seq !== attemptSeqRef.current) return undefined
+    if (isCurrent) {
+      let current = false
+      try {
+        current = Boolean(isCurrent())
+      } catch {
+        current = false
+      }
+      if (!current) return undefined
+    }
+    if (!apply) return result
     if (result.kind === 'ok') {
       setAttempt(result.attempt)
       if (result.attempt.status === 'approved') {
@@ -637,14 +655,7 @@ export default function OrderPayment({
       ]
       for (const target of targets) {
         if (!mounted.current) return
-        const activeBefore = (
-          readActiveStoredIntent(intentKey) || pendingIntentRef.current
-        )
-        if (
-          !activeBefore
-          || activeBefore.operation_id !== target.operation_id
-          || activeBefore.order_id !== orderId
-        ) {
+        if (!isOperationActive(target)) {
           if (target.operation_id === current.operation_id) return
           continue
         }
@@ -658,14 +669,7 @@ export default function OrderPayment({
           result = { kind: 'network', status: 0 }
         }
         if (!mounted.current) return
-        const activeAfter = (
-          readActiveStoredIntent(intentKey) || pendingIntentRef.current
-        )
-        if (
-          !activeAfter
-          || activeAfter.operation_id !== target.operation_id
-          || activeAfter.order_id !== orderId
-        ) {
+        if (!isOperationActive(target)) {
           // Discard a response for an operation that is no longer active;
           // it must never clear another tab's persisted intent.
           return
@@ -683,7 +687,7 @@ export default function OrderPayment({
         const { recovery } = result
         if (
           recovery.operation_id !== target.operation_id
-          || recovery.order_id !== orderId
+          || String(recovery.order_id) !== String(orderId)
         ) {
           setRecoveryMessage(
             'Não foi possível confirmar a operação original. Não gere outra cobrança; consulte novamente.',
@@ -691,9 +695,10 @@ export default function OrderPayment({
           return
         }
         if (recovery.state === 'absence_confirmed') {
+          if (!isOperationActive(target)) return
           clearPendingIntent(target)
-          if (readActiveStoredIntent(intentKey)) {
-            const next = readActiveStoredIntent(intentKey)
+          const next = readActiveStoredIntent(intentKey)
+          if (next) {
             pendingIntentRef.current = next
             if (mounted.current) setPendingIntent(next)
             setRecoveryMessage('')
@@ -707,6 +712,7 @@ export default function OrderPayment({
           return
         }
         if (recovery.state === 'order_not_payable') {
+          if (!isOperationActive(target)) return
           clearPendingIntent(target)
           setActionError('')
           onOrderRefresh?.()
@@ -720,14 +726,24 @@ export default function OrderPayment({
             three_ds: null,
             sync_error: '',
           }
-          clearPendingIntent(target)
-          setActionError('')
-          setAttempt(found)
-          const detailAttempt = await requestAttemptDetail(
+          const detailResult = await requestAttemptDetail(
             recovery.attempt.attempt_id,
+            {
+              apply: false,
+              isCurrent: () => isOperationActive(target),
+            },
           )
           if (!mounted.current) return
-          if (detailAttempt === null) {
+          if (!isOperationActive(target)) return
+          if (detailResult === undefined) return
+          clearPendingIntent(target)
+          setActionError('')
+          if (detailResult.kind === 'ok') {
+            setAttempt(detailResult.attempt)
+            if (detailResult.attempt.status === 'declined') {
+              setBrickEpoch(value => value + 1)
+            }
+          } else {
             setAttempt(found)
           }
           onOrderRefresh?.()

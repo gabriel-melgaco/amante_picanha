@@ -3,6 +3,7 @@ import os
 import sys
 
 from celery import Celery
+from celery.signals import beat_init
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 
@@ -11,6 +12,13 @@ os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'config.settings')
 app = Celery('config')
 app.config_from_object('django.conf:settings', namespace='CELERY')
 app.autodiscover_tasks()
+
+
+@beat_init.connect
+def _attach_beat_snapshot_observer(sender=None, **kwargs):
+    from config.beat_snapshot import attach_beat_snapshot_observer
+
+    attach_beat_snapshot_observer(sender)
 
 
 def require_broker_url(broker_url=None, *, testing=None):

@@ -361,34 +361,57 @@ O comando é `python3 deploy/release.py` (workflow) e ele executa:
    segunda execução sequencial sem pendências, não um migrador concorrente.
    Todos os comandos de inspeção sobrescrevem o entrypoint justamente para não
    migrar por acidente.
-7. **Publicação em ordem**: recria `api` e espera HTTP real em
+7. **Publicação em ordem**: recria `api` e espera health `healthy` + HTTP real em
    `127.0.0.1:8000` (401 JSON com a flag ligada, ou 503 JSON esperado com ela
-   desligada), `migrate --check` e a rota de clientes; recria
-   `celery-worker` e espera `inspect ping` respondendo (`pong`) e as tarefas de
-   pagamento registradas (`inspect registered`); recria `celery-beat` e espera
-   o pid vivo e a agenda efetiva do `DatabaseScheduler` contendo os
-   agendamentos de pagamento no banco; só então recria `web`, para o Nginx
-   resolver o novo IP de `api`, e espera a SPA.
-8. **Gates pós-publicação**: label/imagem dos containers em execução
+   desligada), `migrate --check` e a rota de clientes; recria `celery-worker` e
+   espera health `healthy`, `celery -A config inspect ping`/`registered`
+   direcionados ao hostname do próprio container (`--destination
+   celery@<hostname> --json`) respondendo pelo worker-alvo com `pong` e as
+   tarefas de pagamento registradas; recria `celery-beat` e espera health
+   `healthy`, pidfile vivo, linhas `PeriodicTask` presentes e configuradas
+   (nome/tarefa/intervalo/habilitação/args/kwargs) e o snapshot da agenda
+   efetivamente carregada pelo processo do beat em execução; só então recria o
+   `web`, para o Nginx resolver o novo IP de `api`, e espera health + SPA.
+8. **Gates pós-publicação**: imagem/label/health dos containers em execução
    (`api`, `web`, `celery-worker`, `celery-beat`), ping/tarefas registradas do
-   worker, agenda efetiva do beat, migrations `clients` 0001–0003,
-   tabelas/constraints/triggers/funções, e HTTP pelo Nginx (`/api/clients/me/`,
-   `/api/accounts/csrf/`, `/api/auth/browser/v1/config` e `/`). O estado só é
-   gravado após todos passarem.
+   worker-alvo, configuração e agenda efetiva do beat, migrations `clients`
+   0001–0003, tabelas/constraints/triggers/funções, e HTTP pelo Nginx
+   (`/api/clients/me/`, `/api/accounts/csrf/`, `/api/auth/browser/v1/config` e
+   `/`). O estado só é gravado após todos passarem.
 
 Task registrada no worker e tarefa realmente agendada no beat são verificadas
-separadamente: o worker precisa reconhecer as tasks no registry da instância em
-execução, e o beat precisa ter as linhas habilitadas no
-`django_celery_beat.PeriodicTask` sincronizadas pelo scheduler de banco. Uma
-tag/label correta da API não prova readiness de worker ou beat.
+separadamente: o worker precisa responder pelo node-name do container em
+execução (resposta de outro worker no broadcast é rejeitada), e o beat precisa
+ter a linha `PeriodicTask` configurada e a agenda efetiva carregada pelo
+`scheduler` em execução. O processo do beat grava um snapshot da agenda via
+`config.beat_snapshot` no `beat_init` e a cada tick; a checagem compara esse
+snapshot com o pidfile/processo vivo, não apenas com o banco. O script não
+confia em `inspect ping`/`registered` sem destino nem em linhas do banco para
+proclamar o beat agendado. Uma tag/label correta da API não prova readiness de
+worker ou beat.
+
+Cada recriação de `api`, `web`, `celery-worker` ou `celery-beat` é registrada
+como tentativa **antes** do `compose up`; se o comando falhar depois de trocar
+o container, o estado real é inspecionado e o serviço entra no rollback. Se a
+API foi recriada ou revertida e o `web` ainda não foi publicado (ou foi
+revertido antes da API), o proxy é recriado com a imagem anterior do `web` e
+verificado por `/api/clients/me/` pelo Nginx, mesmo que `web` não estivesse na
+lista original de substituídos; `db`, `redis`, `minio` e `cloudflared` não são
+recriados. Após qualquer rollback, as tags `:local` são realinhadas às imagens
+efetivas dos containers primários.
 
 Se a publicação falhar depois de substituir algum serviço, o release tenta
-reverter **por serviço** os containers já recriados para a tag de rollback
-anterior e registra `services_rolled_back`/`rollback_failed` em
-`last-failure.json` e no resumo. Migrations já aplicadas não são revertidas por
-rollback de imagem; o relatório separa `migration` de `image_rollback`.
-Serviços não substituídos (`db`, `redis`, `minio`, `cloudflared`) não são
-recriados.
+reverter **por serviço** os containers já recriados (ou afetados por um `up`
+que falhou após trocar o container) para a tag de rollback anterior e registra
+`services_attempted`, `services_replaced`, `services_rolled_back`,
+`rollback_failed`, `rollback_warnings`, `proxy_refreshed`,
+`proxy_refresh_error` e `service_states` (container/status/health/imagem real
+de cada serviço) em `last-failure.json` e no resumo. Se algum serviço não
+voltar à imagem anterior, o relatório é `partial` com o estado efetivo de cada
+serviço; as tags `:local` são realinhadas às imagens efetivas. Migrations já
+aplicadas não são revertidas por rollback de imagem; o relatório separa
+`migration` de `image_rollback`. Serviços não substituídos (`db`, `redis`,
+`minio`, `cloudflared`) não são recriados.
 
 O projeto Compose é fixado com `--project-name amante_picanha`, o env-file é o
 `~/amante_picanha/.env` existente e o compose vem do checkout exato. Volumes,
@@ -414,7 +437,10 @@ de `web:80`.
   `amante-picanha-web:rollback-web-*`, além das tags imutáveis `:git-<SHA>`.
 - O estado de sucesso registra `runtime_services` (`api`, `web`,
   `celery-worker`, `celery-beat`), as imagens/versões anteriores por serviço e
-  as listas `worker_tasks`/`beat_tasks`.
+  as listas `worker_tasks`/`beat_tasks`; o beat grava em
+  `/tmp/celerybeat-effective-schedule.json` (ou
+  `CELERY_BEAT_SCHEDULE_SNAPSHOT_FILE`) apenas as entradas `payments.tasks.*`
+  efetivamente carregadas.
 - Nenhum segredo, dump ou dado pessoal é impresso. O script só lê
   `DJANGO_ALLOWED_HOSTS` do `.env` para escolher o `Host` do teste HTTP.
 
@@ -430,16 +456,23 @@ automática: inspecione `showmigrations`/logs e pare para intervenção
 autorizada.
 
 Falha de readiness da API/worker/beat ou de gates depois da publicação: o
-script tenta reverter automaticamente apenas os serviços já substituídos para
-as respectivas imagens anteriores e reporta `services_rolled_back` e
-`rollback_failed`. Se o rollback automático não completar (por exemplo, falha de
-compose/tag em um serviço), inspecione `docker compose logs <serviço>`, o
-`last-failure.json` e use a tag `rollback-*` específica do serviço com
+script tenta reverter automaticamente os serviços já substituídos/afetados
+para as respectivas imagens anteriores, recria o `web` com a imagem anterior
+para renovar o proxy quando a API mudou de container e verifica o proxy pelo
+Nginx. O estado real por serviço fica em `last-failure.json`
+(`service_states`, `rollback_failed`, `proxy_refresh_error`). Se o rollback
+automático não completar (por exemplo, falha de compose/tag em um serviço),
+inspecione `docker compose logs <serviço>` e o `last-failure.json`; use a tag
+`rollback-*` específica do serviço com
 `docker tag <rollback> <repo>:local` + `up -d --no-deps --force-recreate
-<serviço>`. Isso reverte a imagem, **não** o schema/migrations já aplicadas:
-`migration` e `image_rollback` são reportados separadamente. Falha de
-publicação/proxy do frontend: a API/worker/beat novos continuam até o rollback;
-inspecione `docker compose logs web` e recrie o `web` com a imagem correta.
+<serviço>`, e depois recrie/verifique o `web`. Isso reverte a imagem, **não**
+o schema/migrations já aplicadas: `migration` e `image_rollback` são
+reportados separadamente. Falha de publicação/proxy do frontend: a
+API/worker/beat novos continuam até o rollback; inspecione `docker compose
+logs web` e recrie o `web` com a imagem correta. Worker respondendo por node
+errado, `PeriodicTask` ausente/desabilitada/fora do intervalo ou agenda não
+carregada pelo beat em execução falham em `worker-readiness`/`beat-readiness`
+antes do `web` e disparam o mesmo rollback.
 
 A restauração de um dump só deve ser feita em banco isolado e com autorização;
 o CD nunca restaura automaticamente. Preserve logs, backups e o estado antes de

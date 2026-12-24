@@ -12,7 +12,13 @@ from urllib.parse import urlsplit
 from django.conf import settings
 from django.core.cache import cache
 from django.db import IntegrityError, connection, transaction
-from django.db.models import Q
+from django.db.models import (
+    DateTimeField,
+    DurationField,
+    ExpressionWrapper,
+    F,
+    Q,
+)
 from django.utils import timezone
 
 from listings.models import ListingVariant
@@ -3638,6 +3644,40 @@ def _post_approval_failure_code(exc):
     )[:64]
 
 
+POST_APPROVAL_COUNTER_CAPACITY = 2_147_483_647
+
+
+def _post_approval_counter_capacity():
+    try:
+        field = PaymentAttempt._meta.get_field("post_approval_checks")
+        limits = []
+        for validator in getattr(field, "validators", ()):
+            limit = getattr(validator, "limit_value", None)
+            if (
+                isinstance(limit, int)
+                and not isinstance(limit, bool)
+                and limit > 0
+            ):
+                limits.append(limit)
+    except Exception:
+        limits = []
+    return min(limits) if limits else POST_APPROVAL_COUNTER_CAPACITY
+
+
+def _post_approval_grace_seconds():
+    try:
+        value = int(
+            getattr(
+                settings,
+                "PAYMENTS_POST_APPROVAL_RECONCILE_GRACE_SECONDS",
+                300,
+            )
+        )
+    except (TypeError, ValueError):
+        value = 300
+    return max(0, min(86400, value))
+
+
 def _post_approval_required_checks(interval, window_days):
     try:
         window_seconds = max(1, int(window_days)) * 86400
@@ -3645,6 +3685,31 @@ def _post_approval_required_checks(interval, window_days):
     except (TypeError, ValueError):
         return 121
     return max(1, math.ceil(window_seconds / interval_seconds) + 1)
+
+
+def _alert_post_approval_configuration(
+    order, locked, *, code, now
+):
+    locked.post_approval_alerted_at = now
+    locked.post_approval_next_check_at = None
+    locked.save(
+        update_fields=[
+            "post_approval_alerted_at",
+            "post_approval_next_check_at",
+            "updated_at",
+        ]
+    )
+    _create_incident(
+        order,
+        locked,
+        "post_approval_reconciliation_exhausted",
+        code,
+        {
+            "source": "post_approval",
+            "failure_code": code,
+        },
+        now=now,
+    )
 
 
 def _record_post_approval_success(
@@ -3656,6 +3721,7 @@ def _record_post_approval_success(
     max_checks,
     required_checks,
 ):
+    capacity = _post_approval_counter_capacity()
     with transaction.atomic():
         order, locked = _lock_order_and_attempt_for_update(attempt_id)
         if (
@@ -3665,6 +3731,14 @@ def _record_post_approval_success(
             or locked.post_approval_alerted_at is not None
         ):
             return False
+        if locked.post_approval_checks >= capacity:
+            _alert_post_approval_configuration(
+                order,
+                locked,
+                code="post_approval_config_inconsistent",
+                now=now,
+            )
+            return True
         locked.post_approval_checks += 1
         locked.post_approval_failures = 0
         locked.post_approval_last_error = ""
@@ -3685,22 +3759,32 @@ def _record_post_approval_success(
             and (window_end is None or now < window_end)
         )
         if config_inconsistent:
-            code = "post_approval_config_inconsistent"
             locked.post_approval_next_check_at = None
             locked.post_approval_alerted_at = now
+            locked.save(
+                update_fields=[
+                    "post_approval_checks",
+                    "post_approval_failures",
+                    "post_approval_last_error",
+                    "post_approval_checked_at",
+                    "post_approval_next_check_at",
+                    "post_approval_alerted_at",
+                    "updated_at",
+                ]
+            )
             _create_incident(
                 order,
                 locked,
                 "post_approval_reconciliation_exhausted",
-                code,
+                "post_approval_config_inconsistent",
                 {
                     "source": "post_approval",
-                    "failure_code": code,
+                    "failure_code": "post_approval_config_inconsistent",
                 },
                 now=now,
             )
-        else:
-            locked.post_approval_next_check_at = next_check_at
+            return True
+        locked.post_approval_next_check_at = next_check_at
         locked.save(
             update_fields=[
                 "post_approval_checks",
@@ -3719,6 +3803,7 @@ def _record_post_approval_failure(
     attempt_id, code, *, now, max_checks, window_days
 ):
     clean_code = _safe_code(code, "provider_error")[:64]
+    capacity = _post_approval_counter_capacity()
     with transaction.atomic():
         order, locked = _lock_order_and_attempt_for_update(attempt_id)
         if (
@@ -3729,12 +3814,30 @@ def _record_post_approval_failure(
             return False
         if locked.post_approval_alerted_at is not None:
             return False
+        if locked.post_approval_failures >= capacity:
+            _alert_post_approval_configuration(
+                order,
+                locked,
+                code="post_approval_config_inconsistent",
+                now=now,
+            )
+            return True
         locked.post_approval_failures += 1
         locked.post_approval_last_error = clean_code
         locked.post_approval_checked_at = now
         if locked.post_approval_failures >= max_checks:
             locked.post_approval_next_check_at = None
             locked.post_approval_alerted_at = now
+            locked.save(
+                update_fields=[
+                    "post_approval_failures",
+                    "post_approval_last_error",
+                    "post_approval_checked_at",
+                    "post_approval_next_check_at",
+                    "post_approval_alerted_at",
+                    "updated_at",
+                ]
+            )
             _create_incident(
                 order,
                 locked,
@@ -3746,20 +3849,20 @@ def _record_post_approval_failure(
                 },
                 now=now,
             )
-        else:
-            window_end = (
-                locked.approved_at + timedelta(days=window_days)
-                if locked.approved_at is not None
-                else None
+            return True
+        window_end = (
+            locked.approved_at + timedelta(days=window_days)
+            if locked.approved_at is not None
+            else None
+        )
+        next_check_at = now + timedelta(
+            seconds=_post_approval_retry_delay_seconds(
+                locked.post_approval_failures
             )
-            next_check_at = now + timedelta(
-                seconds=_post_approval_retry_delay_seconds(
-                    locked.post_approval_failures
-                )
-            )
-            if window_end is not None and next_check_at > window_end:
-                next_check_at = window_end if now < window_end else None
-            locked.post_approval_next_check_at = next_check_at
+        )
+        if window_end is not None and next_check_at > window_end:
+            next_check_at = window_end if now < window_end else None
+        locked.post_approval_next_check_at = next_check_at
         locked.save(
             update_fields=[
                 "post_approval_failures",
@@ -3773,46 +3876,12 @@ def _record_post_approval_failure(
         return True
 
 
-def _alert_post_approval_configuration(attempt_id, *, now, window_cutoff):
-    with transaction.atomic():
-        order, locked = _lock_order_and_attempt_for_update(attempt_id)
-        if (
-            locked is None
-            or locked.status != PaymentAttempt.Status.APPROVED
-            or order.status != Order.Status.PAID
-            or locked.post_approval_alerted_at is not None
-            or locked.approved_at is None
-            or locked.approved_at < window_cutoff
-        ):
-            return False
-        code = "post_approval_config_inconsistent"
-        locked.post_approval_alerted_at = now
-        locked.post_approval_next_check_at = None
-        locked.save(
-            update_fields=[
-                "post_approval_alerted_at",
-                "post_approval_next_check_at",
-                "updated_at",
-            ]
-        )
-        _create_incident(
-            order,
-            locked,
-            "post_approval_reconciliation_exhausted",
-            code,
-            {
-                "source": "post_approval",
-                "failure_code": code,
-            },
-            now=now,
-        )
-        return True
-
-
 def _alert_post_approval_window_gaps(
     *,
     now,
     window_cutoff,
+    window_days,
+    grace_seconds,
     batch_size,
     max_checks,
     required_checks,
@@ -3856,6 +3925,87 @@ def _alert_post_approval_window_gaps(
                 code = "post_approval_config_inconsistent"
             else:
                 continue
+            locked.post_approval_alerted_at = now
+            locked.post_approval_next_check_at = None
+            locked.save(
+                update_fields=[
+                    "post_approval_alerted_at",
+                    "post_approval_next_check_at",
+                    "updated_at",
+                ]
+            )
+            _create_incident(
+                order,
+                locked,
+                "post_approval_reconciliation_exhausted",
+                code,
+                {
+                    "source": "post_approval",
+                    "failure_code": code,
+                },
+                now=now,
+            )
+            alerted += 1
+
+    window_delta = timedelta(days=window_days)
+    grace_cutoff = window_cutoff - timedelta(seconds=grace_seconds)
+    gap_attempts = list(
+        PaymentAttempt.objects.select_related("order")
+        .annotate(
+            post_approval_window_end=ExpressionWrapper(
+                F("approved_at") + window_delta,
+                output_field=DateTimeField(),
+            )
+        )
+        .filter(
+            status=PaymentAttempt.Status.APPROVED,
+            order__status=Order.Status.PAID,
+            approved_at__isnull=False,
+            approved_at__lte=grace_cutoff,
+            post_approval_alerted_at__isnull=True,
+            post_approval_failures=0,
+        )
+        .filter(
+            Q(post_approval_checks__gt=0)
+            | Q(post_approval_checked_at__isnull=False)
+            | Q(post_approval_next_check_at__isnull=False)
+        )
+        .filter(
+            Q(post_approval_checked_at__isnull=True)
+            | Q(
+                post_approval_checked_at__lt=F(
+                    "post_approval_window_end"
+                )
+            )
+        )
+        .order_by("approved_at", "pk")[:batch_size]
+    )
+    for attempt in gap_attempts:
+        with transaction.atomic():
+            order, locked = _lock_order_and_attempt_for_update(attempt.pk)
+            if (
+                locked is None
+                or locked.status != PaymentAttempt.Status.APPROVED
+                or order.status != Order.Status.PAID
+                or locked.post_approval_alerted_at is not None
+                or locked.approved_at is None
+                or locked.approved_at > grace_cutoff
+                or locked.post_approval_failures > 0
+            ):
+                continue
+            window_end = locked.approved_at + window_delta
+            if (
+                locked.post_approval_checked_at is not None
+                and locked.post_approval_checked_at >= window_end
+            ):
+                continue
+            if not (
+                locked.post_approval_checks
+                or locked.post_approval_checked_at is not None
+                or locked.post_approval_next_check_at is not None
+            ):
+                continue
+            code = "post_approval_coverage_gap"
             locked.post_approval_alerted_at = now
             locked.post_approval_next_check_at = None
             locked.save(
@@ -3924,7 +4074,7 @@ def _reconcile_post_approval_payments(*, now, gateway=None):
     except (TypeError, ValueError):
         batch_size = 20
     try:
-        max_checks = max(
+        configured_max_checks = max(
             1,
             int(
                 getattr(
@@ -3935,13 +4085,26 @@ def _reconcile_post_approval_payments(*, now, gateway=None):
             ),
         )
     except (TypeError, ValueError):
-        max_checks = 121
+        configured_max_checks = 121
     required_checks = _post_approval_required_checks(interval, window_days)
+    capacity = _post_approval_counter_capacity()
+    if (
+        configured_max_checks > capacity
+        or required_checks > capacity
+    ):
+        max_checks = 1
+        required_checks = max(required_checks, 2)
+    else:
+        max_checks = configured_max_checks
+    grace_seconds = _post_approval_grace_seconds()
     interval_cutoff = now - timedelta(seconds=interval)
     window_cutoff = now - timedelta(days=window_days)
+    grace_cutoff = window_cutoff - timedelta(seconds=grace_seconds)
     _alert_post_approval_window_gaps(
         now=now,
         window_cutoff=window_cutoff,
+        window_days=window_days,
+        grace_seconds=grace_seconds,
         batch_size=batch_size,
         max_checks=max_checks,
         required_checks=required_checks,
@@ -3951,8 +4114,15 @@ def _reconcile_post_approval_payments(*, now, gateway=None):
         .filter(
             status=PaymentAttempt.Status.APPROVED,
             order__status=Order.Status.PAID,
-            approved_at__gte=window_cutoff,
             post_approval_alerted_at__isnull=True,
+        )
+        .filter(
+            Q(approved_at__gte=window_cutoff)
+            | Q(
+                approved_at__lt=window_cutoff,
+                approved_at__gte=grace_cutoff,
+                post_approval_next_check_at__lte=now,
+            )
         )
         .filter(
             Q(post_approval_next_check_at__lte=now)
@@ -3973,9 +4143,24 @@ def _reconcile_post_approval_payments(*, now, gateway=None):
             max_checks < required_checks
             and attempt.post_approval_checks >= max_checks
         ):
-            _alert_post_approval_configuration(
-                attempt.pk, now=now, window_cutoff=window_cutoff
-            )
+            with transaction.atomic():
+                order, locked = _lock_order_and_attempt_for_update(
+                    attempt.pk
+                )
+                if (
+                    locked is not None
+                    and locked.status == PaymentAttempt.Status.APPROVED
+                    and order.status == Order.Status.PAID
+                    and locked.post_approval_alerted_at is None
+                    and locked.approved_at is not None
+                    and locked.approved_at >= window_cutoff
+                ):
+                    _alert_post_approval_configuration(
+                        order,
+                        locked,
+                        code="post_approval_config_inconsistent",
+                        now=now,
+                    )
             continue
         checked += 1
         try:

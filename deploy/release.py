@@ -46,6 +46,27 @@ PAYMENT_BEAT_TASKS = (
     "payments.tasks.reconcile_pending_payments",
     "payments.tasks.cleanup_payment_webhook_events",
 )
+PAYMENT_BEAT_SCHEDULES = {
+    "payments_reconcile_pending": {
+        "task": "payments.tasks.reconcile_pending_payments",
+        "schedule": {"type": "interval", "seconds": 60.0},
+        "args": [],
+        "kwargs": {},
+    },
+    "payments_cleanup_webhooks": {
+        "task": "payments.tasks.cleanup_payment_webhook_events",
+        "schedule": {
+            "type": "crontab",
+            "minute": [30],
+            "hour": [4],
+            "day_of_week": list(range(0, 7)),
+            "day_of_month": list(range(1, 32)),
+            "month_of_year": list(range(1, 13)),
+        },
+        "args": [],
+        "kwargs": {},
+    },
+}
 BUILD_ATTEMPTS = 3
 CLIENTS_MIGRATIONS = (
     "0001_initial",
@@ -91,6 +112,143 @@ except Exception:
 print("CODE=%s" % code)
 print("HAS_ROOT=%s" % int(b'id="root"' in body))
 print("HAS_CSRF=%s" % int(b"csrfToken" in body))
+"""
+
+BEAT_SCHEDULE_PROBE = r"""
+import json
+import sys
+
+from celery.schedules import maybe_schedule
+from django.conf import settings
+from django_celery_beat.models import PeriodicTask
+
+from config.beat_snapshot import schedule_to_data, snapshot_path
+
+expected_spec = json.loads(sys.argv[1])
+
+def normalize_entry(fields):
+    return {
+        "task": str(fields.get("task") or ""),
+        "schedule": schedule_to_data(
+            maybe_schedule(fields.get("schedule"))
+        ),
+        "args": list(fields.get("args") or []),
+        "kwargs": dict(fields.get("kwargs") or {}),
+    }
+
+schedule_config = getattr(settings, "CELERY_BEAT_SCHEDULE", {}) or {}
+settings_spec = {}
+for name, expected in expected_spec.items():
+    entry = schedule_config.get(name)
+    if isinstance(entry, dict):
+        try:
+            settings_spec[name] = normalize_entry(entry)
+        except Exception:
+            pass
+settings_ok = settings_spec == expected_spec
+expected_names = sorted(expected_spec)
+
+row_by_name = {
+    row.name: row
+    for row in PeriodicTask.objects.filter(
+        name__in=expected_names
+    ).order_by("name")
+}
+db_rows = sorted(row_by_name)
+configured = []
+for name, expected in expected_spec.items():
+    row = row_by_name.get(name)
+    if row is None:
+        continue
+    try:
+        row_args = json.loads(row.args or "[]")
+        row_kwargs = json.loads(row.kwargs or "{}")
+    except Exception:
+        row_args, row_kwargs = None, None
+    try:
+        row_schedule = schedule_to_data(row.schedule)
+    except Exception:
+        row_schedule = None
+    if (
+        row.enabled
+        and row.task == expected["task"]
+        and row_schedule == expected["schedule"]
+        and row_args == expected["args"]
+        and row_kwargs == expected["kwargs"]
+    ):
+        configured.append(name)
+expected_tasks = [entry["task"] for entry in expected_spec.values()]
+extra_db = sorted(
+    PeriodicTask.objects.filter(task__in=expected_tasks)
+    .exclude(name__in=expected_names)
+    .values_list("name", flat=True)
+)
+db_config_ok = configured == expected_names and not extra_db
+
+snapshot = {}
+try:
+    with open(snapshot_path(), "r", encoding="utf-8") as handle:
+        snapshot = json.load(handle)
+except Exception:
+    snapshot = {}
+loaded = []
+loaded_mismatch = []
+process_ok = False
+if isinstance(snapshot, dict):
+    snap_entries = snapshot.get("entries")
+    if (
+        snapshot.get("scheduler") == settings.CELERY_BEAT_SCHEDULER
+        and isinstance(snap_entries, dict)
+    ):
+        for name, expected in expected_spec.items():
+            got = snap_entries.get(name)
+            ok = (
+                isinstance(got, dict)
+                and got.get("enabled") is True
+                and got.get("task") == expected["task"]
+                and got.get("schedule") == expected["schedule"]
+                and got.get("args") == expected["args"]
+                and got.get("kwargs") == expected["kwargs"]
+            )
+            if ok:
+                loaded.append(name)
+            else:
+                loaded_mismatch.append(name)
+        for name, got in snap_entries.items():
+            if (
+                name not in expected_spec
+                and isinstance(got, dict)
+                and got.get("task") in expected_tasks
+            ):
+                loaded_mismatch.append(name)
+        try:
+            with open("/tmp/celerybeat.pid", "r", encoding="utf-8") as handle:
+                pid = int(handle.read().strip())
+            with open(f"/proc/{pid}/cmdline", "rb") as handle:
+                cmdline = handle.read().decode("utf-8", "replace")
+            process_ok = (
+                snapshot.get("pid") == pid
+                and "celery" in cmdline
+                and "beat" in cmdline
+            )
+        except Exception:
+            process_ok = False
+
+print("SCHEDULER=" + str(settings.CELERY_BEAT_SCHEDULER))
+print("SETTINGS_OK=" + ("1" if settings_ok else "0"))
+print("EXPECTED_NAMES=" + ",".join(expected_names))
+print("EXPECTED=" + ",".join(sorted(expected_tasks)))
+print("DB_ROWS=" + ",".join(db_rows))
+print("CONFIGURED=" + ",".join(sorted(configured)))
+print("EXTRA_DB=" + ",".join(extra_db))
+print("DB_CONFIG_OK=" + ("1" if db_config_ok else "0"))
+print("LOADED=" + ",".join(sorted(loaded)))
+print("LOADED_MISMATCH=" + ",".join(sorted(set(loaded_mismatch))))
+print("PROCESS_OK=" + ("1" if process_ok else "0"))
+print(
+    "SNAPSHOT_SCHEDULER="
+    + str(snapshot.get("scheduler", "") if isinstance(snapshot, dict) else "")
+)
 """
 
 SCHEMA_SQL = """
@@ -347,9 +505,15 @@ class Release:
         self._migration_step = "not-run"
         self._api_replaced = False
         self._web_replaced = False
+        self._attempted_services: set[str] = set()
         self._replaced_services: set[str] = set()
         self._rolled_back_services: set[str] = set()
         self._rollback_failed_services: dict[str, str] = {}
+        self._rollback_warnings: dict[str, str] = {}
+        self._service_states: dict[str, dict[str, object]] = {}
+        self._proxy_refresh_required = False
+        self._proxy_refreshed = False
+        self._proxy_refresh_error = ""
         self._rollback_attempted = False
         self._stage = "preflight"
         self._attempts = max(
@@ -893,11 +1057,11 @@ class Release:
 
     # ----- runtime ---------------------------------------------------------
 
-    def _probe_url(self, path: str) -> dict[str, object]:
+    def _probe_url(self, path: str, *, stage: str = "gate") -> dict[str, object]:
         url = f"http://web{path}"
         program = PROBE.replace("PUBLIC_HOST", self._public_host)
         result = self._compose(
-            "gate",
+            stage,
             "exec",
             "-T",
             "api",
@@ -909,7 +1073,7 @@ class Release:
         )
         if result.returncode != 0:
             raise ReleaseError(
-                "gate",
+                stage,
                 f"probe failed for {path}: "
                 + _tail(_sanitize(_text(result.stderr))),
             )
@@ -927,39 +1091,127 @@ class Release:
                 "has_csrf": values.get("HAS_CSRF", "0") == "1",
             }
         except (KeyError, ValueError) as exc:
-            raise ReleaseError("gate", f"unreadable probe result for {path}") from exc
+            raise ReleaseError(stage, f"unreadable probe result for {path}") from exc
 
-    def _container_revision(self, service: str) -> str:
+    def _service_state(
+        self, service: str, *, stage: str | None = None
+    ) -> dict[str, object]:
+        stage = stage or self._stage
         container = self._compose_output(
-            self._stage, "ps", "-q", service
+            stage, "ps", "-q", service
         ).strip().splitlines()
         if not container:
-            raise ReleaseError(self._stage, f"{service} container is not running")
+            return {
+                "container_id": "",
+                "status": "missing",
+                "health": "none",
+                "revision": "",
+                "image_id": "",
+            }
+        container_id = container[0]
         inspected = self._docker(
-            self._stage,
+            stage,
             "inspect",
             "--format",
-            '{{.State.Status}}|{{index .Config.Labels "org.opencontainers.image.revision"}}|{{.Image}}',
-            container[0],
+            '{{.State.Status}}|'
+            '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}|'
+            '{{index .Config.Labels "org.opencontainers.image.revision"}}|'
+            '{{.Image}}',
+            container_id,
         )
-        return _text(inspected.stdout).strip()
+        parts = _text(inspected.stdout).strip().split("|")
+        if len(parts) != 4:
+            raise ReleaseError(
+                stage, f"unreadable container state for {service}"
+            )
+        status, health, revision, image_id = parts
+        if not image_id.startswith("sha256:"):
+            raise ReleaseError(
+                stage, f"cannot identify the running {service} image"
+            )
+        return {
+            "container_id": container_id,
+            "status": status,
+            "health": health or "none",
+            "revision": revision,
+            "image_id": image_id,
+        }
 
-    def _assert_running_image(self, service: str) -> None:
-        status, _, rest = self._container_revision(service).partition("|")
-        revision, _, image_id = rest.partition("|")
+    def _safe_service_state(
+        self, service: str, *, stage: str = "report"
+    ) -> dict[str, object]:
+        try:
+            return self._service_state(service, stage=stage)
+        except Exception as exc:
+            return {
+                "container_id": "",
+                "status": "unknown",
+                "health": "unknown",
+                "revision": "",
+                "image_id": "",
+                "error": _tail(
+                    _sanitize(f"{type(exc).__name__}: {exc}"), 400
+                ),
+            }
+
+    def _assert_running_image(
+        self, service: str, *, require_healthy: bool = False
+    ) -> None:
+        state = self._service_state(service)
         expected = self._new_images[RUNTIME_SERVICES[service]]["id"]
-        if status != "running":
+        if state["status"] != "running":
             raise ReleaseError(
-                self._stage, f"{service} container is {status or 'missing'}"
+                self._stage,
+                f"{service} container is {state['status'] or 'missing'}",
             )
-        if revision != self.config.sha:
+        if state["revision"] != self.config.sha:
             raise ReleaseError(
-                self._stage, f"{service} is not running revision {self.config.sha[:12]}"
+                self._stage,
+                f"{service} is not running revision {self.config.sha[:12]}",
             )
-        if image_id != expected:
+        if state["image_id"] != expected:
             raise ReleaseError(
                 self._stage, f"{service} is not running the built image"
             )
+        if require_healthy and state["health"] not in ("healthy", "none"):
+            raise ReleaseError(
+                self._stage,
+                f"{service} container health is {state['health']}",
+            )
+
+    def _mark_attempted(self, service: str) -> None:
+        self._attempted_services.add(service)
+
+    def _service_matches_previous(self, service: str) -> bool:
+        previous = self._previous.get(service)
+        if not previous:
+            return False
+        try:
+            state = self._service_state(service)
+        except Exception:
+            return False
+        return (
+            state.get("status") == "running"
+            and state.get("container_id") == previous.get("container")
+            and state.get("image_id") == previous.get("image_id")
+        )
+
+    def _recreate_service(self, service: str, stage: str) -> None:
+        self._mark_attempted(service)
+        try:
+            self._compose(
+                stage,
+                "up",
+                "-d",
+                "--no-deps",
+                "--force-recreate",
+                service,
+            )
+        except Exception:
+            if not self._service_matches_previous(service):
+                self._mark_replaced(service)
+            raise
+        self._mark_replaced(service)
 
     def _mark_replaced(self, service: str) -> None:
         self._replaced_services.add(service)
@@ -1023,7 +1275,7 @@ class Release:
         last = "no attempt"
         for _ in range(self._attempts):
             try:
-                self._assert_running_image("api")
+                self._assert_running_image("api", require_healthy=True)
                 ready = self._api_ready()
                 if ready.startswith(("401 ", "503 ")):
                     self._compose(
@@ -1065,34 +1317,36 @@ class Release:
 
     def _start_api(self) -> None:
         self._stage = "api-readiness"
-        self._compose(
-            "api-readiness", "up", "-d", "--no-deps", "--force-recreate", "api"
-        )
-        self._mark_replaced("api")
+        self._recreate_service("api", "api-readiness")
         self._wait_for_api()
 
-    def _worker_ping(self) -> None:
+    def _worker_node(self) -> str:
         result = self._compose(
             self._stage,
             "exec",
             "-T",
             "celery-worker",
-            "celery",
-            "-A",
-            "config",
-            "inspect",
-            "ping",
-            "--timeout",
-            "5",
+            "python",
+            "-c",
+            "import socket; print(socket.gethostname())",
             check=False,
         )
-        output = _text(result.stdout) + _text(result.stderr)
-        if result.returncode != 0 or "pong" not in output.lower():
+        hostname = _text(result.stdout).strip()
+        if (
+            result.returncode != 0
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", hostname)
+        ):
             raise ReleaseError(
-                self._stage, "celery-worker did not answer inspect ping"
+                self._stage,
+                "cannot determine the target celery-worker hostname: "
+                + _tail(
+                    _sanitize(_text(result.stderr) or _text(result.stdout))
+                ),
             )
+        return f"celery@{hostname}"
 
-    def _assert_worker_payment_tasks(self) -> None:
+    def _worker_inspect(self, command: str):
+        target = self._worker_node()
         result = self._compose(
             self._stage,
             "exec",
@@ -1102,44 +1356,72 @@ class Release:
             "-A",
             "config",
             "inspect",
-            "registered",
+            command,
+            "--destination",
+            target,
             "--timeout",
             "5",
+            "--json",
             check=False,
         )
-        output = _text(result.stdout) + _text(result.stderr)
+        output = _text(result.stdout).strip()
+        stderr = _text(result.stderr).strip()
         if result.returncode != 0:
             raise ReleaseError(
                 self._stage,
-                "cannot inspect registered tasks: "
-                + _tail(_sanitize(output)),
+                f"celery-worker inspect {command} failed: "
+                + _tail(_sanitize(stderr or output)),
             )
+        try:
+            payload = json.loads(output)
+        except ValueError as exc:
+            raise ReleaseError(
+                self._stage,
+                f"celery-worker inspect {command} returned unreadable JSON",
+            ) from exc
+        if not isinstance(payload, dict) or set(payload) != {target}:
+            received = sorted(payload) if isinstance(payload, dict) else type(payload).__name__
+            raise ReleaseError(
+                self._stage,
+                f"celery-worker inspect {command} response did not come "
+                f"from the target worker {target} (received {received})",
+            )
+        return payload[target]
+
+    def _worker_ping(self) -> None:
+        reply = self._worker_inspect("ping")
+        if not isinstance(reply, dict) or reply.get("ok") != "pong":
+            raise ReleaseError(
+                self._stage,
+                "target celery-worker did not answer inspect ping with pong",
+            )
+
+    def _assert_worker_payment_tasks(self) -> None:
+        reply = self._worker_inspect("registered")
+        if not isinstance(reply, list):
+            raise ReleaseError(
+                self._stage,
+                "target celery-worker returned unreadable registered tasks",
+            )
+        registered = {str(name) for name in reply}
         missing = [
-            name for name in PAYMENT_WORKER_TASKS if name not in output
+            name for name in PAYMENT_WORKER_TASKS if name not in registered
         ]
         if missing:
             raise ReleaseError(
                 self._stage,
-                "celery-worker does not register payments tasks: "
+                "target celery-worker does not register payments tasks: "
                 + ", ".join(missing),
             )
 
     def _check_worker_ready(self) -> None:
-        self._assert_running_image("celery-worker")
+        self._assert_running_image("celery-worker", require_healthy=True)
         self._worker_ping()
         self._assert_worker_payment_tasks()
 
     def _start_worker(self) -> None:
         self._stage = "worker-readiness"
-        self._compose(
-            "worker-readiness",
-            "up",
-            "-d",
-            "--no-deps",
-            "--force-recreate",
-            "celery-worker",
-        )
-        self._mark_replaced("celery-worker")
+        self._recreate_service("celery-worker", "worker-readiness")
         self._wait_until_ready(
             "worker-readiness", "worker", self._check_worker_ready
         )
@@ -1161,15 +1443,7 @@ class Release:
             )
 
     def _assert_beat_schedule(self) -> None:
-        program = DJANGO_BOOTSTRAP + (
-            "from django.conf import settings; "
-            "from django_celery_beat.models import PeriodicTask; "
-            "expected = {entry.get('task') for entry in settings.CELERY_BEAT_SCHEDULE.values() if str(entry.get('task', '')).startswith('payments.tasks.')}; "
-            "scheduled = set(PeriodicTask.objects.filter(enabled=True, task__in=expected).values_list('task', flat=True)); "
-            "print('SCHEDULER=' + settings.CELERY_BEAT_SCHEDULER); "
-            "print('EXPECTED=' + ','.join(sorted(t for t in expected if t))); "
-            "print('SCHEDULED=' + ','.join(sorted(scheduled)))"
-        )
+        expected = json.dumps(PAYMENT_BEAT_SCHEDULES, sort_keys=True)
         result = self._compose(
             self._stage,
             "exec",
@@ -1177,7 +1451,8 @@ class Release:
             "celery-beat",
             "python",
             "-c",
-            program,
+            BEAT_SCHEDULE_PROBE,
+            expected,
             check=False,
         )
         if result.returncode != 0:
@@ -1199,40 +1474,96 @@ class Release:
                 self._stage,
                 "celery-beat is not using the database scheduler",
             )
-        expected = {
+        if values.get("SETTINGS_OK") != "1":
+            raise ReleaseError(
+                self._stage,
+                "celery-beat settings CELERY_BEAT_SCHEDULE do not match "
+                "the expected payments task configuration",
+            )
+        expected_names = set(PAYMENT_BEAT_SCHEDULES)
+        expected_tasks = {
+            entry["task"] for entry in PAYMENT_BEAT_SCHEDULES.values()
+        }
+        if not set(PAYMENT_BEAT_TASKS) <= expected_tasks:
+            raise ReleaseError(
+                self._stage,
+                "release expectations are missing payments beat tasks",
+            )
+        observed_expected = {
             item for item in values.get("EXPECTED", "").split(",") if item
         }
-        scheduled = {
-            item for item in values.get("SCHEDULED", "").split(",") if item
+        missing_expected = expected_tasks - observed_expected
+        if missing_expected:
+            raise ReleaseError(
+                self._stage,
+                "celery-beat settings are missing payments tasks: "
+                + ", ".join(sorted(missing_expected)),
+            )
+        db_rows = {
+            item for item in values.get("DB_ROWS", "").split(",") if item
         }
-        missing = [
-            name
-            for name in PAYMENT_BEAT_TASKS
-            if name not in expected or name not in scheduled
-        ]
-        if missing:
+        missing_rows = expected_names - db_rows
+        if missing_rows:
+            raise ReleaseError(
+                self._stage,
+                "PeriodicTask database row missing for payments tasks: "
+                + ", ".join(sorted(missing_rows)),
+            )
+        configured = {
+            item for item in values.get("CONFIGURED", "").split(",") if item
+        }
+        missing_configured = expected_names - configured
+        extra_db = {
+            item for item in values.get("EXTRA_DB", "").split(",") if item
+        }
+        if (
+            missing_configured
+            or extra_db
+            or values.get("DB_CONFIG_OK") != "1"
+        ):
+            details = sorted(missing_configured | extra_db)
             raise ReleaseError(
                 self._stage,
                 "effective beat schedule is missing payments tasks: "
-                + ", ".join(missing),
+                "PeriodicTask configuration mismatch (disabled, wrong name, "
+                "interval or timing): " + ", ".join(details),
+            )
+        loaded = {
+            item for item in values.get("LOADED", "").split(",") if item
+        }
+        loaded_mismatch = {
+            item
+            for item in values.get("LOADED_MISMATCH", "").split(",")
+            if item
+        }
+        missing_loaded = expected_names - loaded
+        if (
+            missing_loaded
+            or loaded_mismatch
+            or values.get("SNAPSHOT_SCHEDULER")
+            != "django_celery_beat.schedulers:DatabaseScheduler"
+        ):
+            raise ReleaseError(
+                self._stage,
+                "effective beat schedule is missing payments tasks: not "
+                "loaded by the running beat process: "
+                + ", ".join(sorted(missing_loaded | loaded_mismatch)),
+            )
+        if values.get("PROCESS_OK") != "1":
+            raise ReleaseError(
+                self._stage,
+                "celery-beat process identity check failed (pidfile, "
+                "running process or live schedule snapshot)",
             )
 
     def _check_beat_ready(self) -> None:
-        self._assert_running_image("celery-beat")
+        self._assert_running_image("celery-beat", require_healthy=True)
         self._beat_health()
         self._assert_beat_schedule()
 
     def _start_beat(self) -> None:
         self._stage = "beat-readiness"
-        self._compose(
-            "beat-readiness",
-            "up",
-            "-d",
-            "--no-deps",
-            "--force-recreate",
-            "celery-beat",
-        )
-        self._mark_replaced("celery-beat")
+        self._recreate_service("celery-beat", "beat-readiness")
         self._wait_until_ready("beat-readiness", "beat", self._check_beat_ready)
 
     def _web_ready(self) -> bool:
@@ -1257,7 +1588,7 @@ class Release:
         self._stage = "web-readiness"
         for _ in range(self._attempts):
             try:
-                self._assert_running_image("web")
+                self._assert_running_image("web", require_healthy=True)
                 if self._web_ready():
                     print("web ready")
                     return
@@ -1271,10 +1602,7 @@ class Release:
 
     def _start_web(self) -> None:
         self._stage = "web-readiness"
-        self._compose(
-            "web-readiness", "up", "-d", "--no-deps", "--force-recreate", "web"
-        )
-        self._mark_replaced("web")
+        self._recreate_service("web", "web-readiness")
         self._wait_for_web()
 
     def _assert_migrations(self) -> None:
@@ -1388,7 +1716,7 @@ class Release:
     def _gates(self) -> None:
         self._stage = "gates"
         for service in RUNTIME_SERVICES:
-            self._assert_running_image(service)
+            self._assert_running_image(service, require_healthy=True)
         self._worker_ping()
         self._assert_worker_payment_tasks()
         self._beat_health()
@@ -1398,13 +1726,13 @@ class Release:
         self._assert_http()
 
     def _assert_running_previous_image(self, service, previous) -> None:
-        status, _, rest = self._container_revision(service).partition("|")
-        _revision, _, image_id = rest.partition("|")
-        if status != "running":
+        state = self._service_state(service, stage="rollback")
+        if state["status"] != "running":
             raise ReleaseError(
-                "rollback", f"{service} container is {status or 'missing'}"
+                "rollback",
+                f"{service} container is {state['status'] or 'missing'}",
             )
-        if image_id != previous["image_id"]:
+        if state["image_id"] != previous["image_id"]:
             raise ReleaseError(
                 "rollback", f"{service} did not return to the previous image"
             )
@@ -1425,55 +1753,257 @@ class Release:
             f"{self.config.timeout_seconds:g}s (last: {last})",
         )
 
+    def _clients_probe_ok(self, probe) -> bool:
+        status = probe.get("status")
+        code = probe.get("code")
+        content_type = probe.get("content_type")
+        return bool(
+            (
+                status == 401
+                and code == "authentication_required"
+                and content_type == "application/json"
+            )
+            or (
+                status == 503
+                and code == "authentication_api_disabled"
+                and content_type == "application/json"
+            )
+        )
+
+    def _assert_web_proxy(self) -> None:
+        clients = self._probe_url("/api/clients/me/", stage="rollback")
+        if not self._clients_probe_ok(clients):
+            raise ReleaseError(
+                "rollback",
+                "web proxy did not reach the API through nginx "
+                f"(status={clients['status']} "
+                f"code={clients['code'] or '-'})",
+            )
+
+    def _wait_for_previous_web_proxy(self, previous) -> None:
+        last = "no attempt"
+        for _ in range(self._attempts):
+            try:
+                self._assert_running_previous_image("web", previous)
+                if not self._web_ready():
+                    raise ReleaseError(
+                        "rollback", "web root is not ready through nginx"
+                    )
+                self._assert_web_proxy()
+                return
+            except ReleaseError as exc:
+                last = exc.message
+            self.sleep(self.config.interval_seconds)
+        raise ReleaseError(
+            "rollback",
+            "web proxy did not become ready within "
+            f"{self.config.timeout_seconds:g}s (last: {last})",
+        )
+
+    def _restore_service(
+        self, service: str, previous: Mapping[str, object]
+    ):
+        repository = IMAGE_REPOS[RUNTIME_SERVICES[service]]
+        command_error = None
+        try:
+            self._docker(
+                "rollback",
+                "tag",
+                previous["rollback_tag"],
+                f"{repository}:local",
+            )
+            self._compose(
+                "rollback",
+                "up",
+                "-d",
+                "--no-deps",
+                "--force-recreate",
+                service,
+            )
+        except Exception as exc:
+            command_error = exc
+        if command_error is None:
+            try:
+                self._wait_for_previous_image(service, previous)
+            except ReleaseError as exc:
+                command_error = exc
+        state = self._safe_service_state(service, stage="rollback")
+        restored = (
+            state.get("status") == "running"
+            and state.get("image_id") == previous.get("image_id")
+        )
+        if restored:
+            warning = (
+                _tail(
+                    _sanitize(
+                        f"{type(command_error).__name__}: {command_error}"
+                    ),
+                    400,
+                )
+                if command_error is not None
+                else None
+            )
+            return True, state, warning
+        if command_error is None:
+            detail = f"{service} did not return to the previous image"
+        else:
+            detail = _tail(
+                _sanitize(
+                    f"{type(command_error).__name__}: {command_error}"
+                ),
+                400,
+            )
+        return False, state, detail
+
+    def _refresh_web_proxy(self):
+        previous = self._previous.get("web")
+        if not previous:
+            return (
+                False,
+                self._safe_service_state("web", stage="rollback"),
+                "no previous web image snapshot",
+            )
+        repository = IMAGE_REPOS["web"]
+        command_error = None
+        try:
+            self._docker(
+                "rollback",
+                "tag",
+                previous["rollback_tag"],
+                f"{repository}:local",
+            )
+            self._compose(
+                "rollback",
+                "up",
+                "-d",
+                "--no-deps",
+                "--force-recreate",
+                "web",
+            )
+        except Exception as exc:
+            command_error = exc
+        state = self._safe_service_state("web", stage="rollback")
+        restored = (
+            state.get("status") == "running"
+            and state.get("image_id") == previous.get("image_id")
+        )
+        if not restored:
+            if command_error is None:
+                detail = "web proxy container is not running the previous image"
+            else:
+                detail = _tail(
+                    _sanitize(
+                        f"{type(command_error).__name__}: {command_error}"
+                    ),
+                    400,
+                )
+            return False, state, detail
+        try:
+            self._wait_for_previous_web_proxy(previous)
+        except ReleaseError as exc:
+            return False, state, _tail(_sanitize(exc.message), 400)
+        if "web" in self._replaced_services:
+            self._rolled_back_services.add("web")
+            self._rollback_failed_services.pop("web", None)
+        warning = (
+            _tail(
+                _sanitize(
+                    f"{type(command_error).__name__}: {command_error}"
+                ),
+                400,
+            )
+            if command_error is not None
+            else None
+        )
+        return True, state, warning
+
+    def _sync_local_tags_to_effective(self) -> None:
+        for image_key, service in (("api", "api"), ("web", "web")):
+            repository = IMAGE_REPOS[image_key]
+            state = self._safe_service_state(service, stage="rollback")
+            image_id = str(state.get("image_id") or "")
+            if not image_id.startswith("sha256:"):
+                continue
+            try:
+                self._docker(
+                    "rollback", "tag", image_id, f"{repository}:local"
+                )
+            except Exception as exc:
+                self._rollback_warnings[f"tag-{image_key}"] = _tail(
+                    _sanitize(
+                        f"{type(exc).__name__}: {exc}"
+                    ),
+                    400,
+                )
+
+    def _collect_service_states(self) -> dict[str, dict[str, object]]:
+        return {
+            service: self._safe_service_state(service, stage="report")
+            for service in RUNTIME_SERVICES
+        }
+
     def _rollback_replaced_services(self) -> None:
+        if not self._previous:
+            return
         active = [
             service
             for service in ROLLBACK_ORDER
             if service in self._replaced_services
         ]
-        if not active:
-            return
-        self._rollback_attempted = True
-        self._stage = "rollback"
-        print("rolling back replaced images: " + ", ".join(active))
-        for service in active:
-            previous = self._previous.get(service)
-            if not previous:
-                self._rollback_failed_services[service] = (
-                    "no previous image snapshot"
+        if active:
+            self._rollback_attempted = True
+            self._stage = "rollback"
+            print("rolling back replaced images: " + ", ".join(active))
+            for service in active:
+                previous = self._previous.get(service)
+                if not previous:
+                    self._rollback_failed_services[service] = (
+                        "no previous image snapshot"
+                    )
+                    continue
+                restored, state, detail = self._restore_service(
+                    service, previous
                 )
-                continue
-            try:
-                repository = IMAGE_REPOS[RUNTIME_SERVICES[service]]
-                self._docker(
-                    "rollback",
-                    "tag",
-                    previous["rollback_tag"],
-                    f"{repository}:local",
-                )
-                self._compose(
-                    "rollback",
-                    "up",
-                    "-d",
-                    "--no-deps",
-                    "--force-recreate",
-                    service,
-                )
-                self._wait_for_previous_image(service, previous)
-                self._rolled_back_services.add(service)
-                print(
-                    f"rolled back {service} to "
-                    f"{str(previous['image_id'])[:19]}"
-                )
-            except Exception as exc:
-                detail = _tail(
-                    _sanitize(f"{type(exc).__name__}: {exc}"), 400
-                )
-                self._rollback_failed_services[service] = detail
-                print(
-                    f"rollback failed for {service}: {detail}",
-                    file=sys.stderr,
-                )
+                self._service_states[service] = state
+                if restored:
+                    self._rolled_back_services.add(service)
+                    if detail:
+                        self._rollback_warnings[service] = detail
+                    print(
+                        f"rolled back {service} to "
+                        f"{str(previous['image_id'])[:19]}"
+                    )
+                else:
+                    self._rollback_failed_services[service] = detail
+                    print(
+                        f"rollback failed for {service}: {detail}",
+                        file=sys.stderr,
+                    )
+        previous_api = self._previous.get("api")
+        if previous_api:
+            api_state = self._safe_service_state("api", stage="rollback")
+            if (
+                api_state.get("container_id") != previous_api.get("container")
+                or api_state.get("image_id") != previous_api.get("image_id")
+            ):
+                self._proxy_refresh_required = True
+                refreshed, state, detail = self._refresh_web_proxy()
+                self._service_states["web"] = state
+                if refreshed:
+                    self._proxy_refreshed = True
+                    if detail:
+                        self._rollback_warnings["proxy"] = detail
+                else:
+                    self._proxy_refresh_error = detail or (
+                        "web proxy refresh failed"
+                    )
+                    print(
+                        f"web proxy refresh failed after API rollback: "
+                        f"{self._proxy_refresh_error}",
+                        file=sys.stderr,
+                    )
+        self._sync_local_tags_to_effective()
+        self._service_states = self._collect_service_states()
         self._api_replaced = self._is_replaced("api")
         self._web_replaced = self._is_replaced("web")
 
@@ -1522,6 +2052,7 @@ class Release:
         if self._lock_handle is None:
             return
         try:
+            states = self._service_states or self._collect_service_states()
             _atomic_json(
                 self.config.state_dir / "last-failure.json",
                 {
@@ -1537,17 +2068,26 @@ class Release:
                     "web_replaced": self._is_replaced("web"),
                     "worker_replaced": self._is_replaced("celery-worker"),
                     "beat_replaced": self._is_replaced("celery-beat"),
+                    "services_attempted": sorted(self._attempted_services),
                     "services_replaced": sorted(self._replaced_services),
                     "services_rolled_back": sorted(
                         self._rolled_back_services
                     ),
                     "rollback_failed": dict(self._rollback_failed_services),
+                    "rollback_warnings": dict(self._rollback_warnings),
+                    "service_states": states,
+                    "proxy_refresh_required": self._proxy_refresh_required,
+                    "proxy_refreshed": self._proxy_refreshed,
+                    "proxy_refresh_error": self._proxy_refresh_error,
                     "image_rollback": (
                         "not-attempted"
                         if not self._rollback_attempted
                         else (
                             "partial"
-                            if self._rollback_failed_services
+                            if (
+                                self._rollback_failed_services
+                                or self._proxy_refresh_error
+                            )
                             else "completed"
                         )
                     ),
@@ -1571,6 +2111,12 @@ class Release:
                 + (",".join(sorted(self._rolled_back_services)) or "none")
                 + " failed="
                 + (",".join(sorted(self._rollback_failed_services)) or "none")
+                + f" proxy_refreshed={int(self._proxy_refreshed)}"
+                + (
+                    f" proxy_error={self._proxy_refresh_error}"
+                    if self._proxy_refresh_error
+                    else ""
+                )
                 + "; database migrations are not reverted",
                 file=sys.stderr,
             )

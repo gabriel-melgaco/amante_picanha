@@ -143,8 +143,8 @@ class PaymentAttempt(models.Model):
     approved_at = models.DateTimeField(null=True, blank=True)
     reconcile_attempts = models.PositiveSmallIntegerField(default=0)
     last_reconciled_at = models.DateTimeField(null=True, blank=True)
-    post_approval_checks = models.PositiveSmallIntegerField(default=0)
-    post_approval_failures = models.PositiveSmallIntegerField(default=0)
+    post_approval_checks = models.PositiveIntegerField(default=0)
+    post_approval_failures = models.PositiveIntegerField(default=0)
     post_approval_last_error = models.CharField(
         max_length=64, blank=True, default=""
     )

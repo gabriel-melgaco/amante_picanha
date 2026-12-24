@@ -1216,3 +1216,313 @@ class PaymentConcurrencyTests(TransactionTestCase):
         self.assertEqual(
             Variant.objects.get(pk=variant.pk).stock_quantity, 1
         )
+
+    def _deadlock_detail(self, exc):
+        sqlstate = getattr(exc, "pgcode", None) or getattr(
+            exc, "sqlstate", None
+        )
+        cause = getattr(exc, "__cause__", None)
+        if not sqlstate and cause is not None:
+            sqlstate = getattr(cause, "pgcode", None) or getattr(
+                cause, "sqlstate", None
+            )
+        return type(exc).__name__, sqlstate, str(exc)
+
+    def test_webhook_event_lock_then_order_resources_attempt_has_no_deadlock_with_post_approval_failure(self):
+        from payments import services as payment_services
+        from payments.models import PaymentWebhookEvent
+
+        order, variant, _listing = self.make_order(
+            stock=2,
+            suffix=f"LOCKEVT{uuid.uuid4().hex[:4].upper()}",
+        )
+        remote_order_id = "ORD01LOCKEVT01"
+        captured = {}
+
+        def create(payload, key):
+            captured["payload"] = payload
+            return provider_order(payload, order_id=remote_order_id)
+
+        self.gateway.create_handler = create
+        attempt, _ = create_payment_attempt(
+            self.user,
+            order.pk,
+            {
+                "operation_id": str(uuid.uuid4()),
+                "method": "pix",
+                "settings_version": 0,
+            },
+        )
+        self.assertEqual(attempt.status, "approved")
+        order.refresh_from_db()
+        self.assertEqual(order.status, Order.Status.PAID)
+        approved = provider_order(
+            captured["payload"], order_id=remote_order_id
+        )
+        headers = signed_webhook_headers(remote_order_id)
+        event, created = parse_and_store_webhook(
+            {
+                "x-signature": headers["HTTP_X_SIGNATURE"],
+                "x-request-id": headers["HTTP_X_REQUEST_ID"],
+            },
+            {"data.id": remote_order_id, "type": "order"},
+            webhook_body(approved),
+        )
+        self.assertTrue(created)
+        PaymentWebhookEvent.objects.filter(pk=event.pk).update(
+            status=PaymentWebhookEvent.Status.QUEUED,
+            attempts=1,
+            next_attempt_at=None,
+        )
+        now = timezone.now()
+        webhook_holds_event = threading.Event()
+        post_has_order_locks = threading.Event()
+        webhook_about_to_lock_order = threading.Event()
+        original_lock = payment_services._lock_order_and_resources
+        original_tick = threading.current_thread
+        results = {}
+
+        def wrapped_lock(order_id):
+            thread_name = original_tick().name
+            if thread_name == "webhook-event-thread":
+                webhook_holds_event.set()
+                self.assertTrue(post_has_order_locks.wait(timeout=10))
+                webhook_about_to_lock_order.set()
+            result = original_lock(order_id)
+            if thread_name == "post-approval-thread":
+                post_has_order_locks.set()
+                self.assertTrue(
+                    webhook_about_to_lock_order.wait(timeout=10)
+                )
+            return result
+
+        def webhook_worker():
+            threading.current_thread().name = "webhook-event-thread"
+            close_old_connections()
+            try:
+                results["webhook"] = _claim_webhook_event(
+                    event.pk, now=now
+                )
+            except Exception as exc:
+                results["webhook_error"] = self._deadlock_detail(exc)
+            finally:
+                close_old_connections()
+
+        def post_approval_worker():
+            threading.current_thread().name = "post-approval-thread"
+            close_old_connections()
+            try:
+                results["post_approval"] = (
+                    payment_services._record_post_approval_failure(
+                        attempt.pk,
+                        "provider_http_503",
+                        now=now,
+                        max_checks=1,
+                        window_days=30,
+                    )
+                )
+            except Exception as exc:
+                results["post_approval_error"] = (
+                    self._deadlock_detail(exc)
+                )
+            finally:
+                close_old_connections()
+
+        with self.settings(PAYMENTS_WEBHOOK_MAX_ATTEMPTS=1), patch(
+            "payments.services._lock_order_and_resources",
+            side_effect=wrapped_lock,
+        ):
+            webhook_thread = threading.Thread(target=webhook_worker)
+            webhook_thread.start()
+            self.assertTrue(webhook_holds_event.wait(timeout=10))
+            post_thread = threading.Thread(
+                target=post_approval_worker
+            )
+            post_thread.start()
+            webhook_thread.join(timeout=20)
+            post_thread.join(timeout=20)
+        self.assertFalse(webhook_thread.is_alive())
+        self.assertFalse(post_thread.is_alive())
+        self.assertNotIn("webhook_error", results, results)
+        self.assertNotIn("post_approval_error", results, results)
+        self.assertEqual(results.get("webhook"), (None, "exhausted"))
+        self.assertTrue(results.get("post_approval"))
+
+        attempt.refresh_from_db()
+        order.refresh_from_db()
+        event.refresh_from_db()
+        self.assertEqual(attempt.status, "approved")
+        self.assertEqual(order.status, Order.Status.PAID)
+        self.assertEqual(event.status, PaymentWebhookEvent.Status.FAILED)
+        self.assertIsNone(event.next_attempt_at)
+        self.assertEqual(
+            PaymentIncident.objects.filter(
+                order=order,
+                attempt=attempt,
+                kind="post_approval_reconciliation_exhausted",
+                detail_code="provider_http_503",
+            ).count(),
+            1,
+        )
+        self.assertEqual(
+            PaymentIncident.objects.filter(
+                order=order,
+                attempt=attempt,
+                kind="webhook_retry_exhausted",
+            ).count(),
+            1,
+        )
+        self.assertEqual(
+            StockMovement.objects.filter(
+                variant_id=variant.pk, origin="order_payment"
+            ).count(),
+            1,
+        )
+        self.assertEqual(
+            Variant.objects.get(pk=variant.pk).stock_quantity, 1
+        )
+        self.assertEqual(
+            StockReservation.objects.get(order=order).status, "consumed"
+        )
+        self.assertFalse(
+            payment_services._record_post_approval_failure(
+                attempt.pk,
+                "provider_http_503",
+                now=now,
+                max_checks=1,
+                window_days=30,
+            )
+        )
+        self.assertEqual(
+            _claim_webhook_event(event.pk, now=now), (None, "exhausted")
+        )
+        self.assertEqual(
+            PaymentIncident.objects.filter(
+                order=order,
+                kind="post_approval_reconciliation_exhausted",
+            ).count(),
+            1,
+        )
+        self.assertEqual(
+            PaymentIncident.objects.filter(
+                order=order, kind="webhook_retry_exhausted"
+            ).count(),
+            1,
+        )
+        self.assertFalse(
+            any(call[0] == "get" for call in self.gateway.calls)
+        )
+
+    def test_reconcile_external_get_does_not_hold_order_or_attempt_locks(self):
+        from payments import services as payment_services
+
+        order, variant, _listing = self.make_order(
+            stock=2,
+            suffix=f"GETLOCK{uuid.uuid4().hex[:4].upper()}",
+        )
+        remote_order_id = "ORD01GETLOCK01"
+        captured = {}
+
+        def create(payload, key):
+            captured["payload"] = payload
+            return provider_order(payload, order_id=remote_order_id)
+
+        self.gateway.create_handler = create
+        attempt, _ = create_payment_attempt(
+            self.user,
+            order.pk,
+            {
+                "operation_id": str(uuid.uuid4()),
+                "method": "pix",
+                "settings_version": 0,
+            },
+        )
+        self.assertEqual(attempt.status, "approved")
+        now = timezone.now()
+        approved = provider_order(
+            captured["payload"], order_id=remote_order_id
+        )
+        get_started = threading.Event()
+        release_get = threading.Event()
+        results = {}
+
+        def blocking_get(order_key):
+            get_started.set()
+            self.assertTrue(release_get.wait(timeout=10))
+            return approved
+
+        self.gateway.get_handler = blocking_get
+
+        def reconcile_worker():
+            close_old_connections()
+            try:
+                results["reconcile"] = reconcile_attempt(
+                    attempt.pk,
+                    now=now,
+                    include_terminal=True,
+                    raise_errors=True,
+                    source="post_approval",
+                )
+            except Exception as exc:
+                results["reconcile_error"] = self._deadlock_detail(exc)
+            finally:
+                close_old_connections()
+
+        def write_worker():
+            close_old_connections()
+            try:
+                results["write"] = (
+                    payment_services._record_post_approval_failure(
+                        attempt.pk,
+                        "provider_http_503",
+                        now=now,
+                        max_checks=10,
+                        window_days=30,
+                    )
+                )
+            except Exception as exc:
+                results["write_error"] = self._deadlock_detail(exc)
+            finally:
+                close_old_connections()
+
+        reconcile_thread = threading.Thread(target=reconcile_worker)
+        reconcile_thread.start()
+        writer_thread = None
+        try:
+            self.assertTrue(get_started.wait(timeout=10))
+            writer_thread = threading.Thread(target=write_worker)
+            writer_thread.start()
+            writer_thread.join(timeout=5)
+            self.assertFalse(
+                writer_thread.is_alive(),
+                "writer blocked while external GET was in progress",
+            )
+        finally:
+            release_get.set()
+            reconcile_thread.join(timeout=20)
+            if writer_thread is not None:
+                writer_thread.join(timeout=20)
+        self.assertFalse(reconcile_thread.is_alive())
+        if writer_thread is not None:
+            self.assertFalse(writer_thread.is_alive())
+        self.assertNotIn("reconcile_error", results, results)
+        self.assertNotIn("write_error", results, results)
+        self.assertTrue(results.get("write"))
+        self.assertEqual(results["reconcile"].status, "approved")
+        attempt.refresh_from_db()
+        order.refresh_from_db()
+        self.assertEqual(attempt.status, "approved")
+        self.assertEqual(attempt.post_approval_failures, 1)
+        self.assertEqual(order.status, Order.Status.PAID)
+        self.assertEqual(
+            StockMovement.objects.filter(
+                variant_id=variant.pk, origin="order_payment"
+            ).count(),
+            1,
+        )
+        self.assertEqual(
+            Variant.objects.get(pk=variant.pk).stock_quantity, 1
+        )
+        self.assertEqual(
+            StockReservation.objects.get(order=order).status, "consumed"
+        )

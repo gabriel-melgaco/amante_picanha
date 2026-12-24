@@ -140,6 +140,20 @@ function recoveryResult(overrides = {}) {
   }
 }
 
+function intentPayload(operationId, overrides = {}) {
+  return {
+    version: 1,
+    order_id: ORDER_ID,
+    operation_id: operationId,
+    method: 'pix',
+    installments: 1,
+    settings_version: 2,
+    base_attempt_id: '',
+    created_at: Date.now(),
+    ...overrides,
+  }
+}
+
 const USER = { id: 1, email: 'ana@example.invalid' }
 
 function storageKey() {
@@ -216,6 +230,7 @@ describe('OrderPayment idempotency and recovery', () => {
 
     view.unmount()
     createPaymentAttempt.mockClear()
+    onOrderRefresh.mockClear()
     fetchPaymentAttempt.mockResolvedValue({
       kind: 'ok',
       status: 200,
@@ -230,22 +245,45 @@ describe('OrderPayment idempotency and recovery', () => {
         },
       ),
     })
+    recoverPaymentOperation.mockResolvedValueOnce(
+      recoveryResult({
+        operation_id: OP_1,
+        state: 'attempt_found',
+        attempt: summary(),
+        retry_after_seconds: 0,
+      }),
+    )
     paymentMocks.newPaymentOperationId.mockReturnValue(OP_2)
     renderPayment({
       order: baseOrder({ payment: summary({ status: 'pending', status_label: 'Pendente' }) }),
-      onOrderRefresh: vi.fn(),
+      onOrderRefresh,
     })
 
+    expect(
+      await screen.findByText(/Cobrança em confirmação/),
+    ).toBeInTheDocument()
+    expect(
+      JSON.parse(window.localStorage.getItem(storageKey())).operation_id,
+    ).toBe(OP_1)
+    expect(
+      window.localStorage.getItem(`${storageKey()}:${OP_1}`),
+    ).not.toBeNull()
+    expect(
+      screen.queryByRole('button', { name: 'Gerar QR Code Pix' }),
+    ).not.toBeInTheDocument()
+    expect(createPaymentAttempt).not.toHaveBeenCalled()
+
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Verificar situação' }),
+    )
     await waitFor(() => {
-      expect(fetchPaymentAttempt).toHaveBeenCalledWith(
-        ORDER_ID,
-        ATTEMPT_ID,
-        expect.anything(),
-      )
+      expect(recoverPaymentOperation).toHaveBeenCalledWith(ORDER_ID, OP_1)
     })
     expect(await screen.findByAltText('QR Code Pix')).toBeInTheDocument()
     expect(screen.getByDisplayValue('000201recovered-pix')).toBeInTheDocument()
     expect(window.localStorage.getItem(storageKey())).toBeNull()
+    expect(window.localStorage.getItem(`${storageKey()}:${OP_1}`)).toBeNull()
+    expect(onOrderRefresh).toHaveBeenCalled()
     expect(createPaymentAttempt).not.toHaveBeenCalled()
   })
 
@@ -900,16 +938,7 @@ describe('OrderPayment idempotency and recovery', () => {
 
   it('discards a late recovered attempt when storage switches back to the other tab', async () => {
     const mainKey = storageKey()
-    const intentB = {
-      version: 1,
-      order_id: ORDER_ID,
-      operation_id: OP_2,
-      method: 'pix',
-      installments: 1,
-      settings_version: 2,
-      base_attempt_id: '',
-      created_at: Date.now(),
-    }
+    const intentB = intentPayload(OP_2)
     window.localStorage.setItem(`${mainKey}:${OP_2}`, JSON.stringify(intentB))
     window.localStorage.setItem(mainKey, JSON.stringify(intentB))
     const lateB = deferred()
@@ -921,11 +950,7 @@ describe('OrderPayment idempotency and recovery', () => {
     await waitFor(() => {
       expect(recoverPaymentOperation).toHaveBeenCalledWith(ORDER_ID, OP_2)
     })
-    const intentA = {
-      ...intentB,
-      operation_id: OP_1,
-      created_at: Date.now() + 1000,
-    }
+    const intentA = intentPayload(OP_1, { created_at: Date.now() + 1000 })
     window.localStorage.setItem(`${mainKey}:${OP_1}`, JSON.stringify(intentA))
     window.localStorage.setItem(mainKey, JSON.stringify(intentA))
     await act(async () => {
@@ -958,6 +983,284 @@ describe('OrderPayment idempotency and recovery', () => {
     expect(
       screen.getByRole('button', { name: 'Gerar QR Code Pix' }),
     ).toBeDisabled()
+  })
+
+  it('keeps concurrent unresolved journal entries when an order refresh shows another attempt', async () => {
+    createPaymentAttempt.mockResolvedValueOnce({ kind: 'timeout', status: 0 })
+    const view = renderPayment()
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Gerar QR Code Pix' }),
+    )
+    expect(await screen.findByText(/Cobrança em confirmação/)).toBeInTheDocument()
+
+    const mainKey = storageKey()
+    const intentA = JSON.parse(window.localStorage.getItem(`${mainKey}:${OP_1}`))
+    expect(intentA.operation_id).toBe(OP_1)
+    const intentB = intentPayload(OP_2, { created_at: Date.now() + 1000 })
+    window.localStorage.setItem(`${mainKey}:${OP_2}`, JSON.stringify(intentB))
+    window.localStorage.setItem(mainKey, JSON.stringify(intentB))
+
+    view.rerender(
+      <OrderPayment
+        order={baseOrder({
+          payment: summary({ status: 'pending', status_label: 'Pendente' }),
+        })}
+        user={USER}
+        onOrderRefresh={vi.fn()}
+        onAvailabilityChange={vi.fn()}
+      />,
+    )
+    await waitFor(() => {
+      expect(fetchPaymentAttempt).toHaveBeenCalledWith(
+        ORDER_ID,
+        ATTEMPT_ID,
+        expect.anything(),
+      )
+    })
+    expect(
+      JSON.parse(window.localStorage.getItem(mainKey)).operation_id,
+    ).toBe(OP_2)
+    expect(window.localStorage.getItem(`${mainKey}:${OP_1}`)).not.toBeNull()
+    expect(window.localStorage.getItem(`${mainKey}:${OP_2}`)).not.toBeNull()
+    expect(
+      screen.queryByRole('button', { name: 'Gerar QR Code Pix' }),
+    ).not.toBeInTheDocument()
+    expect(await screen.findByText(/Cobrança em confirmação/)).toBeInTheDocument()
+    expect(createPaymentAttempt).toHaveBeenCalledTimes(1)
+  })
+
+  it('without Web Locks keeps both tab identities across a lost response and refresh of the other tab', async () => {
+    delete navigator.locks
+    paymentMocks.newPaymentOperationId
+      .mockReturnValueOnce(OP_1)
+      .mockReturnValueOnce(OP_2)
+    const pendingA = deferred()
+    const pendingB = deferred()
+    createPaymentAttempt
+      .mockImplementationOnce(() => pendingA.promise)
+      .mockImplementationOnce(() => pendingB.promise)
+    const onOrderRefreshA = vi.fn()
+
+    const first = renderPayment({ onOrderRefresh: onOrderRefreshA })
+    const second = renderPayment()
+    const firstButton = await within(first.container).findByRole(
+      'button',
+      { name: 'Gerar QR Code Pix' },
+    )
+    fireEvent.click(firstButton)
+    await waitFor(() => expect(createPaymentAttempt).toHaveBeenCalledTimes(1))
+    const mainKey = storageKey()
+    const aJournalRaw = window.localStorage.getItem(`${mainKey}:${OP_1}`)
+    expect(JSON.parse(aJournalRaw).operation_id).toBe(OP_1)
+
+    // Tab B acted before it observed tab A's main-key write.
+    window.localStorage.clear()
+    const secondButton = within(second.container).getByRole(
+      'button',
+      { name: 'Gerar QR Code Pix' },
+    )
+    fireEvent.click(secondButton)
+    await waitFor(() => expect(createPaymentAttempt).toHaveBeenCalledTimes(2))
+    expect(createPaymentAttempt.mock.calls[0][1].operation_id).toBe(OP_1)
+    expect(createPaymentAttempt.mock.calls[1][1].operation_id).toBe(OP_2)
+    expect(
+      JSON.parse(window.localStorage.getItem(mainKey)).operation_id,
+    ).toBe(OP_2)
+    window.localStorage.setItem(`${mainKey}:${OP_1}`, aJournalRaw)
+    expect(window.localStorage.getItem(`${mainKey}:${OP_1}`)).not.toBeNull()
+    expect(window.localStorage.getItem(`${mainKey}:${OP_2}`)).not.toBeNull()
+
+    // B lost its response; its journal must survive an order refresh of A.
+    await act(async () => {
+      pendingB.resolve({ kind: 'network', status: 0 })
+    })
+    expect(
+      within(second.container).getByText(/Cobrança em confirmação/),
+    ).toBeInTheDocument()
+    expect(
+      JSON.parse(window.localStorage.getItem(mainKey)).operation_id,
+    ).toBe(OP_2)
+
+    fetchPaymentAttempt.mockResolvedValueOnce({
+      kind: 'ok',
+      status: 200,
+      attempt: detail({}, {
+        pix: {
+          qr_code: '000201tab-a-attempt',
+          qr_code_base64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB',
+          ticket_url: null,
+        },
+      }),
+    })
+    await act(async () => {
+      pendingA.resolve({
+        kind: 'ok',
+        status: 201,
+        attempt: summary(),
+        replayed: false,
+      })
+    })
+    await waitFor(() => {
+      expect(fetchPaymentAttempt).toHaveBeenCalledWith(
+        ORDER_ID,
+        ATTEMPT_ID,
+        expect.anything(),
+      )
+    })
+    expect(window.localStorage.getItem(`${mainKey}:${OP_1}`)).toBeNull()
+    expect(window.localStorage.getItem(`${mainKey}:${OP_2}`)).not.toBeNull()
+    expect(
+      JSON.parse(window.localStorage.getItem(mainKey)).operation_id,
+    ).toBe(OP_2)
+
+    fetchPaymentAttempt.mockResolvedValueOnce({
+      kind: 'not_found',
+      status: 404,
+    })
+    first.rerender(
+      <OrderPayment
+        order={baseOrder({
+          payment: summary({ status: 'pending', status_label: 'Pendente' }),
+        })}
+        user={USER}
+        onOrderRefresh={onOrderRefreshA}
+        onAvailabilityChange={vi.fn()}
+      />,
+    )
+    await waitFor(() => {
+      expect(fetchPaymentAttempt.mock.calls.length).toBeGreaterThanOrEqual(2)
+    })
+    expect(
+      JSON.parse(window.localStorage.getItem(mainKey)).operation_id,
+    ).toBe(OP_2)
+    expect(window.localStorage.getItem(`${mainKey}:${OP_2}`)).not.toBeNull()
+    expect(
+      within(second.container).getByRole('button', {
+        name: 'Gerar QR Code Pix',
+      }),
+    ).toBeDisabled()
+
+    first.unmount()
+    second.unmount()
+    recoverPaymentOperation
+      .mockResolvedValueOnce(
+        recoveryResult({
+          operation_id: OP_2,
+          state: 'pending_observation',
+          retry_after_seconds: 120,
+        }),
+      )
+      .mockResolvedValueOnce(
+        recoveryResult({
+          operation_id: OP_2,
+          state: 'absence_confirmed',
+          retry_after_seconds: 0,
+        }),
+      )
+    renderPayment({
+      order: baseOrder({
+        payment: summary({ status: 'pending', status_label: 'Pendente' }),
+      }),
+    })
+    expect(
+      await screen.findByText(/Cobrança em confirmação/),
+    ).toBeInTheDocument()
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Verificar situação' }),
+    )
+    await waitFor(() => {
+      expect(recoverPaymentOperation).toHaveBeenCalledWith(ORDER_ID, OP_2)
+    })
+    expect(
+      await screen.findByText(/Não foi possível confirmar se a operação anterior/),
+    ).toBeInTheDocument()
+    expect(
+      JSON.parse(window.localStorage.getItem(mainKey)).operation_id,
+    ).toBe(OP_2)
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Verificar situação' }),
+    )
+    await waitFor(() => {
+      expect(recoverPaymentOperation).toHaveBeenCalledTimes(2)
+    })
+    expect(window.localStorage.getItem(mainKey)).toBeNull()
+    expect(window.localStorage.getItem(`${mainKey}:${OP_2}`)).toBeNull()
+    expect(await screen.findByText(/sem cobrança registrada/)).toBeInTheDocument()
+    expect(createPaymentAttempt).toHaveBeenCalledTimes(2)
+    expect(
+      JSON.parse(aJournalRaw).operation_id,
+    ).toBe(OP_1)
+  })
+
+  it('discards recovery detail for A when another tab stores B while the detail GET is pending', async () => {
+    const mainKey = storageKey()
+    const intentA = intentPayload(OP_1)
+    window.localStorage.setItem(`${mainKey}:${OP_1}`, JSON.stringify(intentA))
+    window.localStorage.setItem(mainKey, JSON.stringify(intentA))
+    const detailA = deferred()
+    const onOrderRefresh = vi.fn()
+    recoverPaymentOperation.mockResolvedValueOnce(
+      recoveryResult({
+        operation_id: OP_1,
+        state: 'attempt_found',
+        attempt: summary(),
+        retry_after_seconds: 0,
+      }),
+    )
+    fetchPaymentAttempt.mockImplementationOnce(() => detailA.promise)
+    renderPayment({ onOrderRefresh })
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Verificar situação' }),
+    )
+    await waitFor(() => {
+      expect(fetchPaymentAttempt).toHaveBeenCalledWith(
+        ORDER_ID,
+        ATTEMPT_ID,
+        expect.anything(),
+      )
+    })
+
+    const intentB = intentPayload(OP_2, { created_at: Date.now() + 1000 })
+    window.localStorage.setItem(`${mainKey}:${OP_2}`, JSON.stringify(intentB))
+    window.localStorage.setItem(mainKey, JSON.stringify(intentB))
+    await act(async () => {
+      window.dispatchEvent(new StorageEvent('storage', {
+        key: mainKey,
+        newValue: JSON.stringify(intentB),
+      }))
+    })
+    await act(async () => {
+      detailA.resolve({
+        kind: 'ok',
+        status: 200,
+        attempt: detail({}, {
+          pix: {
+            qr_code: '000201stale-a-detail',
+            qr_code_base64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB',
+            ticket_url: null,
+          },
+        }),
+      })
+    })
+    await waitFor(() => {
+      expect(
+        screen.getByRole('button', { name: 'Verificar situação' }),
+      ).toBeEnabled()
+    })
+    expect(
+      JSON.parse(window.localStorage.getItem(mainKey)).operation_id,
+    ).toBe(OP_2)
+    expect(window.localStorage.getItem(`${mainKey}:${OP_2}`)).not.toBeNull()
+    expect(window.localStorage.getItem(`${mainKey}:${OP_1}`)).not.toBeNull()
+    expect(screen.queryByAltText('QR Code Pix')).not.toBeInTheDocument()
+    expect(
+      screen.getByText(/Cobrança em confirmação/),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: 'Gerar QR Code Pix' }),
+    ).toBeDisabled()
+    expect(onOrderRefresh).not.toHaveBeenCalled()
+    expect(recoverPaymentOperation).toHaveBeenCalledTimes(1)
   })
 })
 
