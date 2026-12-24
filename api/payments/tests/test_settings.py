@@ -16,6 +16,7 @@ from payments.models import (
     PaymentSettings,
 )
 from payments.services import (
+    _safe_https_url,
     compute_plan,
     get_payment_settings,
     public_payment_options,
@@ -62,6 +63,33 @@ class PaymentSettingsDefaultTests(TestCase):
             runtime = get_mercado_pago_runtime()
             self.assertFalse(runtime.ready)
             self.assertEqual(runtime.error_code, "payment_provider_not_configured")
+
+    def test_safe_challenge_url_allowlist_accepts_only_https_mercado_pago_hosts(self):
+        allowed = (
+            "https://mercadopago.com.br/auth/challenge",
+            "https://www.mercadopago.com.br/auth/challenge",
+            "https://api.mercadopago.com.br/auth/challenge",
+            "https://mercadopago.com/auth/challenge",
+            "https://sub.mercadopago.com/auth/challenge",
+            "https://mercadopago.com.ar/auth/challenge",
+            "https://www.mercadopago.com.ar/auth/challenge",
+        )
+        for url in allowed:
+            with self.subTest(url=url):
+                self.assertEqual(_safe_https_url(url), url)
+        rejected = (
+            "http://mercadopago.com.br/auth/challenge",
+            "javascript:alert(1)",
+            "https://evilmercadopago.com/auth/challenge",
+            "https://mercadopago.com.evil.example/auth/challenge",
+            "https://mercadopago.com.br.evil.example/auth/challenge",
+            "https://mercadopago.com.br@evil.example/auth/challenge",
+            "https://user:pass@mercadopago.com.br/auth/challenge",
+            "https://mercadopago.com.br:bad/auth/challenge",
+        )
+        for url in rejected:
+            with self.subTest(url=url):
+                self.assertIsNone(_safe_https_url(url))
 
 
 @override_settings(**RUNTIME_OVERRIDES)

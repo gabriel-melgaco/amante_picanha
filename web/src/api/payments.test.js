@@ -16,6 +16,7 @@ import {
   validPaymentIncident,
   validPaymentOptions,
   validPaymentSettings,
+  validMercadoPagoUrl,
 } from './payments.js'
 
 function jsonResponse(body, status = 200) {
@@ -118,6 +119,31 @@ function mockFetch(...responses) {
 }
 
 describe('payments API contracts', () => {
+  it('accepts only exact Mercado Pago HTTPS hosts for 3DS and ticket URLs', () => {
+    for (const url of [
+      'https://mercadopago.com.br/auth/challenge',
+      'https://www.mercadopago.com.br/auth/challenge',
+      'https://api.mercadopago.com.br/auth/challenge',
+      'https://mercadopago.com/auth/challenge',
+      'https://sub.mercadopago.com/auth/challenge',
+      'https://mercadopago.com.ar/auth/challenge',
+      'https://www.mercadopago.com.ar/auth/challenge',
+    ]) {
+      expect(validMercadoPagoUrl(url), url).toBe(true)
+    }
+    for (const url of [
+      'http://mercadopago.com.br/auth/challenge',
+      'javascript:alert(1)',
+      'https://evilmercadopago.com/auth/challenge',
+      'https://mercadopago.com.evil.example/auth/challenge',
+      'https://mercadopago.com.br.evil.example/auth/challenge',
+      'https://mercadopago.com.br@evil.example/auth/challenge',
+      'https://user:pass@mercadopago.com.br/auth/challenge',
+    ]) {
+      expect(validMercadoPagoUrl(url), url).toBe(false)
+    }
+  })
+
   it('validates strict payment options, attempts, config and management payloads', () => {
     expect(validPaymentAttemptSummary(SUMMARY)).toBe(true)
     expect(validPaymentAttemptSummary({ ...SUMMARY, total_amount: '125.99' })).toBe(false)

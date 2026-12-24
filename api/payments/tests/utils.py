@@ -77,16 +77,28 @@ class FakeGateway:
         return self._resolve(self.cancel_handler, 200, order_id)
 
     def search_order_by_reference(
-        self, external_reference, *, begin_date, end_date
+        self, external_reference, *, begin_date, end_date, page=None, page_size=None
     ):
-        self.calls.append(("search", external_reference, begin_date, end_date))
-        return self._resolve(
-            self.search_handler,
-            200,
-            external_reference,
-            begin_date,
-            end_date,
+        self.calls.append(
+            ("search", external_reference, begin_date, end_date, page, page_size)
         )
+        args = (external_reference, begin_date, end_date)
+        if page is not None:
+            args = (*args, page, page_size)
+        try:
+            return self._resolve(
+                self.search_handler, 200, *args
+            )
+        except TypeError:
+            if page is None:
+                raise
+            return self._resolve(
+                self.search_handler,
+                200,
+                external_reference,
+                begin_date,
+                end_date,
+            )
 
 
 def provider_order(

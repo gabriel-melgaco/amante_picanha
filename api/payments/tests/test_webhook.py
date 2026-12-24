@@ -22,8 +22,12 @@ from payments.services import (
     parse_and_store_webhook,
     process_webhook_event,
     reconcile_attempt,
+    reconcile_pending_payments,
 )
-from payments.tasks import process_payment_webhook_event
+from payments.tasks import (
+    process_payment_webhook_event,
+    reconcile_pending_payments as reconcile_pending_payments_task,
+)
 from payments.tests.utils import (
     PaymentAPITestBase,
     pix_pending_order,
@@ -652,3 +656,245 @@ class PaymentWebhookTests(PaymentAPITestBase):
         self.assertEqual(incidents.status_code, 200)
         self.assertEqual(incidents.json()["count"], 1)
         self.assertNotIn("52998224725", json.dumps(incidents.json()))
+
+    def _store_signed_event(self, remote, *, action="order.processed"):
+        body = webhook_body(remote, action=action)
+        data_id = body["data"]["id"]
+        headers = signed_webhook_headers(data_id)
+        event, created = parse_and_store_webhook(
+            {
+                "x-signature": headers["HTTP_X_SIGNATURE"],
+                "x-request-id": headers["HTTP_X_REQUEST_ID"],
+            },
+            {"data.id": data_id, "type": "order"},
+            body,
+        )
+        self.assertTrue(created)
+        return event
+
+    def test_verified_post_approval_reversal_is_audited_without_undoing_paid_stock(self):
+        order, _listing, variant, _quote = self.make_payment_order(stock=3)
+        captured = {}
+
+        def create(payload, key):
+            captured["payload"] = payload
+            return provider_order(payload, order_id="ORD01REVERSAL01")
+
+        self.gateway.create_handler = create
+        response = self.post_attempt(order.pk, self.attempt_payload("pix"))
+        self.assertEqual(response.status_code, 201, response.content.decode())
+        order.refresh_from_db()
+        self.assertEqual(order.status, Order.Status.PAID)
+        self.assertEqual(StockMovement.objects.count(), 1)
+        self.assertEqual(Variant.objects.get(pk=variant.pk).stock_quantity, 2)
+        approved_remote = provider_order(
+            captured["payload"], order_id="ORD01REVERSAL01"
+        )
+        refunded_remote = provider_order(
+            captured["payload"],
+            order_id="ORD01REVERSAL01",
+            status="refunded",
+            status_detail="refunded",
+            payment_status="refunded",
+            payment_status_detail="refunded",
+        )
+
+        # A notification alone is not proof of reversal: the authenticated GET
+        # still reports approved, so no incident is recorded.
+        first_event = self._store_signed_event(
+            refunded_remote, action="order_updated"
+        )
+        self.gateway.get_handler = lambda order_id: approved_remote
+        first = process_webhook_event(first_event.pk)
+        self.assertEqual(first["status"], "processed")
+        self.assertFalse(
+            PaymentIncident.objects.filter(
+                order=order, kind="post_approval_incident"
+            ).exists()
+        )
+        # The verified refunded resource becomes an auditable financial
+        # incident; order/stock history stays intact and is not reversed.
+        second_event = self._store_signed_event(
+            refunded_remote, action="order_refunded"
+        )
+        self.gateway.get_handler = lambda order_id: refunded_remote
+        second = process_webhook_event(second_event.pk)
+        self.assertEqual(second["status"], "processed")
+        incident = PaymentIncident.objects.get(
+            order=order, kind="post_approval_incident"
+        )
+        self.assertEqual(incident.detail_code, "refunded")
+        self.assertEqual(incident.evidence.get("provider_status"), "refunded")
+        self.assertEqual(PaymentIncident.objects.count(), 1)
+        attempt = PaymentAttempt.objects.get(order=order)
+        self.assertEqual(attempt.status, PaymentAttempt.Status.APPROVED)
+        self.assertEqual(attempt.failure_code, "provider_refunded")
+        order.refresh_from_db()
+        self.assertEqual(order.status, Order.Status.PAID)
+        self.assertEqual(StockMovement.objects.count(), 1)
+        self.assertEqual(Variant.objects.get(pk=variant.pk).stock_quantity, 2)
+        self.assertEqual(
+            StockReservation.objects.get(order=order).status, "consumed"
+        )
+        duplicate = process_webhook_event(second_event.pk)
+        self.assertEqual(duplicate["status"], "duplicate")
+        self.assertEqual(PaymentIncident.objects.count(), 1)
+        self.assertEqual(StockMovement.objects.count(), 1)
+
+    def test_missed_reversal_recovery_is_bounded_and_not_refetched_excessively(self):
+        order, _listing, variant, _quote = self.make_payment_order()
+        captured = {}
+
+        def create(payload, key):
+            captured["payload"] = payload
+            return provider_order(payload, order_id="ORD01MISSEDREV")
+
+        self.gateway.create_handler = create
+        response = self.post_attempt(order.pk, self.attempt_payload("pix"))
+        self.assertEqual(response.status_code, 201, response.content.decode())
+        refunded_remote = provider_order(
+            captured["payload"],
+            order_id="ORD01MISSEDREV",
+            status="refunded",
+            status_detail="refunded",
+            payment_status="refunded",
+            payment_status_detail="refunded",
+        )
+        get_calls = []
+
+        def get_order(order_id):
+            get_calls.append(order_id)
+            return refunded_remote
+
+        self.gateway.get_handler = get_order
+        now = timezone.now() + timedelta(seconds=5)
+        result = reconcile_pending_payments(now=now)
+        self.assertEqual(result["post_approval_checked"], 1)
+        self.assertTrue(
+            PaymentIncident.objects.filter(
+                order=order,
+                kind="post_approval_incident",
+                detail_code="refunded",
+            ).exists()
+        )
+        attempt = PaymentAttempt.objects.get(order=order)
+        self.assertEqual(attempt.post_approval_checks, 1)
+        self.assertIsNotNone(attempt.post_approval_checked_at)
+        self.assertEqual(len(get_calls), 1)
+        # Within the interval the approved order is not polled again.
+        reconcile_pending_payments(now=now + timedelta(seconds=30))
+        self.assertEqual(len(get_calls), 1)
+        self.assertEqual(StockMovement.objects.count(), 1)
+        order.refresh_from_db()
+        self.assertEqual(order.status, Order.Status.PAID)
+        self.assertEqual(Variant.objects.get(pk=variant.pk).stock_quantity, 2)
+
+    def test_failed_webhook_approval_is_persisted_retryable_and_processed_once(self):
+        order, _listing, variant, _quote = self.make_payment_order()
+        captured = {}
+
+        def create(payload, key):
+            captured["payload"] = payload
+            return pix_pending_order(payload, order_id="ORD01RETRYWEB1")
+
+        self.gateway.create_handler = create
+        self.create_pix_attempt(order)
+        approved_remote = provider_order(
+            captured["payload"], order_id="ORD01RETRYWEB1"
+        )
+        event = self._store_signed_event(approved_remote)
+        now = timezone.now()
+        self.gateway.get_handler = ProviderResponse(503, {"message": "down"})
+        failed = process_webhook_event(event.pk, now=now)
+        self.assertEqual(failed["status"], "retry")
+        event.refresh_from_db()
+        self.assertEqual(event.status, PaymentWebhookEvent.Status.FAILED)
+        self.assertEqual(event.attempts, 1)
+        self.assertIsNotNone(event.next_attempt_at)
+        self.assertGreater(event.next_attempt_at, now)
+        self.assertEqual(event.last_error_code, "payment_provider_unavailable")
+        order.refresh_from_db()
+        self.assertEqual(order.status, Order.Status.AWAITING_PAYMENT)
+        self.assertEqual(StockMovement.objects.count(), 0)
+
+        self.gateway.get_handler = lambda order_id: approved_remote
+        processed = process_webhook_event(
+            event.pk, now=event.next_attempt_at + timedelta(seconds=1)
+        )
+        self.assertEqual(processed["status"], "processed")
+        event.refresh_from_db()
+        self.assertEqual(event.status, PaymentWebhookEvent.Status.PROCESSED)
+        self.assertEqual(event.attempts, 2)
+        self.assertIsNone(event.next_attempt_at)
+        order.refresh_from_db()
+        self.assertEqual(order.status, Order.Status.PAID)
+        self.assertEqual(StockMovement.objects.count(), 1)
+        self.assertEqual(Variant.objects.get(pk=variant.pk).stock_quantity, 2)
+        self.assertEqual(
+            process_webhook_event(event.pk)["status"], "duplicate"
+        )
+        self.assertEqual(StockMovement.objects.count(), 1)
+
+    def test_stale_queued_webhook_recovers_after_claim_crash(self):
+        order, _listing, variant, _quote = self.make_payment_order()
+        captured = {}
+
+        def create(payload, key):
+            captured["payload"] = payload
+            return pix_pending_order(payload, order_id="ORD01STALEWEB1")
+
+        self.gateway.create_handler = create
+        self.create_pix_attempt(order)
+        approved_remote = provider_order(
+            captured["payload"], order_id="ORD01STALEWEB1"
+        )
+        event = self._store_signed_event(approved_remote)
+        PaymentWebhookEvent.objects.filter(pk=event.pk).update(
+            status=PaymentWebhookEvent.Status.QUEUED,
+            attempts=1,
+            next_attempt_at=timezone.now() - timedelta(seconds=1),
+        )
+        self.gateway.get_handler = lambda order_id: approved_remote
+        result = reconcile_pending_payments_task.run()
+        self.assertEqual(result["webhooks_processed"], 1)
+        event.refresh_from_db()
+        self.assertEqual(event.status, PaymentWebhookEvent.Status.PROCESSED)
+        order.refresh_from_db()
+        self.assertEqual(order.status, Order.Status.PAID)
+        self.assertEqual(StockMovement.objects.count(), 1)
+        self.assertEqual(Variant.objects.get(pk=variant.pk).stock_quantity, 2)
+
+    def test_webhook_retry_exhaustion_creates_operational_incident(self):
+        order, _listing, variant, _quote = self.make_payment_order()
+        captured = {}
+
+        def create(payload, key):
+            captured["payload"] = payload
+            return pix_pending_order(payload, order_id="ORD01EXHAUSTW1")
+
+        self.gateway.create_handler = create
+        self.create_pix_attempt(order)
+        approved_remote = provider_order(
+            captured["payload"], order_id="ORD01EXHAUSTW1"
+        )
+        event = self._store_signed_event(approved_remote)
+        self.gateway.get_handler = lambda order_id: ProviderResponse(500, {})
+        with self.settings(PAYMENTS_WEBHOOK_MAX_ATTEMPTS=1):
+            result = process_webhook_event(event.pk)
+        self.assertEqual(result["status"], "retry")
+        self.assertTrue(result["exhausted"])
+        event.refresh_from_db()
+        self.assertEqual(event.status, PaymentWebhookEvent.Status.FAILED)
+        self.assertEqual(event.attempts, 1)
+        self.assertIsNone(event.next_attempt_at)
+        self.assertTrue(
+            PaymentIncident.objects.filter(
+                order=order,
+                kind="webhook_retry_exhausted",
+                detail_code="payment_provider_unavailable",
+            ).exists()
+        )
+        self.assertEqual(process_webhook_event(event.pk)["status"], "exhausted")
+        order.refresh_from_db()
+        self.assertEqual(order.status, Order.Status.AWAITING_PAYMENT)
+        self.assertEqual(StockMovement.objects.count(), 0)

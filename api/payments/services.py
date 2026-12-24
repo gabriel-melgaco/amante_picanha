@@ -52,10 +52,22 @@ UUID_PATTERN = re.compile(
     r"^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
     re.IGNORECASE,
 )
-ACCENTED_HOST_SUFFIXES = (
-    ".mercadopago.com.br",
-    ".mercadopago.com",
-    ".mercadopago.com.ar",
+ALLOWED_MERCADO_PAGO_HOSTS = (
+    "mercadopago.com.br",
+    "mercadopago.com",
+    "mercadopago.com.ar",
+)
+ACCENTED_HOST_SUFFIXES = tuple(f".{host}" for host in ALLOWED_MERCADO_PAGO_HOSTS)
+TRANSIENT_REVIEW_REASONS = frozenset(
+    {
+        "payment_uncertain",
+        "provider_uncertain",
+        "cancel_requested",
+        "expiry_reconcile",
+        "method_change",
+        "before_new_attempt",
+        "reconciliation_required",
+    }
 )
 TERMINAL_STATUSES = frozenset(
     {
@@ -166,6 +178,13 @@ class Classification:
 class ReconciliationOutcome:
     status: str
     reviewed: int = 0
+
+
+@dataclass(frozen=True)
+class RemoteSearchOutcome:
+    kind: str
+    matches: tuple = ()
+    code: str = ""
 
 
 def _now():
@@ -689,8 +708,6 @@ def _order_for_user(user, order_id):
 
 
 def _lock_order_and_resources(order_id):
-    from django.db.models import QuerySet
-
     order = (
         Order.objects.select_for_update()
         .select_related("user")
@@ -699,13 +716,20 @@ def _lock_order_and_resources(order_id):
     )
     if order is None:
         raise PaymentNotFound("Order not found.")
-    attempts = list(
-        PaymentAttempt.objects.select_for_update()
+    # Deterministic order: order -> reservations -> stock/listing resources
+    # -> payment attempts. Never lock an attempt before its order.
+    list(
+        StockReservation.objects.select_for_update()
         .filter(order_id=order.pk)
         .order_by("pk")
         .values_list("pk", flat=True)
     )
-    del attempts
+    list(
+        CommercialLimitReservation.objects.select_for_update()
+        .filter(order_id=order.pk)
+        .order_by("pk")
+        .values_list("pk", flat=True)
+    )
     variant_ids = list(
         StockReservation.objects.filter(order_id=order.pk)
         .values_list("variant_id", flat=True)
@@ -727,6 +751,12 @@ def _lock_order_and_resources(order_id):
     list(
         ListingVariant.objects.select_for_update()
         .filter(pk__in=listing_variant_ids)
+        .order_by("pk")
+        .values_list("pk", flat=True)
+    )
+    list(
+        PaymentAttempt.objects.select_for_update()
+        .filter(order_id=order.pk)
         .order_by("pk")
         .values_list("pk", flat=True)
     )
@@ -864,9 +894,10 @@ def _safe_https_url(value, *, allowed_suffixes=ACCENTED_HOST_SUFFIXES):
     if parsed.username is not None or parsed.password is not None:
         return None
     host = parsed.hostname.lower()
-    if host not in ("mercadopago.com.br", "mercadopago.com", "www.mercadopago.com.br", "www.mercadopago.com", "www.mercadopago.com.ar"):
-        if not any(host.endswith(suffix) for suffix in allowed_suffixes):
-            return None
+    if host not in ALLOWED_MERCADO_PAGO_HOSTS and not any(
+        host.endswith(suffix) for suffix in ACCENTED_HOST_SUFFIXES
+    ):
+        return None
     try:
         parsed.port
     except ValueError:
@@ -1092,6 +1123,27 @@ def classify_remote_order(attempt, order, runtime, data, *, source, now=None):
             **extra,
         )
 
+    reversal_detail = ""
+    for candidate in (
+        remote_order_status,
+        remote_order_detail,
+        payment_status,
+        payment_detail,
+    ):
+        if candidate in ("refunded", "partially_refunded", "charged_back"):
+            reversal_detail = candidate
+            break
+    if reversal_detail:
+        reversal_code = {
+            "charged_back": "provider_charged_back",
+            "partially_refunded": "provider_partially_refunded",
+        }.get(reversal_detail, "provider_refunded")
+        return incident(
+            "post_approval_incident",
+            reversal_detail,
+            failure_code=reversal_code,
+        )
+
     if remote_order_status == "processed":
         if remote_order_detail != "accredited":
             return incident("provider_contract", "unexpected_order_detail")
@@ -1141,12 +1193,6 @@ def classify_remote_order(attempt, order, runtime, data, *, source, now=None):
             return result(PaymentAttempt.Status.EXPIRED, failure_code="provider_expired")
         return result(PaymentAttempt.Status.CANCELLED, failure_code="provider_canceled")
 
-    if remote_order_status == "refunded":
-        return result(PaymentAttempt.Status.DECLINED, failure_code="provider_refunded")
-
-    if remote_order_status == "charged_back":
-        return incident("post_approval_incident", "charged_back")
-
     return incident("provider_contract", "unexpected_order_status")
 
 
@@ -1173,15 +1219,42 @@ def _merge_evidence(attempt, classification):
     attempt.evidence = _sanitize_evidence(merged)
 
 
+def _mark_review_required_locked(order, reason, now):
+    if order.status != Order.Status.AWAITING_PAYMENT:
+        return False
+    if (
+        order.payment_review_required
+        and order.payment_review_reason
+        and order.payment_review_reason not in TRANSIENT_REVIEW_REASONS
+    ):
+        return False
+    clean_reason = _safe_code(reason, "payment_review_required")[:64]
+    if (
+        order.payment_review_required
+        and order.payment_review_reason == clean_reason
+    ):
+        return False
+    order.payment_review_required = True
+    order.payment_review_reason = clean_reason
+    order.save(
+        update_fields=[
+            "payment_review_required",
+            "payment_review_reason",
+            "updated_at",
+        ]
+    )
+    return True
+
+
 def _clear_review_if_no_blocking_locked(order, reason_allowed, now):
     if not order.payment_review_required:
-        return
+        return False
     if order.payment_review_reason not in reason_allowed:
-        return
+        return False
     if PaymentAttempt.objects.filter(
         order_id=order.pk, status__in=BLOCKING_STATUSES
     ).exists():
-        return
+        return False
     order.payment_review_required = False
     order.payment_review_reason = ""
     order.save(
@@ -1191,6 +1264,21 @@ def _clear_review_if_no_blocking_locked(order, reason_allowed, now):
             "updated_at",
         ]
     )
+    return True
+
+
+def _release_hold_if_no_blocking_locked(order, now):
+    if order.payment_review_required:
+        return False
+    if PaymentAttempt.objects.filter(
+        order_id=order.pk, status__in=BLOCKING_STATUSES
+    ).exists():
+        return False
+    if order.payment_hold_until is None:
+        return False
+    order.payment_hold_until = None
+    order.save(update_fields=["payment_hold_until", "updated_at"])
+    return True
 
 
 def _consume_order_reservations_locked(order, now, attempt):
@@ -1356,16 +1444,9 @@ def _apply_classification_locked(
         attempt.status = PaymentAttempt.Status.UNCERTAIN
         attempt.failure_code = classification.failure_code[:64]
         attempt.preparing_until = None
-        if order.status == Order.Status.AWAITING_PAYMENT:
-            order.payment_review_required = True
-            order.payment_review_reason = classification.incident_kind[:64]
-            order.save(
-                update_fields=[
-                    "payment_review_required",
-                    "payment_review_reason",
-                    "updated_at",
-                ]
-            )
+        _mark_review_required_locked(
+            order, classification.incident_kind, now
+        )
         attempt.save()
         return attempt
 
@@ -1707,6 +1788,7 @@ def _apply_classification_locked(
     attempt.preparing_until = None
     if classification.status == PaymentAttempt.Status.DECLINED:
         attempt.approved_at = None
+    attempt.save()
     if classification.status in (
         PaymentAttempt.Status.DECLINED,
         PaymentAttempt.Status.CANCELLED,
@@ -1714,16 +1796,10 @@ def _apply_classification_locked(
     ):
         _clear_review_if_no_blocking_locked(
             order,
-            {
-                "payment_uncertain",
-                "cancel_requested",
-                "expiry_reconcile",
-                "provider_uncertain",
-                "method_change",
-            },
+            TRANSIENT_REVIEW_REASONS,
             now,
         )
-    attempt.save()
+        _release_hold_if_no_blocking_locked(order, now)
     return attempt
 
 
@@ -1838,7 +1914,15 @@ def _build_provider_payload(attempt, order, *, card_token="", card_brand=""):
 
 
 def _mark_uncertain_after_provider_error(attempt_id, code, *, now, incident=False):
+    current = (
+        PaymentAttempt.objects.filter(pk=attempt_id)
+        .only("pk", "order_id")
+        .first()
+    )
+    if current is None:
+        raise PaymentNotFound("Payment attempt not found.")
     with transaction.atomic():
+        order = _lock_order_and_resources(current.order_id)
         attempt = (
             PaymentAttempt.objects.select_for_update()
             .select_related("order")
@@ -1847,13 +1931,6 @@ def _mark_uncertain_after_provider_error(attempt_id, code, *, now, incident=Fals
         )
         if attempt is None:
             raise PaymentNotFound("Payment attempt not found.")
-        order = _lock_order_and_resources(attempt.order_id)
-        attempt = (
-            PaymentAttempt.objects.select_for_update()
-            .select_related("order")
-            .filter(pk=attempt_id)
-            .first()
-        )
         if attempt.status == PaymentAttempt.Status.APPROVED:
             return attempt
         attempt.status = PaymentAttempt.Status.UNCERTAIN
@@ -1865,16 +1942,7 @@ def _mark_uncertain_after_provider_error(attempt_id, code, *, now, incident=Fals
                 "failure_code": attempt.failure_code,
             }
         )
-        if order.status == Order.Status.AWAITING_PAYMENT:
-            order.payment_review_required = True
-            order.payment_review_reason = "payment_uncertain"
-            order.save(
-                update_fields=[
-                    "payment_review_required",
-                    "payment_review_reason",
-                    "updated_at",
-                ]
-            )
+        _mark_review_required_locked(order, "payment_uncertain", now)
         if incident:
             _create_incident(
                 order,
@@ -1889,22 +1957,24 @@ def _mark_uncertain_after_provider_error(attempt_id, code, *, now, incident=Fals
 
 
 def _mark_declined_response(attempt_id, *, code, now):
+    current = (
+        PaymentAttempt.objects.filter(pk=attempt_id)
+        .only("pk", "order_id")
+        .first()
+    )
+    if current is None:
+        raise PaymentNotFound("Payment attempt not found.")
     with transaction.atomic():
-        attempt = (
-            PaymentAttempt.objects.select_related("order")
-            .filter(pk=attempt_id)
-            .first()
-        )
-        if attempt is None:
-            raise PaymentNotFound("Payment attempt not found.")
-        order = _lock_order_and_resources(attempt.order_id)
+        order = _lock_order_and_resources(current.order_id)
         attempt = (
             PaymentAttempt.objects.select_for_update()
             .select_related("order")
             .filter(pk=attempt_id)
             .first()
         )
-        if attempt.status == PaymentAttempt.Status.APPROVED:
+        if attempt is None:
+            raise PaymentNotFound("Payment attempt not found.")
+        if attempt.status in TERMINAL_STATUSES:
             return attempt
         attempt.status = PaymentAttempt.Status.DECLINED
         attempt.failure_code = _safe_code(code, "provider_rejected")[:64]
@@ -1915,12 +1985,13 @@ def _mark_declined_response(attempt_id, *, code, now):
                 "failure_code": attempt.failure_code,
             }
         )
+        attempt.save()
         _clear_review_if_no_blocking_locked(
             order,
-            {"payment_uncertain", "provider_uncertain"},
+            TRANSIENT_REVIEW_REASONS,
             now,
         )
-        attempt.save()
+        _release_hold_if_no_blocking_locked(order, now)
         return attempt
 
 
@@ -2287,26 +2358,172 @@ def _attempt_for_owner(user, order_id, attempt_id):
     return attempt
 
 
+def _search_paging_int(value):
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value >= 0 else None
+    if isinstance(value, str) and re.fullmatch(r"[0-9]{1,12}", value.strip()):
+        return int(value.strip())
+    return None
+
+
+def _parse_search_response(data):
+    if not isinstance(data, dict):
+        return None
+    items = data.get("data")
+    if not isinstance(items, list):
+        return None
+    if any(not isinstance(item, dict) for item in items):
+        return None
+    paging = data.get("paging")
+    if paging is None:
+        return items, None
+    if not isinstance(paging, dict):
+        return None
+    clean = {}
+    for key in ("total", "total_pages", "offset", "limit"):
+        if key not in paging:
+            continue
+        parsed = _search_paging_int(paging.get(key))
+        if parsed is None:
+            return None
+        if key == "limit" and parsed <= 0:
+            return None
+        clean[key] = parsed
+    return items, clean
+
+
 def _search_remote_by_reference(attempt, gateway, runtime, now):
     begin = (now - timedelta(days=1)).astimezone(dt_timezone.utc)
     end = (now + timedelta(minutes=5)).astimezone(dt_timezone.utc)
-    response = gateway.search_order_by_reference(
-        attempt.reference,
-        begin_date=begin.isoformat().replace("+00:00", "Z"),
-        end_date=end.isoformat().replace("+00:00", "Z"),
-    )
-    if not 200 <= response.status_code < 300:
-        return []
-    data = response.data
-    if not isinstance(data, dict) or not isinstance(data.get("data"), list):
-        return []
+    begin_text = begin.isoformat().replace("+00:00", "Z")
+    end_text = end.isoformat().replace("+00:00", "Z")
+    try:
+        max_pages = max(
+            1,
+            min(
+                50,
+                int(getattr(settings, "PAYMENTS_SEARCH_MAX_PAGES", 10)),
+            ),
+        )
+    except (TypeError, ValueError):
+        max_pages = 10
+    page = 1
+    page_size = 20
+    all_items = []
+    total_expected = None
+    total_pages = None
+    while True:
+        try:
+            if page == 1:
+                response = gateway.search_order_by_reference(
+                    attempt.reference,
+                    begin_date=begin_text,
+                    end_date=end_text,
+                )
+            else:
+                response = gateway.search_order_by_reference(
+                    attempt.reference,
+                    begin_date=begin_text,
+                    end_date=end_text,
+                    page=page,
+                    page_size=page_size,
+                )
+        except PaymentProviderError as exc:
+            return RemoteSearchOutcome(
+                "error",
+                code=_safe_code(exc.code, "search_transport_error"),
+            )
+        except Exception:
+            return RemoteSearchOutcome(
+                "error", code="search_transport_error"
+            )
+        status_code = getattr(response, "status_code", 0)
+        if (
+            not isinstance(status_code, int)
+            or isinstance(status_code, bool)
+            or not 200 <= status_code < 300
+        ):
+            safe_status = (
+                status_code
+                if isinstance(status_code, int)
+                and not isinstance(status_code, bool)
+                and 100 <= status_code <= 599
+                else 0
+            )
+            return RemoteSearchOutcome(
+                "error",
+                code=(
+                    f"search_http_{safe_status}"
+                    if safe_status
+                    else "search_http_error"
+                ),
+            )
+        parsed = _parse_search_response(getattr(response, "data", None))
+        if parsed is None:
+            return RemoteSearchOutcome(
+                "error", code="search_invalid_response"
+            )
+        items, paging = parsed
+        all_items.extend(items)
+        if paging is not None:
+            if "total" in paging:
+                if total_expected is None:
+                    total_expected = paging["total"]
+                elif total_expected != paging["total"]:
+                    return RemoteSearchOutcome(
+                        "error", code="search_inconsistent_paging"
+                    )
+            if "total_pages" in paging:
+                if total_pages is None:
+                    total_pages = paging["total_pages"]
+                elif total_pages != paging["total_pages"]:
+                    return RemoteSearchOutcome(
+                        "error", code="search_inconsistent_paging"
+                    )
+            if "limit" in paging:
+                page_size = paging["limit"]
+            elif page == 1:
+                page_size = 20
+        if paging is None:
+            has_more = False
+        else:
+            if total_pages is None and total_expected is not None:
+                total_pages = (
+                    (total_expected + page_size - 1) // page_size
+                    if page_size
+                    else 1
+                )
+            if total_pages is not None:
+                has_more = page < total_pages
+            elif total_expected is not None:
+                has_more = len(all_items) < total_expected
+            elif len(items) >= page_size:
+                return RemoteSearchOutcome(
+                    "error", code="search_pagination_unknown"
+                )
+            else:
+                has_more = False
+        if not has_more:
+            break
+        if page >= max_pages:
+            return RemoteSearchOutcome(
+                "error", code="search_pagination_limit"
+            )
+        page += 1
+    if total_expected is not None and len(all_items) < total_expected:
+        return RemoteSearchOutcome(
+            "error", code="search_partial_results"
+        )
     matches = [
         item
-        for item in data.get("data", [])
-        if isinstance(item, dict)
-        and item.get("external_reference") == attempt.reference
+        for item in all_items
+        if item.get("external_reference") == attempt.reference
     ]
-    return matches
+    if matches:
+        return RemoteSearchOutcome("found", tuple(matches))
+    return RemoteSearchOutcome("empty")
 
 
 def _reconcile_attempt_with_data(
@@ -2316,6 +2533,9 @@ def _reconcile_attempt_with_data(
     gateway=None,
     cancel_if_pending=False,
     provider_order_id_override=None,
+    include_terminal=False,
+    raise_errors=False,
+    source="reconcile",
 ):
     now = now or _now()
     attempt = (
@@ -2325,50 +2545,77 @@ def _reconcile_attempt_with_data(
     )
     if attempt is None:
         raise PaymentNotFound("Payment attempt not found.")
-    if attempt.status in TERMINAL_STATUSES:
+    if attempt.status in TERMINAL_STATUSES and not include_terminal:
         return attempt, None
     lookup_order_id = attempt.provider_order_id or provider_order_id_override
     runtime = get_mercado_pago_runtime()
     if not runtime.ready:
-        return (
-            _mark_uncertain_after_provider_error(
-                attempt.pk,
-                runtime.error_code or "payment_provider_not_configured",
-                now=now,
-            ),
-            None,
-        )
+        code = runtime.error_code or "payment_provider_not_configured"
+        if attempt.status not in TERMINAL_STATUSES:
+            attempt = _mark_uncertain_after_provider_error(
+                attempt.pk, code, now=now
+            )
+        if raise_errors:
+            raise PaymentProviderError(code, retryable=True)
+        return attempt, None
     if (
         attempt.environment != runtime.environment
         or attempt.credential_fingerprint != _sha256(runtime.access_token)
     ):
-        return (
-            _mark_uncertain_after_provider_error(
-                attempt.pk,
-                "payment_credentials_changed",
-                now=now,
-                incident=True,
-            ),
-            None,
-        )
+        code = "payment_credentials_changed"
+        if attempt.status not in TERMINAL_STATUSES:
+            attempt = _mark_uncertain_after_provider_error(
+                attempt.pk, code, now=now, incident=True
+            )
+        if raise_errors:
+            raise PaymentProviderError(code, retryable=True)
+        return attempt, None
     gateway = gateway or get_gateway(runtime)
+
+    def fail(
+        code,
+        *,
+        incident=False,
+        force_review=False,
+        mark_uncertain=False,
+        retryable=True,
+    ):
+        updated = _record_reconcile_failure(
+            attempt.pk,
+            code,
+            now=now,
+            incident=incident,
+            force_review=force_review,
+            mark_uncertain=mark_uncertain,
+            include_terminal=True,
+        )
+        if raise_errors:
+            exc = PaymentProviderError(
+                _safe_code(code, "provider_error"), retryable=retryable
+            )
+            exc._reconcile_recorded = True
+            raise exc
+        return updated, None
+
     data = None
     try:
         if lookup_order_id:
             response = gateway.get_order(lookup_order_id)
             if 200 <= response.status_code < 300:
+                if not isinstance(response.data, dict):
+                    return fail(
+                        "payment_provider_invalid_response",
+                        incident=True,
+                        mark_uncertain=True,
+                    )
                 data = response.data
             elif response.status_code == 404:
                 data = None
             elif response.status_code in (401, 403):
-                return (
-                    _mark_uncertain_after_provider_error(
-                        attempt.pk,
-                        f"provider_http_{response.status_code}",
-                        now=now,
-                        incident=True,
-                    ),
-                    None,
+                return fail(
+                    f"provider_http_{response.status_code}",
+                    incident=True,
+                    mark_uncertain=True,
                 )
             elif response.status_code == 429 or response.status_code >= 500:
                 raise PaymentProviderError(
@@ -2377,19 +2624,36 @@ def _reconcile_attempt_with_data(
                     status_code=response.status_code,
                 )
             else:
-                return (
-                    _mark_uncertain_after_provider_error(
-                        attempt.pk,
-                        f"provider_http_{response.status_code}",
-                        now=now,
-                        incident=True,
-                    ),
-                    None,
+                return fail(
+                    f"provider_http_{response.status_code}",
+                    incident=True,
+                    mark_uncertain=True,
                 )
         else:
-            matches = _search_remote_by_reference(
+            outcome = _search_remote_by_reference(
                 attempt, gateway, runtime, now
             )
+            if outcome.kind == "error":
+                return fail(
+                    outcome.code,
+                    incident=True,
+                    force_review=True,
+                    mark_uncertain=True,
+                )
+            if outcome.kind == "empty":
+                if (
+                    attempt.status == PaymentAttempt.Status.PREPARING
+                    and attempt.preparing_until is not None
+                    and attempt.preparing_until > now
+                ):
+                    # The original POST may still be in flight.
+                    return attempt, None
+                return fail(
+                    "remote_order_absence_unproven",
+                    force_review=True,
+                    mark_uncertain=True,
+                )
+            matches = list(outcome.matches)
             if len(matches) > 1:
                 with transaction.atomic():
                     order = _lock_order_and_resources(attempt.order_id)
@@ -2403,7 +2667,7 @@ def _reconcile_attempt_with_data(
                         locked,
                         "reference_mismatch",
                         "multiple_remote_orders",
-                        {"source": "reconciliation"},
+                        {"source": source},
                         now=now,
                     )
                     locked.status = PaymentAttempt.Status.UNCERTAIN
@@ -2419,39 +2683,15 @@ def _reconcile_attempt_with_data(
                             "updated_at",
                         ]
                     )
-                return PaymentAttempt.objects.get(pk=attempt.pk), None
-            if len(matches) == 1:
-                data = matches[0]
-            else:
-                # A successful search with no match resolves a lost response.
-                if (
-                    attempt.status == PaymentAttempt.Status.PREPARING
-                    and attempt.preparing_until is not None
-                    and attempt.preparing_until > now
-                ):
-                    return attempt, None
-                with transaction.atomic():
-                    order = _lock_order_and_resources(attempt.order_id)
-                    locked = (
-                        PaymentAttempt.objects.select_for_update()
-                        .filter(pk=attempt.pk)
-                        .first()
+                updated = PaymentAttempt.objects.get(pk=attempt.pk)
+                if raise_errors:
+                    exc = PaymentProviderError(
+                        "multiple_remote_orders", retryable=False
                     )
-                    locked.reconcile_attempts += 1
-                    locked.last_reconciled_at = now
-                    locked.status = PaymentAttempt.Status.DECLINED
-                    locked.failure_code = "provider_order_not_found"
-                    locked.preparing_until = None
-                    locked.save()
-                    _clear_review_if_no_blocking_locked(
-                        order,
-                        {"payment_uncertain", "provider_uncertain"},
-                        now,
-                    )
-                attempt = PaymentAttempt.objects.select_related(
-                    "order", "user"
-                ).get(pk=attempt.pk)
-                return attempt, None
+                    exc._reconcile_recorded = True
+                    raise exc
+                return updated, None
+            data = matches[0]
         if data is None:
             raise PaymentProviderError(
                 "payment_provider_invalid_response", retryable=True
@@ -2459,7 +2699,7 @@ def _reconcile_attempt_with_data(
         attempt, classification = _apply_remote_snapshot(
             attempt.pk,
             data,
-            source="reconcile",
+            source=source,
             now=now,
             runtime=runtime,
         )
@@ -2490,6 +2730,10 @@ def _reconcile_attempt_with_data(
                         return attempt, None
                 refreshed = gateway.get_order(attempt.provider_order_id)
                 if 200 <= refreshed.status_code < 300:
+                    if not isinstance(refreshed.data, dict):
+                        raise PaymentProviderError(
+                            "payment_provider_invalid_response", retryable=True
+                        )
                     attempt, classification = _apply_remote_snapshot(
                         attempt.pk,
                         refreshed.data,
@@ -2504,6 +2748,10 @@ def _reconcile_attempt_with_data(
             if cancel_response.status_code == 404:
                 refreshed = gateway.get_order(attempt.provider_order_id)
                 if 200 <= refreshed.status_code < 300:
+                    if not isinstance(refreshed.data, dict):
+                        raise PaymentProviderError(
+                            "payment_provider_invalid_response", retryable=True
+                        )
                     attempt, classification = _apply_remote_snapshot(
                         attempt.pk,
                         refreshed.data,
@@ -2511,7 +2759,9 @@ def _reconcile_attempt_with_data(
                         now=now,
                         runtime=runtime,
                     )
-                    return attempt, refreshed.data if not classification.incident_kind else None
+                    return attempt, (
+                        refreshed.data if not classification.incident_kind else None
+                    )
             raise PaymentProviderError(
                 "payment_cancel_failed",
                 retryable=cancel_response.status_code
@@ -2521,13 +2771,17 @@ def _reconcile_attempt_with_data(
             )
         return attempt, data if not classification.incident_kind else None
     except PaymentProviderError as exc:
-        attempt = _record_reconcile_failure(
-            attempt.pk,
-            exc.code,
-            now=now,
-            incident=exc.retryable or cancel_if_pending,
-            force_review=cancel_if_pending,
-        )
+        if not getattr(exc, "_reconcile_recorded", False):
+            attempt = _record_reconcile_failure(
+                attempt.pk,
+                exc.code,
+                now=now,
+                incident=exc.retryable or cancel_if_pending,
+                force_review=cancel_if_pending,
+                include_terminal=True,
+            )
+        if raise_errors:
+            raise
         return attempt, None
 
 
@@ -2538,6 +2792,9 @@ def reconcile_attempt(
     gateway=None,
     cancel_if_pending=False,
     provider_order_id_override=None,
+    include_terminal=False,
+    raise_errors=False,
+    source="reconcile",
 ):
     attempt, _data = _reconcile_attempt_with_data(
         attempt_id,
@@ -2545,69 +2802,78 @@ def reconcile_attempt(
         gateway=gateway,
         cancel_if_pending=cancel_if_pending,
         provider_order_id_override=provider_order_id_override,
+        include_terminal=include_terminal,
+        raise_errors=raise_errors,
+        source=source,
     )
     return attempt
 
 
 def _record_reconcile_failure(
-    attempt_id, code, *, now, incident=False, force_review=False
+    attempt_id,
+    code,
+    *,
+    now,
+    incident=False,
+    force_review=False,
+    mark_uncertain=False,
+    include_terminal=False,
 ):
+    clean_code = _safe_code(code, "provider_error")[:64]
     with transaction.atomic():
-        attempt = (
-            PaymentAttempt.objects.select_related("order")
-            .filter(pk=attempt_id)
+        current = (
+            PaymentAttempt.objects.filter(pk=attempt_id)
+            .only("pk", "order_id", "status")
             .first()
         )
-        if attempt is None:
+        if current is None:
             raise PaymentNotFound("Payment attempt not found.")
-        order = _lock_order_and_resources(attempt.order_id)
+        if current.status in TERMINAL_STATUSES:
+            return PaymentAttempt.objects.select_related("order", "user").get(
+                pk=attempt_id
+            )
+        order = _lock_order_and_resources(current.order_id)
         attempt = (
             PaymentAttempt.objects.select_for_update()
             .select_related("order")
             .filter(pk=attempt_id)
             .first()
         )
+        if attempt is None:
+            raise PaymentNotFound("Payment attempt not found.")
         if attempt.status in TERMINAL_STATUSES:
             return attempt
         attempt.reconcile_attempts += 1
         attempt.last_reconciled_at = now
         attempt.evidence = _sanitize_evidence(
-            {**(attempt.evidence or {}), "failure_code": code}
+            {**(attempt.evidence or {}), "failure_code": clean_code}
         )
+        if mark_uncertain:
+            attempt.status = PaymentAttempt.Status.UNCERTAIN
+            attempt.preparing_until = None
+            attempt.failure_code = clean_code
         max_attempts = max(
             1,
             int(
                 getattr(settings, "PAYMENTS_RECONCILE_MAX_ATTEMPTS", 10)
             ),
         )
-        if force_review and order.status == Order.Status.AWAITING_PAYMENT:
-            order.payment_review_required = True
-            order.payment_review_reason = "reconciliation_required"
-            order.save(
-                update_fields=[
-                    "payment_review_required",
-                    "payment_review_reason",
-                    "updated_at",
-                ]
+        if force_review:
+            _mark_review_required_locked(
+                order, "reconciliation_required", now
             )
         if attempt.reconcile_attempts >= max_attempts:
             attempt.status = PaymentAttempt.Status.UNCERTAIN
             attempt.failure_code = "reconciliation_exhausted"
-            if order.status == Order.Status.AWAITING_PAYMENT:
-                order.payment_review_required = True
-                order.payment_review_reason = "reconciliation_exhausted"
-                order.save(
-                    update_fields=[
-                        "payment_review_required",
-                        "payment_review_reason",
-                        "updated_at",
-                    ]
-                )
+            attempt.preparing_until = None
+            _mark_review_required_locked(
+                order, "reconciliation_exhausted", now
+            )
             _create_incident(
                 order,
                 attempt,
                 "reconciliation_exhausted",
-                code,
+                clean_code,
                 attempt.evidence,
                 now=now,
             )
@@ -2616,12 +2882,19 @@ def _record_reconcile_failure(
                 order,
                 attempt,
                 "provider_uncertain",
-                code,
+                clean_code,
                 attempt.evidence,
                 now=now,
             )
         attempt.save()
         return attempt
+
+
+def _cleanup_review_after_terminal_locked(order, now):
+    _clear_review_if_no_blocking_locked(
+        order, TRANSIENT_REVIEW_REASONS, now
+    )
+    _release_hold_if_no_blocking_locked(order, now)
 
 
 def reconcile_and_cancel_order(
@@ -2635,7 +2908,28 @@ def reconcile_and_cancel_order(
         return ReconciliationOutcome("paid")
     blocking = _blocking_attempts_for_order(order.pk)
     if not blocking:
-        return ReconciliationOutcome("clear")
+        with transaction.atomic():
+            locked_order = _lock_order_and_resources(order.pk)
+            if locked_order.status == Order.Status.PAID:
+                return ReconciliationOutcome("paid")
+            attempts = _blocking_attempts_for_order(
+                locked_order.pk, lock=True
+            )
+            if attempts:
+                active_preparing = any(
+                    item.status == PaymentAttempt.Status.PREPARING
+                    and item.preparing_until is not None
+                    and item.preparing_until > now
+                    for item in attempts
+                )
+                return ReconciliationOutcome(
+                    "in_progress" if active_preparing else "review",
+                    reviewed=1,
+                )
+            _cleanup_review_after_terminal_locked(locked_order, now)
+            if locked_order.payment_review_required:
+                return ReconciliationOutcome("review")
+            return ReconciliationOutcome("clear")
     if any(
         item.status == PaymentAttempt.Status.PREPARING
         and item.preparing_until is not None
@@ -2650,6 +2944,11 @@ def reconcile_and_cancel_order(
         locked_order = _lock_order_and_resources(order.pk)
         attempts = _blocking_attempts_for_order(locked_order.pk)
         if not attempts:
+            _cleanup_review_after_terminal_locked(locked_order, now)
+            if locked_order.status == Order.Status.PAID:
+                return ReconciliationOutcome("paid")
+            if locked_order.payment_review_required:
+                return ReconciliationOutcome("review")
             return ReconciliationOutcome("clear")
         if locked_order.status == Order.Status.PAID:
             return ReconciliationOutcome("paid")
@@ -2660,16 +2959,11 @@ def reconcile_and_cancel_order(
             for item in attempts
         ):
             return ReconciliationOutcome("in_progress", reviewed=1)
-        if locked_order.status == Order.Status.AWAITING_PAYMENT:
-            locked_order.payment_review_required = True
-            locked_order.payment_review_reason = reason[:64]
-            locked_order.save(
-                update_fields=[
-                    "payment_review_required",
-                    "payment_review_reason",
-                    "updated_at",
-                ]
-            )
+        _mark_review_required_locked(
+            locked_order,
+            reason if reason is not None else "reconciliation_required",
+            now,
+        )
     reviewed = 0
     for item in attempts:
         if item.status == PaymentAttempt.Status.PREPARING:
@@ -2704,41 +2998,27 @@ def reconcile_and_cancel_order(
                         "updated_at",
                     ]
                 )
+            if locked_order.payment_hold_until is not None:
+                locked_order.payment_hold_until = None
+                locked_order.save(
+                    update_fields=["payment_hold_until", "updated_at"]
+                )
         return ReconciliationOutcome("paid", reviewed=reviewed)
     if remaining:
         with transaction.atomic():
             locked_order = _lock_order_and_resources(current.pk)
-            if locked_order.status == Order.Status.AWAITING_PAYMENT:
-                locked_order.payment_review_required = True
-                locked_order.payment_review_reason = (
-                    "reconciliation_required"
-                    if reason is None
-                    else reason[:64]
-                )
-                locked_order.save(
-                    update_fields=[
-                        "payment_review_required",
-                        "payment_review_reason",
-                        "updated_at",
-                    ]
-                )
+            if locked_order.status == Order.Status.PAID:
+                return ReconciliationOutcome("paid", reviewed=reviewed)
+            _mark_review_required_locked(
+                locked_order,
+                reason if reason is not None else "reconciliation_required",
+                now,
+            )
         return ReconciliationOutcome("review", reviewed=reviewed)
-    if current.payment_review_required and current.payment_review_reason in {
-        "method_change",
-        "cancel_requested",
-        "expiry_reconcile",
-        "before_new_attempt",
-        "payment_uncertain",
-    }:
-        with transaction.atomic():
-            locked_order = _lock_order_and_resources(current.pk)
-            if (
-                locked_order.status == Order.Status.AWAITING_PAYMENT
-                and locked_order.payment_review_required
-                and not PaymentAttempt.objects.filter(
-                    order_id=locked_order.pk, status__in=BLOCKING_STATUSES
-                ).exists()
-            ):
+    with transaction.atomic():
+        locked_order = _lock_order_and_resources(current.pk)
+        if locked_order.status == Order.Status.PAID:
+            if locked_order.payment_review_required:
                 locked_order.payment_review_required = False
                 locked_order.payment_review_reason = ""
                 locked_order.save(
@@ -2748,6 +3028,17 @@ def reconcile_and_cancel_order(
                         "updated_at",
                     ]
                 )
+            return ReconciliationOutcome("paid", reviewed=reviewed)
+        if _blocking_attempts_for_order(locked_order.pk, lock=True):
+            _mark_review_required_locked(
+                locked_order,
+                reason if reason is not None else "reconciliation_required",
+                now,
+            )
+            return ReconciliationOutcome("review", reviewed=reviewed)
+        _cleanup_review_after_terminal_locked(locked_order, now)
+        if locked_order.payment_review_required:
+            return ReconciliationOutcome("review", reviewed=reviewed)
     return ReconciliationOutcome("clear", reviewed=reviewed)
 
 
@@ -2795,130 +3086,370 @@ def serialize_attempt_for_owner(attempt, *, remote_data=None, sync_error=""):
     )
 
 
+def webhook_max_attempts():
+    try:
+        return max(
+            1,
+            int(getattr(settings, "PAYMENTS_WEBHOOK_MAX_ATTEMPTS", 6)),
+        )
+    except (TypeError, ValueError):
+        return 6
+
+
+def _webhook_claim_lease_seconds():
+    try:
+        return max(
+            1,
+            int(
+                getattr(
+                    settings, "PAYMENTS_WEBHOOK_CLAIM_LEASE_SECONDS", 120
+                )
+            ),
+        )
+    except (TypeError, ValueError):
+        return 120
+
+
+def _webhook_backoff_seconds(attempts):
+    try:
+        base = max(
+            1,
+            int(getattr(settings, "PAYMENTS_WEBHOOK_RETRY_BASE_SECONDS", 60)),
+        )
+        cap = max(
+            base,
+            int(getattr(settings, "PAYMENTS_WEBHOOK_RETRY_MAX_SECONDS", 3600)),
+        )
+    except (TypeError, ValueError):
+        base, cap = 60, 3600
+    exponent = max(0, min(int(attempts) - 1, 10))
+    return min(cap, base * (2**exponent))
+
+
+def _claim_webhook_event(event_id, *, now):
+    with transaction.atomic():
+        event = (
+            PaymentWebhookEvent.objects.select_for_update()
+            .filter(pk=event_id)
+            .first()
+        )
+        if event is None:
+            return None, "missing"
+        event_attempt = (
+            PaymentAttempt.objects.select_related("order")
+            .filter(pk=event.attempt_id)
+            .first()
+            if event.attempt_id
+            else None
+        )
+        if event.status in (
+            PaymentWebhookEvent.Status.PROCESSED,
+            PaymentWebhookEvent.Status.IGNORED,
+        ):
+            return None, "duplicate"
+        if event.attempts >= webhook_max_attempts():
+            return None, "exhausted"
+        if (
+            event.status == PaymentWebhookEvent.Status.FAILED
+            and event.next_attempt_at is None
+            and event.attempts > 0
+        ):
+            return None, "exhausted"
+        if (
+            event.status == PaymentWebhookEvent.Status.QUEUED
+            and event.next_attempt_at is not None
+            and event.next_attempt_at > now
+        ):
+            return None, "in_progress"
+        attempt = event_attempt
+        if attempt is None:
+            if event.provider_order_id:
+                attempt = PaymentAttempt.objects.filter(
+                    provider_order_id=event.provider_order_id
+                ).first()
+            if attempt is None and event.external_reference:
+                attempt = PaymentAttempt.objects.filter(
+                    reference=event.external_reference
+                ).first()
+        if attempt is None:
+            event.attempt = None
+            event.status = PaymentWebhookEvent.Status.IGNORED
+            event.processed_at = now
+            event.last_error_code = "unknown_order"
+            event.next_attempt_at = None
+            event.save(
+                update_fields=[
+                    "attempt",
+                    "status",
+                    "processed_at",
+                    "last_error_code",
+                    "next_attempt_at",
+                ]
+            )
+            return None, "ignored"
+        if (
+            event.provider_order_id
+            and attempt.provider_order_id
+            and event.provider_order_id != attempt.provider_order_id
+        ):
+            event.attempt = attempt
+            event.status = PaymentWebhookEvent.Status.IGNORED
+            event.processed_at = now
+            event.last_error_code = "reference_mismatch"
+            event.next_attempt_at = None
+            event.save(
+                update_fields=[
+                    "attempt",
+                    "status",
+                    "processed_at",
+                    "last_error_code",
+                    "next_attempt_at",
+                ]
+            )
+            return None, "ignored"
+        event.attempt = attempt
+        event.status = PaymentWebhookEvent.Status.QUEUED
+        event.attempts += 1
+        event.next_attempt_at = now + timedelta(
+            seconds=_webhook_claim_lease_seconds()
+        )
+        event.save(
+            update_fields=[
+                "attempt",
+                "status",
+                "attempts",
+                "next_attempt_at",
+            ]
+        )
+        return event, ""
+
+
+def _record_webhook_failure(event_id, exc, *, now):
+    code = _safe_code(getattr(exc, "code", "provider_error"), "provider_error")[:64]
+    exhausted = False
+    with transaction.atomic():
+        locked = (
+            PaymentWebhookEvent.objects.select_for_update()
+            .filter(pk=event_id)
+            .first()
+        )
+        if locked is None:
+            return {"status": "missing"}
+        if locked.status in (
+            PaymentWebhookEvent.Status.PROCESSED,
+            PaymentWebhookEvent.Status.IGNORED,
+        ):
+            return {"status": "duplicate"}
+        locked.status = PaymentWebhookEvent.Status.FAILED
+        locked.last_error_code = code
+        exhausted = locked.attempts >= webhook_max_attempts()
+        if exhausted:
+            locked.next_attempt_at = None
+            attempt = (
+                PaymentAttempt.objects.select_related("order")
+                .filter(pk=locked.attempt_id)
+                .first()
+                if locked.attempt_id
+                else None
+            )
+            if attempt is not None:
+                _create_incident(
+                    attempt.order,
+                    attempt,
+                    "webhook_retry_exhausted",
+                    code,
+                    {
+                        "source": "webhook",
+                        "event_id": str(locked.pk),
+                        "failure_code": code,
+                    },
+                    now=now,
+                )
+        else:
+            locked.next_attempt_at = now + timedelta(
+                seconds=_webhook_backoff_seconds(locked.attempts)
+            )
+        locked.save(
+            update_fields=[
+                "status",
+                "last_error_code",
+                "next_attempt_at",
+            ]
+        )
+    return {"status": "retry", "code": code, "exhausted": exhausted}
+
+
 def process_webhook_event(event_id, *, now=None, gateway=None):
     now = now or _now()
-    event = PaymentWebhookEvent.objects.select_related("attempt").filter(
-        pk=event_id
-    ).first()
+    event, outcome = _claim_webhook_event(event_id, now=now)
     if event is None:
-        return {"status": "missing"}
-    if event.status in (
-        PaymentWebhookEvent.Status.PROCESSED,
-        PaymentWebhookEvent.Status.IGNORED,
-    ):
-        return {"status": "duplicate"}
+        if outcome == "in_progress":
+            return {"status": "retry", "code": "webhook_in_progress"}
+        if outcome == "exhausted":
+            return {"status": "exhausted"}
+        return {"status": outcome}
     attempt = event.attempt
-    if attempt is None:
-        attempt = None
-        if event.provider_order_id:
-            attempt = PaymentAttempt.objects.filter(
-                provider_order_id=event.provider_order_id
-            ).first()
-        if attempt is None and event.external_reference:
-            attempt = PaymentAttempt.objects.filter(
-                reference=event.external_reference
-            ).first()
-    if attempt is None:
-        with transaction.atomic():
-            locked = (
-                PaymentWebhookEvent.objects.select_for_update()
-                .filter(pk=event.pk)
-                .first()
-            )
-            locked.status = PaymentWebhookEvent.Status.IGNORED
-            locked.processed_at = now
-            locked.last_error_code = "unknown_order"
-            locked.save(
-                update_fields=["status", "processed_at", "last_error_code"]
-            )
-        return {"status": "ignored"}
-    if event.provider_order_id and attempt.provider_order_id and (
-        event.provider_order_id != attempt.provider_order_id
-    ):
-        with transaction.atomic():
-            locked = (
-                PaymentWebhookEvent.objects.select_for_update()
-                .filter(pk=event.pk)
-                .first()
-            )
-            locked.status = PaymentWebhookEvent.Status.IGNORED
-            locked.processed_at = now
-            locked.last_error_code = "reference_mismatch"
-            locked.save(
-                update_fields=["status", "processed_at", "last_error_code"]
-            )
-        return {"status": "ignored"}
-    # The provider id from the event is only used as a GET lookup hint; it is
-    # persisted by classification after reference/value/account verification.
     lookup_override = (
         event.provider_order_id if not attempt.provider_order_id else None
     )
-    event.attempt = attempt
-    event.status = PaymentWebhookEvent.Status.QUEUED
-    event.save(update_fields=["attempt", "status"])
     try:
-        if attempt.status in TERMINAL_STATUSES:
-            if attempt.status != PaymentAttempt.Status.APPROVED:
-                runtime = get_mercado_pago_runtime()
-                if runtime.ready and (attempt.provider_order_id or lookup_override):
-                    gateway = gateway or get_gateway(runtime)
-                    response = gateway.get_order(
-                        attempt.provider_order_id or lookup_override
+        runtime = get_mercado_pago_runtime()
+        if not runtime.ready:
+            raise PaymentProviderError(
+                runtime.error_code or "payment_provider_not_configured",
+                retryable=True,
+            )
+        attempt = reconcile_attempt(
+            attempt.pk,
+            now=now,
+            gateway=gateway,
+            cancel_if_pending=False,
+            provider_order_id_override=lookup_override,
+            include_terminal=True,
+            raise_errors=True,
+            source=(
+                "webhook_late"
+                if attempt.status in TERMINAL_STATUSES
+                else "webhook"
+            ),
+        )
+    except PaymentProviderError as exc:
+        return _record_webhook_failure(event.pk, exc, now=now)
+    with transaction.atomic():
+        locked = (
+            PaymentWebhookEvent.objects.select_for_update()
+            .filter(pk=event.pk)
+            .first()
+        )
+        if locked is None:
+            return {"status": "missing"}
+        if locked.status in (
+            PaymentWebhookEvent.Status.PROCESSED,
+            PaymentWebhookEvent.Status.IGNORED,
+        ):
+            return {"status": "duplicate"}
+        locked.status = PaymentWebhookEvent.Status.PROCESSED
+        locked.processed_at = now
+        locked.last_error_code = attempt.failure_code[:64]
+        locked.attempt = attempt
+        locked.next_attempt_at = None
+        locked.save(
+            update_fields=[
+                "status",
+                "processed_at",
+                "last_error_code",
+                "attempt",
+                "next_attempt_at",
+            ]
+        )
+    return {"status": "processed", "attempt_id": str(attempt.pk)}
+
+
+def _reconcile_post_approval_payments(*, now, gateway=None):
+    try:
+        interval = max(
+            60,
+            int(
+                getattr(
+                    settings,
+                    "PAYMENTS_POST_APPROVAL_RECONCILE_INTERVAL_SECONDS",
+                    21600,
+                )
+            ),
+        )
+    except (TypeError, ValueError):
+        interval = 21600
+    try:
+        window_days = max(
+            1,
+            int(
+                getattr(
+                    settings,
+                    "PAYMENTS_POST_APPROVAL_RECONCILE_WINDOW_DAYS",
+                    30,
+                )
+            ),
+        )
+    except (TypeError, ValueError):
+        window_days = 30
+    try:
+        batch_size = max(
+            1,
+            min(
+                100,
+                int(
+                    getattr(
+                        settings,
+                        "PAYMENTS_POST_APPROVAL_RECONCILE_BATCH_SIZE",
+                        20,
                     )
-                    if 200 <= response.status_code < 300:
-                        attempt, _classification = _apply_remote_snapshot(
-                            attempt.pk,
-                            response.data,
-                            source="webhook_late",
-                            now=now,
-                            runtime=runtime,
-                        )
-                    elif response.status_code >= 500 or response.status_code == 429:
-                        raise PaymentProviderError(
-                            "payment_provider_unavailable",
-                            retryable=True,
-                            status_code=response.status_code,
-                        )
-        else:
-            attempt = reconcile_attempt(
+                ),
+            ),
+        )
+    except (TypeError, ValueError):
+        batch_size = 20
+    try:
+        max_checks = max(
+            1,
+            int(
+                getattr(
+                    settings,
+                    "PAYMENTS_POST_APPROVAL_RECONCILE_MAX_CHECKS",
+                    60,
+                )
+            ),
+        )
+    except (TypeError, ValueError):
+        max_checks = 60
+    interval_cutoff = now - timedelta(seconds=interval)
+    window_cutoff = now - timedelta(days=window_days)
+    attempts = list(
+        PaymentAttempt.objects.select_related("order")
+        .filter(
+            status=PaymentAttempt.Status.APPROVED,
+            order__status=Order.Status.PAID,
+            approved_at__gte=window_cutoff,
+            post_approval_checks__lt=max_checks,
+        )
+        .filter(
+            Q(post_approval_checked_at__isnull=True)
+            | Q(post_approval_checked_at__lte=interval_cutoff)
+        )
+        .order_by("post_approval_checked_at", "created_at", "pk")[:batch_size]
+    )
+    checked = 0
+    for attempt in attempts:
+        checked += 1
+        try:
+            reconcile_attempt(
                 attempt.pk,
                 now=now,
                 gateway=gateway,
                 cancel_if_pending=False,
-                provider_order_id_override=lookup_override,
+                include_terminal=True,
+                raise_errors=True,
+                source="post_approval",
             )
+        except PaymentProviderError:
+            pass
         with transaction.atomic():
+            _lock_order_and_resources(attempt.order_id)
             locked = (
-                PaymentWebhookEvent.objects.select_for_update()
-                .filter(pk=event.pk)
+                PaymentAttempt.objects.select_for_update()
+                .filter(pk=attempt.pk)
                 .first()
             )
-            locked.status = PaymentWebhookEvent.Status.PROCESSED
-            locked.processed_at = now
-            locked.last_error_code = attempt.failure_code[:64]
-            locked.attempt = attempt
-            locked.save(
-                update_fields=[
-                    "status",
-                    "processed_at",
-                    "last_error_code",
-                    "attempt",
-                ]
-            )
-        return {"status": "processed", "attempt_id": str(attempt.pk)}
-    except PaymentProviderError as exc:
-        with transaction.atomic():
-            locked = (
-                PaymentWebhookEvent.objects.select_for_update()
-                .filter(pk=event.pk)
-                .first()
-            )
-            locked.attempts += 1
-            locked.last_error_code = _safe_code(exc.code, "provider_error")[:64]
-            locked.save(
-                update_fields=["attempts", "last_error_code"]
-            )
-        return {"status": "retry", "code": exc.code}
+            if locked is not None:
+                locked.post_approval_checks += 1
+                locked.post_approval_checked_at = now
+                locked.save(
+                    update_fields=[
+                        "post_approval_checks",
+                        "post_approval_checked_at",
+                        "updated_at",
+                    ]
+                )
+    return checked
 
 
 def reconcile_pending_payments(*, limit=None, now=None, gateway=None):
@@ -2975,6 +3506,9 @@ def reconcile_pending_payments(*, limit=None, now=None, gateway=None):
         )
         if updated.status in BLOCKING_STATUSES:
             results["review"] += 1
+    results["post_approval_checked"] = _reconcile_post_approval_payments(
+        now=now, gateway=gateway
+    )
     return results
 
 

@@ -143,6 +143,10 @@ class PaymentAttempt(models.Model):
     approved_at = models.DateTimeField(null=True, blank=True)
     reconcile_attempts = models.PositiveSmallIntegerField(default=0)
     last_reconciled_at = models.DateTimeField(null=True, blank=True)
+    post_approval_checks = models.PositiveSmallIntegerField(default=0)
+    post_approval_checked_at = models.DateTimeField(
+        null=True, blank=True, db_index=True
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -298,6 +302,7 @@ class PaymentWebhookEvent(models.Model):
     request_id_hash = models.CharField(max_length=64, blank=True, default="")
     attempts = models.PositiveSmallIntegerField(default=0)
     last_error_code = models.CharField(max_length=64, blank=True, default="")
+    next_attempt_at = models.DateTimeField(null=True, blank=True, db_index=True)
     received_at = models.DateTimeField(auto_now_add=True)
     processed_at = models.DateTimeField(null=True, blank=True)
 

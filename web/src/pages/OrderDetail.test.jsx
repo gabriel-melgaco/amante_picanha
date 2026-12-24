@@ -336,6 +336,23 @@ describe('Detalhe do pedido', () => {
     expect(screen.queryByText('Pedido criado; ainda não pago.')).not.toBeInTheDocument()
   })
 
+  it('does not claim no charge when payment availability cannot be read and an attempt exists', async () => {
+    const pending = attemptSummary()
+    fetchOrder.mockResolvedValue({
+      kind: 'ok',
+      status: 200,
+      order: order({ payment: pending }),
+    })
+    fetchPaymentOptions.mockResolvedValue({ kind: 'network', status: 0 })
+    renderDetail()
+
+    expect(
+      await screen.findByText(/Não foi possível confirmar a disponibilidade do pagamento agora/),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/Nenhum valor foi cobrado/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/O pagamento ainda não está disponível/)).not.toBeInTheDocument()
+  })
+
   it('keeps order content on cancel failure and shows a safe retry', async () => {
     fetchOrder.mockResolvedValue({ kind: 'ok', status: 200, order: order() })
     cancelOrder.mockResolvedValueOnce({ kind: 'network', status: 0 })

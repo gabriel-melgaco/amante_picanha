@@ -1,3 +1,4 @@
+import hashlib
 import json
 import uuid
 from datetime import timedelta
@@ -14,7 +15,11 @@ from orders.services import OrderConflict, cancel_owned_order, expire_overdue_or
 from payments.config import get_mercado_pago_runtime
 from payments.gateway import PaymentProviderError, ProviderResponse
 from payments.models import PaymentAttempt, PaymentIncident
-from payments.services import _apply_remote_snapshot
+from payments.services import (
+    _apply_remote_snapshot,
+    reconcile_and_cancel_order,
+    reconcile_attempt,
+)
 from payments.tests.utils import (
     PaymentAPITestBase,
     challenge_order,
@@ -334,7 +339,8 @@ class PaymentAttemptAPITests(PaymentAPITestBase):
         self.assertFalse(order.payment_review_required)
         self.assertEqual(StockMovement.objects.count(), 1)
 
-        # Not found on a second order allows a new attempt with a new key/token.
+        # A valid empty search does not prove absence while the POST or remote
+        # indexing can still be unresolved: no new charge is allowed.
         order2, _l2, _v2, _q2 = self.make_payment_order()
         self.gateway.create_handler = timeout_create
         first = self.post_attempt(order2.pk, self.attempt_payload("pix"))
@@ -346,16 +352,22 @@ class PaymentAttemptAPITests(PaymentAPITestBase):
             payload, order_id="ORD01RETRYAFTER1"
         )
         second = self.post_attempt(order2.pk, self.attempt_payload("card"))
-        self.assertEqual(second.status_code, 201, second.content.decode())
-        self.assertEqual(second.json()["attempt"]["status"], "approved")
-        self.assertTrue(
-            PaymentAttempt.objects.filter(
-                order=order2, failure_code="provider_order_not_found"
-            ).exists()
+        self.assertEqual(second.status_code, 409, second.content.decode())
+        self.assertEqual(second.json()["code"], "payment_review_required")
+        order2.refresh_from_db()
+        self.assertEqual(order2.status, Order.Status.AWAITING_PAYMENT)
+        self.assertTrue(order2.payment_review_required)
+        self.assertEqual(
+            PaymentAttempt.objects.filter(order=order2).count(), 1
         )
         self.assertEqual(
-            PaymentAttempt.objects.filter(order=order2).count(), 2
+            PaymentAttempt.objects.get(order=order2).status, "uncertain"
         )
+        self.assertEqual(
+            PaymentAttempt.objects.get(order=order2).failure_code,
+            "remote_order_absence_unproven",
+        )
+        self.assertEqual(self.gateway.create_count, 2)
 
     def test_3ds_challenge_holds_reservation_for_45_minutes_and_never_approves_from_browser(self):
         order, _listing, _variant, _quote = self.make_payment_order()
@@ -623,3 +635,351 @@ class PaymentAttemptAPITests(PaymentAPITestBase):
                 self.assertTrue(order.payment_review_required)
                 self.assertEqual(StockMovement.objects.count(), 0)
                 self.assertEqual(Variant.objects.get(pk=_variant.pk).stock_quantity, 3)
+
+    def test_search_http_malformed_and_transport_failures_keep_charge_blocked(self):
+        order, _listing, variant, _quote = self.make_payment_order()
+        self.gateway.create_handler = lambda payload, key: (
+            (_ for _ in ()).throw(
+                PaymentProviderError("payment_provider_timeout", retryable=True)
+            )
+        )
+        created = self.post_attempt(order.pk, self.attempt_payload("pix"))
+        self.assertEqual(created.status_code, 201, created.content.decode())
+        attempt_id = created.json()["attempt"]["attempt_id"]
+        self.assertEqual(created.json()["attempt"]["status"], "uncertain")
+
+        cases = [
+            (
+                "http429",
+                ProviderResponse(429, {"message": "do-not-leak-secret"}),
+                "search_http_429",
+            ),
+            (
+                "http500",
+                ProviderResponse(500, {"message": "do-not-leak-secret"}),
+                "search_http_500",
+            ),
+            (
+                "malformed",
+                ProviderResponse(200, {"data": "not-a-list"}),
+                "search_invalid_response",
+            ),
+            (
+                "malformed-item",
+                ProviderResponse(200, {"data": ["not-a-dict"]}),
+                "search_invalid_response",
+            ),
+            (
+                "transport",
+                PaymentProviderError("payment_provider_timeout", retryable=True),
+                "payment_provider_timeout",
+            ),
+        ]
+        for name, response, expected_code in cases:
+            with self.subTest(name=name):
+                self.gateway.search_handler = response
+                second = self.post_attempt(
+                    order.pk, self.attempt_payload("card", installments=1)
+                )
+                self.assertEqual(second.status_code, 409, second.content.decode())
+                self.assertEqual(second.json()["code"], "payment_review_required")
+                stored = PaymentAttempt.objects.get(pk=attempt_id)
+                self.assertEqual(stored.status, "uncertain")
+                self.assertEqual(stored.failure_code, expected_code)
+                order.refresh_from_db()
+                self.assertTrue(order.payment_review_required)
+                self.assertEqual(order.status, Order.Status.AWAITING_PAYMENT)
+                self.assertEqual(self.gateway.create_count, 1)
+                self.assertEqual(
+                    StockReservation.objects.get(order=order).status, "active"
+                )
+                self.assertEqual(Variant.objects.get(pk=variant.pk).stock_quantity, 3)
+                incident = PaymentIncident.objects.get(
+                    order=order,
+                    kind="provider_uncertain",
+                    detail_code=expected_code,
+                )
+                self.assertNotIn(
+                    "do-not-leak-secret", json.dumps(incident.evidence)
+                )
+
+    def test_empty_search_exhaustion_keeps_stock_held_for_review(self):
+        order, _listing, variant, _quote = self.make_payment_order()
+        now = timezone.now()
+        self.gateway.create_handler = lambda payload, key: (
+            (_ for _ in ()).throw(
+                PaymentProviderError("payment_provider_timeout", retryable=True)
+            )
+        )
+        created = self.post_attempt(order.pk, self.attempt_payload("pix"))
+        attempt_id = created.json()["attempt"]["attempt_id"]
+        self.gateway.search_handler = lambda ref, begin, end: ProviderResponse(
+            200, {"data": [], "paging": {"total": "0", "total_pages": "0"}}
+        )
+        with self.settings(
+            PAYMENTS_RECONCILE_MAX_ATTEMPTS=2,
+            PAYMENTS_RECONCILE_INTERVAL_SECONDS=0,
+        ):
+            first = reconcile_attempt(attempt_id, now=now + timedelta(seconds=1))
+            self.assertEqual(first.status, "uncertain")
+            self.assertEqual(first.failure_code, "remote_order_absence_unproven")
+            second = reconcile_attempt(attempt_id, now=now + timedelta(seconds=2))
+            self.assertEqual(second.status, "uncertain")
+            self.assertEqual(second.failure_code, "reconciliation_exhausted")
+        order.refresh_from_db()
+        self.assertEqual(order.status, Order.Status.AWAITING_PAYMENT)
+        self.assertTrue(order.payment_review_required)
+        self.assertEqual(order.payment_review_reason, "reconciliation_exhausted")
+        self.assertTrue(
+            PaymentIncident.objects.filter(
+                order=order,
+                kind="reconciliation_exhausted",
+                detail_code="remote_order_absence_unproven",
+            ).exists()
+        )
+        self.assertEqual(
+            StockReservation.objects.get(order=order).status, "active"
+        )
+        self.assertEqual(Variant.objects.get(pk=variant.pk).stock_quantity, 3)
+        blocked = self.post_attempt(order.pk, self.attempt_payload("card"))
+        self.assertEqual(blocked.status_code, 409)
+        self.assertEqual(self.gateway.create_count, 1)
+        self.assertEqual(StockMovement.objects.count(), 0)
+
+    def test_search_pagination_fetches_all_pages_and_partial_page_fails_closed(self):
+        order, _listing, variant, _quote = self.make_payment_order()
+        now = timezone.now()
+        captured = {}
+
+        def timeout(payload, key):
+            captured["payload"] = payload
+            raise PaymentProviderError("payment_provider_timeout", retryable=True)
+
+        self.gateway.create_handler = timeout
+        created = self.post_attempt(order.pk, self.attempt_payload("pix"))
+        attempt_id = created.json()["attempt"]["attempt_id"]
+        search_pages = []
+
+        def paged_search(ref, begin, end, *rest):
+            page = rest[0] if rest else 1
+            search_pages.append(page)
+            if page == 1:
+                return ProviderResponse(
+                    200,
+                    {
+                        "data": [
+                            {
+                                "id": "ORD01OTHERPAGE1",
+                                "external_reference": "OTHER",
+                            }
+                        ],
+                        "paging": {
+                            "total": "2",
+                            "total_pages": "2",
+                            "limit": "1",
+                            "offset": "0",
+                        },
+                    },
+                )
+            return ProviderResponse(
+                200,
+                {
+                    "data": [
+                        provider_order(
+                            captured["payload"], order_id="ORD01PAGED02"
+                        )
+                    ],
+                    "paging": {
+                        "total": "2",
+                        "total_pages": "2",
+                        "limit": "1",
+                        "offset": "1",
+                    },
+                },
+            )
+
+        self.gateway.search_handler = paged_search
+        paid = reconcile_attempt(attempt_id, now=now + timedelta(seconds=1))
+        self.assertEqual(paid.status, "approved")
+        self.assertEqual(search_pages, [1, 2])
+        order.refresh_from_db()
+        self.assertEqual(order.status, Order.Status.PAID)
+        self.assertFalse(order.payment_review_required)
+        self.assertEqual(StockMovement.objects.count(), 1)
+        self.assertEqual(Variant.objects.get(pk=variant.pk).stock_quantity, 2)
+
+        order2, _l2, variant2, _q2 = self.make_payment_order()
+        self.gateway.create_handler = timeout
+        created2 = self.post_attempt(order2.pk, self.attempt_payload("pix"))
+        attempt2_id = created2.json()["attempt"]["attempt_id"]
+
+        def partial_search(ref, begin, end, *rest):
+            page = rest[0] if rest else 1
+            if page == 1:
+                return ProviderResponse(
+                    200,
+                    {
+                        "data": [
+                            {"id": "ORD01OTHER", "external_reference": "OTHER"}
+                        ],
+                        "paging": {
+                            "total": "2",
+                            "total_pages": "2",
+                            "limit": "1",
+                            "offset": "0",
+                        },
+                    },
+                )
+            return ProviderResponse(500, {"message": "partial failure"})
+
+        self.gateway.search_handler = partial_search
+        partial = reconcile_attempt(
+            attempt2_id, now=now + timedelta(seconds=2)
+        )
+        self.assertEqual(partial.status, "uncertain")
+        self.assertEqual(partial.failure_code, "search_http_500")
+        order2.refresh_from_db()
+        self.assertEqual(order2.status, Order.Status.AWAITING_PAYMENT)
+        self.assertTrue(order2.payment_review_required)
+        self.assertEqual(Variant.objects.get(pk=variant2.pk).stock_quantity, 3)
+        self.assertEqual(StockMovement.objects.count(), 1)
+        # create count: one timed-out attempt per order, no duplicate card POST.
+        self.assertEqual(self.gateway.create_count, 2)
+
+    def test_terminal_reconcile_clears_transient_review_hold_and_expires(self):
+        order, _listing, variant, _quote = self.make_payment_order()
+        now = timezone.now()
+        captured = {}
+
+        def create(payload, key):
+            captured["payload"] = payload
+            return pix_pending_order(payload, order_id="ORD01REVIEWCLR")
+
+        self.gateway.create_handler = create
+        attempt, _payload = self.create_pix_attempt(order)
+        Order.objects.filter(pk=order.pk).update(
+            reservation_expires_at=now - timedelta(minutes=1),
+            payment_review_required=True,
+            payment_review_reason="payment_uncertain",
+        )
+        self.gateway.get_handler = lambda order_id: provider_order(
+            captured["payload"],
+            order_id=order_id,
+            status="failed",
+            status_detail="cc_rejected_other_reason",
+            payment_status="failed",
+            payment_status_detail="cc_rejected_other_reason",
+        )
+        result = reconcile_attempt(
+            attempt["attempt_id"], now=now + timedelta(seconds=1)
+        )
+        self.assertEqual(result.status, "declined")
+        order.refresh_from_db()
+        self.assertFalse(order.payment_review_required)
+        self.assertEqual(order.payment_review_reason, "")
+        self.assertIsNone(order.payment_hold_until)
+        expired = expire_overdue_orders(limit=10, now=now + timedelta(seconds=2))
+        self.assertEqual(expired["expired"], 1)
+        order.refresh_from_db()
+        self.assertEqual(order.status, Order.Status.EXPIRED)
+        self.assertEqual(
+            StockReservation.objects.get(order=order).status, "released"
+        )
+        self.assertEqual(
+            CommercialLimitReservation.objects.get(order=order).status,
+            "released",
+        )
+        self.assertEqual(Variant.objects.get(pk=variant.pk).stock_quantity, 3)
+        self.assertEqual(StockMovement.objects.count(), 0)
+
+    def test_permanent_review_reason_is_not_cleared_by_terminal_result(self):
+        order, _listing, _variant, _quote = self.make_payment_order()
+        now = timezone.now()
+        captured = {}
+
+        def create(payload, key):
+            captured["payload"] = payload
+            return pix_pending_order(payload, order_id="ORD01PERMREVIEW")
+
+        self.gateway.create_handler = create
+        attempt, _payload = self.create_pix_attempt(order)
+        Order.objects.filter(pk=order.pk).update(
+            payment_review_required=True,
+            payment_review_reason="reference_mismatch",
+        )
+        self.gateway.get_handler = lambda order_id: provider_order(
+            captured["payload"],
+            order_id=order_id,
+            status="failed",
+            status_detail="cc_rejected_other_reason",
+            payment_status="failed",
+            payment_status_detail="cc_rejected_other_reason",
+        )
+        result = reconcile_attempt(
+            attempt["attempt_id"], now=now + timedelta(seconds=1)
+        )
+        self.assertEqual(result.status, "declined")
+        order.refresh_from_db()
+        self.assertTrue(order.payment_review_required)
+        self.assertEqual(order.payment_review_reason, "reference_mismatch")
+        self.assertIsNotNone(order.payment_hold_until)
+        self.assertEqual(
+            StockReservation.objects.get(order=order).status, "active"
+        )
+
+    def test_reconciliation_required_clears_only_without_blocking_attempts(self):
+        order, _listing, _variant, _quote = self.make_payment_order()
+        now = timezone.now()
+        Order.objects.filter(pk=order.pk).update(
+            payment_review_required=True,
+            payment_review_reason="reconciliation_required",
+            payment_hold_until=now + timedelta(minutes=5),
+        )
+        outcome = reconcile_and_cancel_order(
+            order.pk, reason="expiry_reconcile", now=now
+        )
+        self.assertEqual(outcome.status, "clear")
+        order.refresh_from_db()
+        self.assertFalse(order.payment_review_required)
+        self.assertEqual(order.payment_review_reason, "")
+        self.assertIsNone(order.payment_hold_until)
+
+    def test_empty_search_does_not_close_an_in_flight_preparing_post(self):
+        order, _listing, _variant, _quote = self.make_payment_order()
+        now = timezone.now()
+        attempt_id = uuid.uuid4()
+        PaymentAttempt.objects.create(
+            id=attempt_id,
+            order=order,
+            user=self.user,
+            method="pix",
+            operation_id=uuid.uuid4(),
+            intent_signature="c" * 64,
+            reference=f"AP{attempt_id.hex}",
+            provider_idempotency_key=str(attempt_id),
+            status="preparing",
+            base_amount=order.total,
+            rate_percent="0.0000",
+            surcharge_amount="0.00",
+            total_amount=order.total,
+            installment_amount=order.total,
+            installments=1,
+            settings_version=0,
+            environment="sandbox",
+            credential_fingerprint=hashlib.sha256(
+                b"TEST-access-secret"
+            ).hexdigest(),
+            preparing_until=now + timedelta(minutes=2),
+        )
+        self.gateway.search_handler = lambda ref, begin, end: ProviderResponse(
+            200, {"data": [], "paging": {"total": "0", "total_pages": "0"}}
+        )
+        result = reconcile_attempt(attempt_id, now=now + timedelta(seconds=1))
+        self.assertEqual(result.status, "preparing")
+        self.assertEqual(result.reconcile_attempts, 0)
+        self.assertIsNone(result.failure_code or None)
+        self.assertEqual(self.gateway.create_count, 0)
+        order.refresh_from_db()
+        self.assertEqual(order.status, Order.Status.AWAITING_PAYMENT)
+        self.assertFalse(order.payment_review_required)
+        self.assertEqual(StockMovement.objects.count(), 0)

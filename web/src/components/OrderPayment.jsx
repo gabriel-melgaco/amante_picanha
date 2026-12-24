@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import {
   createPaymentAttempt,
   fetchPaymentAttempt,
@@ -20,6 +20,82 @@ const BLOCKED_MESSAGES = {
   seller_installment_interest_unverified:
     'Parcelas com juros do Mercado Pago não estão liberadas até a loja confirmar que absorve o financiamento.',
   amount_limit: 'Esta parcela excede o limite de valor permitido.',
+}
+
+const PENDING_INTENT_PREFIX = 'amante:payment-intent:'
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+
+function intentStorageKey(orderId, userId) {
+  return `${PENDING_INTENT_PREFIX}${userId ?? 'anonymous'}:${orderId}`
+}
+
+function readStoredIntent(key) {
+  if (typeof window === 'undefined' || !window.localStorage) return null
+  try {
+    const raw = window.localStorage.getItem(key)
+    if (!raw) return null
+    const parsed = JSON.parse(raw)
+    if (
+      !parsed
+      || typeof parsed !== 'object'
+      || typeof parsed.operation_id !== 'string'
+      || !UUID_PATTERN.test(parsed.operation_id)
+      || !['pix', 'card'].includes(parsed.method)
+    ) {
+      return null
+    }
+    return parsed
+  } catch {
+    return null
+  }
+}
+
+function writeStoredIntent(key, intent) {
+  if (typeof window === 'undefined' || !window.localStorage) return
+  try {
+    // Only the idempotent operation identity is stored; card tokens, PAN,
+    // CVV and Device ID never reach browser storage.
+    window.localStorage.setItem(
+      key,
+      JSON.stringify({
+        version: 1,
+        order_id: intent.order_id,
+        operation_id: intent.operation_id,
+        method: intent.method,
+        installments: intent.installments,
+        settings_version: intent.settings_version,
+        base_attempt_id: intent.base_attempt_id ?? '',
+        created_at: intent.created_at,
+      }),
+    )
+  } catch {
+    // Storage can be unavailable in private contexts; backend still blocks.
+  }
+}
+
+function clearStoredIntent(key) {
+  if (typeof window === 'undefined' || !window.localStorage) return
+  try {
+    window.localStorage.removeItem(key)
+  } catch {
+    // Ignore storage cleanup failures; the server remains authoritative.
+  }
+}
+
+function isAmbiguousCreateResult(result) {
+  if (!result) return true
+  if (
+    result.kind === 'network'
+    || result.kind === 'timeout'
+    || result.kind === 'aborted'
+    || result.kind === 'invalid_response'
+    || result.kind === 'server'
+    || result.kind === 'http'
+  ) {
+    return true
+  }
+  return result.kind === 'conflict'
+    && (!result.code || result.code === 'request_conflict')
 }
 
 let sdkPromise = null
@@ -305,10 +381,17 @@ export default function OrderPayment({
   const [brickReady, setBrickReady] = useState(false)
   const [brickError, setBrickError] = useState('')
   const [brickEpoch, setBrickEpoch] = useState(0)
+  const [pendingIntent, setPendingIntent] = useState(null)
+  const [recoveryChecking, setRecoveryChecking] = useState(false)
   const mounted = useRef(true)
   const brickController = useRef(null)
   const submitCardRef = useRef(null)
+  const pendingIntentRef = useRef(null)
+  const submitLockRef = useRef(false)
+  const attemptSeqRef = useRef(0)
+  const manualRefreshRef = useRef(false)
   const orderId = order.order_id
+  const intentKey = intentStorageKey(orderId, user?.id)
   const containerId = `card-payment-brick-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`
 
   useEffect(() => {
@@ -317,6 +400,99 @@ export default function OrderPayment({
       mounted.current = false
     }
   }, [])
+
+  const clearPendingIntent = useCallback(() => {
+    pendingIntentRef.current = null
+    clearStoredIntent(intentKey)
+    if (mounted.current) setPendingIntent(null)
+  }, [intentKey])
+
+  const persistPendingIntent = useCallback(intent => {
+    pendingIntentRef.current = intent
+    writeStoredIntent(intentKey, intent)
+    if (mounted.current) setPendingIntent(intent)
+  }, [intentKey])
+
+  useEffect(() => {
+    if (order.status !== 'awaiting_payment') {
+      clearPendingIntent()
+      return
+    }
+    const stored = readStoredIntent(intentKey)
+    if (
+      stored
+      && order.payment?.attempt_id
+      && String(stored.base_attempt_id || '') !== String(order.payment.attempt_id)
+    ) {
+      // The authorized order state now points to a newer server attempt.
+      clearPendingIntent()
+      return
+    }
+    pendingIntentRef.current = stored
+    setPendingIntent(stored)
+  }, [
+    intentKey,
+    order.status,
+    order.payment?.attempt_id,
+    clearPendingIntent,
+  ])
+
+  useEffect(() => {
+    function handleStorage(event) {
+      if (event.key !== intentKey) return
+      const stored = readStoredIntent(intentKey)
+      pendingIntentRef.current = stored
+      if (mounted.current) setPendingIntent(stored)
+    }
+    window.addEventListener('storage', handleStorage)
+    return () => window.removeEventListener('storage', handleStorage)
+  }, [intentKey])
+
+  const requestAttemptDetail = useCallback(async (
+    attemptId,
+    { signal, showErrors = false } = {},
+  ) => {
+    if (!attemptId) return undefined
+    const seq = ++attemptSeqRef.current
+    let result
+    try {
+      result = await fetchPaymentAttempt(orderId, attemptId, { signal })
+    } catch {
+      result = { kind: 'network', status: 0 }
+    }
+    if (!mounted.current || signal?.aborted) return undefined
+    if (seq !== attemptSeqRef.current) return undefined
+    if (result.kind === 'ok') {
+      setAttempt(result.attempt)
+      if (result.attempt.status === 'approved') {
+        onOrderRefresh?.()
+      } else if (result.attempt.status === 'declined') {
+        setBrickEpoch(value => value + 1)
+      }
+      return result.attempt
+    }
+    if (showErrors && result.kind !== 'aborted') {
+      setActionError(paymentErrorMessage(result))
+    }
+    return null
+  }, [orderId, onOrderRefresh])
+
+  async function recoverPendingIntent() {
+    if (recoveryChecking) return
+    setRecoveryChecking(true)
+    try {
+      const refreshed = await onOrderRefresh?.()
+      if (
+        refreshed?.payment?.attempt_id
+        && String(refreshed.payment.attempt_id) !== String(pendingIntentRef.current?.base_attempt_id ?? '')
+      ) {
+        clearPendingIntent()
+        await requestAttemptDetail(refreshed.payment.attempt_id)
+      }
+    } finally {
+      if (mounted.current) setRecoveryChecking(false)
+    }
+  }
 
   async function reloadOptions() {
     const result = await fetchPaymentOptions(orderId)
@@ -408,7 +584,7 @@ export default function OrderPayment({
         setMethod('pix')
       }
     } else if (optionsState.phase === 'error') {
-      onAvailabilityChange?.(false)
+      onAvailabilityChange?.('unknown')
     }
   }, [
     order.status,
@@ -421,29 +597,25 @@ export default function OrderPayment({
   useEffect(() => {
     if (order.status !== 'awaiting_payment' || !order.payment?.attempt_id) {
       setAttempt(null)
+      setAttemptLoading(false)
       return undefined
     }
     const controller = new AbortController()
     setAttemptLoading(true)
-    fetchPaymentAttempt(orderId, order.payment.attempt_id, {
+    requestAttemptDetail(order.payment.attempt_id, {
       signal: controller.signal,
-    }).then(
-      result => {
-        if (!mounted.current || controller.signal.aborted) return
+    }).finally(() => {
+      if (mounted.current && !controller.signal.aborted) {
         setAttemptLoading(false)
-        if (result.kind === 'aborted') return
-        if (result.kind === 'ok') {
-          setAttempt(result.attempt)
-          if (result.attempt.status === 'approved') onOrderRefresh()
-        }
-      },
-      () => {
-        if (!mounted.current || controller.signal.aborted) return
-        setAttemptLoading(false)
-      },
-    )
+      }
+    })
     return () => controller.abort()
-  }, [orderId, order.status, order.payment?.attempt_id, onOrderRefresh])
+  }, [
+    orderId,
+    order.status,
+    order.payment?.attempt_id,
+    requestAttemptDetail,
+  ])
 
   const shouldPoll = Boolean(
     order.status === 'awaiting_payment'
@@ -454,41 +626,48 @@ export default function OrderPayment({
   useEffect(() => {
     if (!shouldPoll) return undefined
     let cancelled = false
+    let inFlight = false
+    function isHidden() {
+      return typeof document !== 'undefined'
+        && (document.hidden || document.visibilityState === 'hidden')
+    }
     async function poll() {
-      if (!mounted.current || cancelled) return
-      setSyncing(true)
-      const result = await fetchPaymentAttempt(orderId, attempt.attempt_id)
-      if (!mounted.current || cancelled) return
-      setSyncing(false)
-      if (result.kind === 'ok') {
-        setAttempt(result.attempt)
-        if (result.attempt.status === 'approved') {
-          onOrderRefresh()
-        }
+      if (!mounted.current || cancelled || inFlight || manualRefreshRef.current) {
+        return
+      }
+      if (isHidden()) return
+      inFlight = true
+      try {
+        await requestAttemptDetail(attempt.attempt_id)
+      } finally {
+        inFlight = false
       }
     }
     const timer = setInterval(poll, POLL_MS)
+    function handleVisibility() {
+      if (typeof document !== 'undefined' && !isHidden()) poll()
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibility)
+    }
     return () => {
       cancelled = true
       clearInterval(timer)
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibility)
+      }
     }
-  }, [shouldPoll, orderId, attempt?.attempt_id, onOrderRefresh])
+  }, [shouldPoll, attempt?.attempt_id, requestAttemptDetail])
 
   async function refreshAttempt(attemptId = attempt?.attempt_id) {
-    if (!attemptId || syncing) return
+    if (!attemptId || manualRefreshRef.current) return null
+    manualRefreshRef.current = true
     setSyncing(true)
-    const result = await fetchPaymentAttempt(orderId, attemptId)
-    if (!mounted.current) return
-    setSyncing(false)
-    if (result.kind === 'ok') {
-      setAttempt(result.attempt)
-      if (result.attempt.status === 'approved') {
-        onOrderRefresh()
-      } else if (result.attempt.status === 'declined') {
-        setBrickEpoch(value => value + 1)
-      }
-    } else if (result.kind !== 'aborted') {
-      setActionError(paymentErrorMessage(result))
+    try {
+      return await requestAttemptDetail(attemptId, { showErrors: true })
+    } finally {
+      manualRefreshRef.current = false
+      if (mounted.current) setSyncing(false)
     }
   }
 
@@ -497,20 +676,10 @@ export default function OrderPayment({
       setActionError('')
       setNotice('')
       setAttempt(result.attempt)
-      const detail = await fetchPaymentAttempt(
-        orderId,
-        result.attempt.attempt_id,
-      )
+      const detailAttempt = await requestAttemptDetail(result.attempt.attempt_id)
       if (!mounted.current) return
-      if (detail.kind === 'ok') {
-        setAttempt(detail.attempt)
-        if (detail.attempt.status === 'approved') {
-          onOrderRefresh()
-        } else if (detail.attempt.status === 'declined') {
-          setBrickEpoch(value => value + 1)
-        }
-      } else if (detail.kind === 'not_found') {
-        setActionError(paymentErrorMessage(detail))
+      if (detailAttempt === null && fallbackAttempt) {
+        setAttempt(fallbackAttempt)
       }
       return
     }
@@ -525,14 +694,17 @@ export default function OrderPayment({
     }
     if (result.kind === 'order_paid') {
       setNotice('Este pedido já foi pago.')
-      onOrderRefresh()
+      onOrderRefresh?.()
       return
     }
-    if (result.kind === 'in_progress' && result.attempt) {
-      setAttempt(fallbackAttempt)
-      const detail = await fetchPaymentAttempt(orderId, result.attempt.attempt_id)
-      if (mounted.current && detail.kind === 'ok') {
-        setAttempt(detail.attempt)
+    if (
+      (result.kind === 'in_progress' || result.kind === 'review_required')
+      && result.attempt
+    ) {
+      setAttempt(fallbackAttempt ?? result.attempt)
+      const detailAttempt = await requestAttemptDetail(result.attempt.attempt_id)
+      if (!detailAttempt && fallbackAttempt && mounted.current) {
+        setAttempt(fallbackAttempt)
       }
       setActionError(paymentErrorMessage(result))
       return
@@ -540,15 +712,39 @@ export default function OrderPayment({
     setActionError(paymentErrorMessage(result))
   }
 
+  function guardExistingIntent() {
+    const existing = pendingIntentRef.current || readStoredIntent(intentKey)
+    if (!existing) return false
+    pendingIntentRef.current = existing
+    setPendingIntent(existing)
+    setActionError(
+      'Já existe uma cobrança aguardando confirmação. Verifique o estado antes de iniciar outra.',
+    )
+    onOrderRefresh?.()
+    return true
+  }
+
   async function startPix() {
-    if (submitting || !optionsState.options) return
+    if (submitLockRef.current || submitting || !optionsState.options) return
+    if (guardExistingIntent()) return
+    submitLockRef.current = true
     setSubmitting(true)
     setActionError('')
     setNotice('')
+    const intent = {
+      order_id: orderId,
+      operation_id: newPaymentOperationId(),
+      method: 'pix',
+      installments: 1,
+      settings_version: optionsState.options.settings_version,
+      base_attempt_id: order.payment?.attempt_id ?? '',
+      created_at: Date.now(),
+    }
+    persistPendingIntent(intent)
     let result
     try {
       result = await createPaymentAttempt(orderId, {
-        operation_id: newPaymentOperationId(),
+        operation_id: intent.operation_id,
         method: 'pix',
         settings_version: optionsState.options.settings_version,
       })
@@ -556,13 +752,29 @@ export default function OrderPayment({
       result = { kind: 'network', status: 0 }
     }
     if (!mounted.current) return
+    submitLockRef.current = false
     setSubmitting(false)
-    const fallback = result.kind === 'ok' ? { ...result.attempt, pix: null, three_ds: null, sync_error: '' } : null
+    if (isAmbiguousCreateResult(result)) {
+      setActionError(paymentErrorMessage({ kind: 'network', status: 0 }))
+      onOrderRefresh?.()
+      return
+    }
+    clearPendingIntent()
+    const fallback = result.kind === 'ok'
+      ? { ...result.attempt, pix: null, three_ds: null, sync_error: '' }
+      : null
     await applyAttemptResult(result, fallback)
   }
 
   async function submitCard(formData) {
-    if (submitting || !optionsState.options || selectedInstallments === null) return
+    if (
+      submitLockRef.current
+      || submitting
+      || !optionsState.options
+      || selectedInstallments === null
+    ) {
+      return
+    }
     const plan = optionsState.options.card.installments.find(
       row => row.installments === selectedInstallments,
     )
@@ -580,13 +792,25 @@ export default function OrderPayment({
       setActionError('Não foi possível gerar o token do cartão. Tente novamente.')
       return
     }
+    if (guardExistingIntent()) return
+    submitLockRef.current = true
     setSubmitting(true)
     setActionError('')
     setNotice('')
+    const intent = {
+      order_id: orderId,
+      operation_id: newPaymentOperationId(),
+      method: 'card',
+      installments: plan.installments,
+      settings_version: optionsState.options.settings_version,
+      base_attempt_id: order.payment?.attempt_id ?? '',
+      created_at: Date.now(),
+    }
+    persistPendingIntent(intent)
     let result
     try {
       result = await createPaymentAttempt(orderId, {
-        operation_id: newPaymentOperationId(),
+        operation_id: intent.operation_id,
         method: 'card',
         installments: plan.installments,
         card_token: token,
@@ -597,8 +821,18 @@ export default function OrderPayment({
       result = { kind: 'network', status: 0 }
     }
     if (!mounted.current) return
+    submitLockRef.current = false
     setSubmitting(false)
-    const fallback = result.kind === 'ok' ? { ...result.attempt, pix: null, three_ds: null, sync_error: '' } : null
+    if (isAmbiguousCreateResult(result)) {
+      setActionError(paymentErrorMessage({ kind: 'network', status: 0 }))
+      setBrickEpoch(value => value + 1)
+      onOrderRefresh?.()
+      return
+    }
+    clearPendingIntent()
+    const fallback = result.kind === 'ok'
+      ? { ...result.attempt, pix: null, three_ds: null, sync_error: '' }
+      : null
     await applyAttemptResult(result, fallback)
     if (result.kind !== 'ok' || result.attempt?.status === 'declined') {
       setBrickEpoch(value => value + 1)
@@ -614,8 +848,13 @@ export default function OrderPayment({
   const selectedPlan = card?.installments.find(
     row => row.installments === selectedInstallments,
   ) ?? null
+  const effectiveAttemptStatus = attempt?.status ?? order.payment?.status
+  const hasServerBlockingAttempt = Boolean(
+    effectiveAttemptStatus
+    && ACTIVE_ATTEMPT_STATUSES.has(effectiveAttemptStatus),
+  )
   const hasBlockingAttempt = Boolean(
-    attempt && ACTIVE_ATTEMPT_STATUSES.has(attempt.status),
+    pendingIntent || hasServerBlockingAttempt,
   )
 
   useEffect(() => {
@@ -760,7 +999,7 @@ export default function OrderPayment({
   const cardEnabled = card.enabled
   const anyMethod = pixEnabled || cardEnabled
 
-  if (!anyMethod && !attempt) {
+  if (!anyMethod && !attempt && !pendingIntent) {
     return null
   }
 
@@ -771,6 +1010,20 @@ export default function OrderPayment({
         <AuthAlert tone="info">
           <strong>Pagamento em revisão.</strong>{' '}
           O pedido permanece reservado enquanto a cobrança é verificada. Não gere outra cobrança.
+        </AuthAlert>
+      )}
+      {pendingIntent && (
+        <AuthAlert tone="info">
+          <strong>Cobrança em confirmação.</strong>{' '}
+          Não gere outra cobrança até confirmar o estado no servidor.{' '}
+          <button
+            className="account-inline"
+            type="button"
+            onClick={recoverPendingIntent}
+            disabled={recoveryChecking}
+          >
+            {recoveryChecking ? 'Verificando…' : 'Verificar situação'}
+          </button>
         </AuthAlert>
       )}
       {actionError && <AuthAlert tone="error" autoFocus>{actionError}</AuthAlert>}
@@ -816,7 +1069,7 @@ export default function OrderPayment({
         </div>
       )}
 
-      {!hasBlockingAttempt && anyMethod && !attempt?.status?.match(/^(approved)$/) && (
+      {!hasServerBlockingAttempt && anyMethod && effectiveAttemptStatus !== 'approved' && (
         <div className="payment-methods">
           {order.payment_review_required && (
             <p className="account-pending">
@@ -872,7 +1125,7 @@ export default function OrderPayment({
                     className="account-submit"
                     type="button"
                     onClick={startPix}
-                    disabled={submitting}
+                    disabled={submitting || Boolean(pendingIntent)}
                   >
                     {submitting ? 'Gerando Pix…' : 'Gerar QR Code Pix'}
                   </button>

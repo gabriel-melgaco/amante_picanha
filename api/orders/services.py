@@ -914,10 +914,23 @@ def _transition_locked_order(order, requested_status, now):
 
 
 def _reconcile_before_transition(order_id, *, reason, now):
-    if not _blocking_payment_attempts(order_id).exists():
-        return None
+    from payments.models import PaymentAttempt
     from payments.services import reconcile_and_cancel_order
 
+    blocking = PaymentAttempt.objects.filter(
+        order_id=order_id,
+        status__in=(
+            PaymentAttempt.Status.PREPARING,
+            PaymentAttempt.Status.PENDING,
+            PaymentAttempt.Status.ACTION_REQUIRED,
+            PaymentAttempt.Status.UNCERTAIN,
+        ),
+    ).exists()
+    review_required = Order.objects.filter(
+        pk=order_id, payment_review_required=True
+    ).exists()
+    if not blocking and not review_required:
+        return None
     return reconcile_and_cancel_order(
         order_id, reason=reason, cancel_if_pending=True, now=now
     )

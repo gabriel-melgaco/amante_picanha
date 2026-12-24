@@ -25,6 +25,38 @@ class NginxConfigTests(unittest.TestCase):
         limit = int(match.group(1)) * UNITS[match.group(2).lower()]
         self.assertGreaterEqual(limit, IMAGE_LIMIT + UPLOAD_OVERHEAD)
 
+    def test_frame_src_allowlist_matches_exact_mercado_pago_origins(self):
+        config = NGINX_CONFIG.read_text(encoding="utf-8")
+        match = re.search(
+            r'add_header\s+Content-Security-Policy\s+"([^"]*frame-src[^"]*)"\s+always;',
+            config,
+            re.MULTILINE,
+        )
+        self.assertIsNotNone(match)
+        directives = {
+            part.strip().split(" ", 1)[0]: part.strip().split(" ", 1)[1]
+            for part in match.group(1).split(";")
+            if part.strip()
+        }
+        tokens = set(directives["frame-src"].split())
+        self.assertEqual(
+            tokens,
+            {
+                "'self'",
+                "https://mercadopago.com.br",
+                "https://*.mercadopago.com.br",
+                "https://mercadopago.com",
+                "https://*.mercadopago.com",
+                "https://mercadopago.com.ar",
+                "https://*.mercadopago.com.ar",
+            },
+        )
+        self.assertNotIn("*", tokens)
+        self.assertNotIn("http:", tokens)
+        self.assertNotIn("https:", tokens)
+        self.assertIn("X-Content-Type-Options nosniff always;", config)
+        self.assertIn("X-Frame-Options SAMEORIGIN always;", config)
+
 
 if __name__ == "__main__":
     unittest.main()

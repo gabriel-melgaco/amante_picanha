@@ -28,7 +28,10 @@ from payments.models import (
     PaymentSettings,
 )
 from payments.services import (
+    _mark_uncertain_after_provider_error,
     create_payment_attempt,
+    parse_and_store_webhook,
+    process_webhook_event,
     reconcile_attempt,
 )
 from payments.tests.utils import (
@@ -36,6 +39,8 @@ from payments.tests.utils import (
     RUNTIME_OVERRIDES,
     pix_pending_order,
     provider_order,
+    signed_webhook_headers,
+    webhook_body,
 )
 from products.models import StockMovement, Variant
 from products.services import create_product, create_variant, record_movement
@@ -408,6 +413,80 @@ class PaymentConcurrencyTests(TransactionTestCase):
         self.assertEqual(
             StockMovement.objects.filter(
                 variant_id=variant_pk, origin="order_payment"
+            ).count(),
+            1,
+        )
+
+    def test_error_marking_and_webhook_approval_lock_order_has_no_deadlock(self):
+        order, variant, _listing = self.make_order(stock=2, suffix="ERRWEB")
+        captured = {}
+
+        def create(create_payload, key):
+            captured["payload"] = create_payload
+            return pix_pending_order(
+                create_payload, order_id="ORD01ERRWEB0001"
+            )
+
+        self.gateway.create_handler = create
+        attempt, _ = create_payment_attempt(
+            self.user,
+            order.pk,
+            {
+                "operation_id": str(uuid.uuid4()),
+                "method": "pix",
+                "settings_version": 0,
+            },
+        )
+        approved = provider_order(
+            captured["payload"], order_id="ORD01ERRWEB0001"
+        )
+        self.gateway.get_handler = lambda order_id: approved
+        headers = signed_webhook_headers("ORD01ERRWEB0001")
+        event, created = parse_and_store_webhook(
+            {
+                "x-signature": headers["HTTP_X_SIGNATURE"],
+                "x-request-id": headers["HTTP_X_REQUEST_ID"],
+            },
+            {"data.id": "ORD01ERRWEB0001", "type": "order"},
+            webhook_body(approved),
+        )
+        self.assertTrue(created)
+        attempt_pk = attempt.pk
+        event_pk = event.pk
+        order_pk = order.pk
+        now = timezone.now()
+
+        def mark_error():
+            return _mark_uncertain_after_provider_error(
+                attempt_pk,
+                "payment_provider_timeout",
+                now=now,
+                incident=True,
+            ).status
+
+        def webhook_approval():
+            return process_webhook_event(event_pk, now=now)["status"]
+
+        results = self.run_concurrently(mark_error, webhook_approval)
+        self.assertIn(results[1], ("processed",))
+        self.assertEqual(
+            Order.objects.get(pk=order_pk).status, Order.Status.PAID
+        )
+        self.assertEqual(
+            PaymentAttempt.objects.get(pk=attempt_pk).status, "approved"
+        )
+        self.assertEqual(
+            StockMovement.objects.filter(
+                variant_id=variant.pk, origin="order_payment"
+            ).count(),
+            1,
+        )
+        self.assertEqual(
+            Variant.objects.get(pk=variant.pk).stock_quantity, 1
+        )
+        self.assertEqual(
+            StockReservation.objects.filter(
+                order_id=order_pk, status="consumed"
             ).count(),
             1,
         )

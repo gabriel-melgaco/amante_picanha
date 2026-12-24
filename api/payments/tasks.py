@@ -1,5 +1,7 @@
 from celery import shared_task
+from django.conf import settings
 from django.db import DatabaseError
+from django.db.models import Q
 from django.utils import timezone
 
 from .models import PaymentWebhookEvent
@@ -7,6 +9,7 @@ from .services import (
     cleanup_webhook_events,
     process_webhook_event,
     reconcile_pending_payments as reconcile_payments,
+    webhook_max_attempts,
 )
 
 MAX_TASK_RETRIES = 3
@@ -37,16 +40,52 @@ def process_payment_webhook_event(self, event_id):
 def reconcile_pending_payments(self):
     try:
         result = reconcile_payments()
-        pending_events = list(
-            PaymentWebhookEvent.objects.filter(
-                status__in=(
-                    PaymentWebhookEvent.Status.RECEIVED,
-                    PaymentWebhookEvent.Status.FAILED,
+        now = timezone.now()
+        max_attempts = webhook_max_attempts()
+        try:
+            batch_size = max(
+                1,
+                min(
+                    1000,
+                    int(
+                        getattr(
+                            settings,
+                            "PAYMENTS_WEBHOOK_RECOVERY_BATCH_SIZE",
+                            100,
+                        )
+                    ),
                 ),
-                attempts__lt=MAX_TASK_RETRIES * 2,
+            )
+        except (TypeError, ValueError):
+            batch_size = 100
+        pending_events = list(
+            PaymentWebhookEvent.objects.filter(attempts__lt=max_attempts)
+            .filter(
+                Q(
+                    status__in=(
+                        PaymentWebhookEvent.Status.RECEIVED,
+                        PaymentWebhookEvent.Status.FAILED,
+                    ),
+                    next_attempt_at__isnull=True,
+                )
+                | Q(
+                    status__in=(
+                        PaymentWebhookEvent.Status.RECEIVED,
+                        PaymentWebhookEvent.Status.FAILED,
+                    ),
+                    next_attempt_at__lte=now,
+                )
+                | Q(
+                    status=PaymentWebhookEvent.Status.QUEUED,
+                    next_attempt_at__isnull=True,
+                )
+                | Q(
+                    status=PaymentWebhookEvent.Status.QUEUED,
+                    next_attempt_at__lte=now,
+                )
             )
             .order_by("received_at", "pk")
-            .values_list("pk", flat=True)[:100]
+            .values_list("pk", flat=True)[:batch_size]
         )
         processed = 0
         for event_id in pending_events:

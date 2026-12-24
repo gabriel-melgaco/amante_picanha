@@ -63,10 +63,14 @@ function OrderContent({
         <AuthAlert tone="info">
           <strong>Pedido criado; ainda não pago.</strong>{' '}
           {paymentEnabled === false
-            ? 'O pagamento ainda não está disponível. Nenhum valor foi cobrado.'
+            ? 'O pagamento ainda não está disponível. Nenhuma nova cobrança será iniciada por esta tela.'
             : paymentEnabled === true
               ? 'Escolha o meio de pagamento abaixo e confirme o total antes de pagar.'
-              : 'Verificando os meios de pagamento disponíveis.'}
+              : paymentEnabled === 'unknown'
+                ? order.payment
+                  ? 'Não foi possível confirmar a disponibilidade do pagamento agora. Consulte o estado da cobrança antes de tentar novamente.'
+                  : 'Não foi possível verificar os meios de pagamento agora. Recarregue ou tente novamente antes de concluir.'
+                : 'Verificando os meios de pagamento disponíveis.'}
         </AuthAlert>
       )}
       {order.status === 'awaiting_payment' && order.payment_review_required && (
@@ -242,13 +246,15 @@ export default function OrderDetail() {
   const reloadOrder = useCallback(async () => {
     try {
       const result = await fetchOrder(orderId)
-      if (!mounted.current || result.kind === 'aborted') return
+      if (!mounted.current || result.kind === 'aborted') return null
       if (result.kind === 'ok') {
         setState({ phase: 'ready', order: result.order, kind: null })
+        return result.order
       }
     } catch {
       // Keep the visible order; polling will try again.
     }
+    return null
   }, [orderId])
 
   useEffect(() => {

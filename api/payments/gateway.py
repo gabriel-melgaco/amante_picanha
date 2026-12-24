@@ -139,15 +139,15 @@ class MercadoPagoGateway:
         return self._call(action)
 
     def search_order_by_reference(
-        self, external_reference, *, begin_date, end_date
+        self, external_reference, *, begin_date, end_date, page=None, page_size=None
     ):
         filters = {
             "external_reference": external_reference,
             "type": "online",
             "begin_date": begin_date,
             "end_date": end_date,
-            "page": 1,
-            "page_size": 20,
+            "page": 1 if page is None else page,
+            "page_size": 20 if page_size is None else page_size,
         }
 
         def action():

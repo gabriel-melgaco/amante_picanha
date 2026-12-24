@@ -1,0 +1,519 @@
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+const paymentMocks = vi.hoisted(() => ({
+  newPaymentOperationId: vi.fn(),
+}))
+
+vi.mock('../api/payments.js', () => ({
+  createPaymentAttempt: vi.fn(),
+  fetchPaymentAttempt: vi.fn(),
+  fetchPaymentConfig: vi.fn(),
+  fetchPaymentOptions: vi.fn(),
+  newPaymentOperationId: paymentMocks.newPaymentOperationId,
+}))
+
+import OrderPayment from './OrderPayment.jsx'
+import {
+  createPaymentAttempt,
+  fetchPaymentAttempt,
+  fetchPaymentConfig,
+  fetchPaymentOptions,
+} from '../api/payments.js'
+
+const ORDER_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+const ATTEMPT_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+const OP_1 = '11111111-1111-4111-8111-111111111111'
+const OP_2 = '22222222-2222-4222-8222-222222222222'
+const CHALLENGE_1 = 'https://www.mercadopago.com.br/auth/challenge/one'
+const CHALLENGE_2 = 'https://www.mercadopago.com.br/auth/challenge/two'
+
+function deferred() {
+  let resolve
+  let reject
+  const promise = new Promise((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
+function summary(overrides = {}) {
+  return {
+    attempt_id: ATTEMPT_ID,
+    order_id: ORDER_ID,
+    method: 'pix',
+    status: 'pending',
+    status_label: 'Pendente',
+    installments: 1,
+    base_amount: '120.00',
+    rate_percent: '0.0000',
+    surcharge_amount: '0.00',
+    total_amount: '120.00',
+    installment_amount: '120.00',
+    environment: 'sandbox',
+    settings_version: 2,
+    provider_order_id: 'ORD01TEST',
+    provider_transaction_id: 'PAY01TEST',
+    failure_code: '',
+    created_at: '2026-12-23T12:00:00+00:00',
+    updated_at: '2026-12-23T12:00:00+00:00',
+    approved_at: null,
+    hold_expires_at: '2026-12-23T12:30:00+00:00',
+    remote_expires_at: '2026-12-23T12:30:00+00:00',
+    action_required_at: null,
+    ...overrides,
+  }
+}
+
+function detail(overrides = {}, extra = {}) {
+  return {
+    ...summary(),
+    sync_error: '',
+    pix: null,
+    three_ds: null,
+    ...overrides,
+    ...extra,
+  }
+}
+
+function enabledOptions() {
+  return {
+    order_id: ORDER_ID,
+    settings_version: 2,
+    base_amount: '120.00',
+    provider_ready: true,
+    pix: { enabled: true, amount: '120.00', expires_minutes: 30 },
+    card: {
+      enabled: true,
+      max_installments: 2,
+      seller_absorbs_installments: true,
+      installments: [
+        {
+          installments: 1,
+          rate_percent: '0.0000',
+          base_amount: '120.00',
+          surcharge_amount: '0.00',
+          total_amount: '120.00',
+          installment_amount: '120.00',
+        },
+        {
+          installments: 2,
+          rate_percent: '5.0000',
+          base_amount: '120.00',
+          surcharge_amount: '6.00',
+          total_amount: '126.00',
+          installment_amount: '63.00',
+        },
+      ],
+      blocked_installments: [],
+    },
+  }
+}
+
+function baseOrder(overrides = {}) {
+  return {
+    order_id: ORDER_ID,
+    status: 'awaiting_payment',
+    payment_review_required: false,
+    payment: null,
+    buyer: { person_type: 'PF', document: '52998224725' },
+    ...overrides,
+  }
+}
+
+const USER = { id: 1, email: 'ana@example.invalid' }
+
+function storageKey() {
+  return `amante:payment-intent:${USER.id}:${ORDER_ID}`
+}
+
+function renderPayment(props = {}) {
+  return render(
+    <OrderPayment
+      order={props.order ?? baseOrder()}
+      user={props.user ?? USER}
+      onOrderRefresh={props.onOrderRefresh ?? vi.fn()}
+      onAvailabilityChange={props.onAvailabilityChange ?? vi.fn()}
+    />,
+  )
+}
+
+beforeEach(() => {
+  vi.resetAllMocks()
+  window.localStorage.clear()
+  paymentMocks.newPaymentOperationId.mockReturnValue(OP_1)
+  fetchPaymentOptions.mockResolvedValue({
+    kind: 'ok',
+    status: 200,
+    options: enabledOptions(),
+  })
+  fetchPaymentConfig.mockResolvedValue({
+    kind: 'ok',
+    status: 200,
+    config: {
+      provider: 'mercado_pago',
+      enabled: true,
+      environment: 'sandbox',
+      public_key: 'TEST-public',
+      settings_version: 2,
+    },
+  })
+  fetchPaymentAttempt.mockResolvedValue({ kind: 'not_found', status: 404 })
+})
+
+afterEach(() => {
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+  delete window.MercadoPago
+})
+
+describe('OrderPayment idempotency and recovery', () => {
+  it('blocks double click, keeps one stable operation after a lost response and recovers on reload', async () => {
+    const pending = deferred()
+    createPaymentAttempt.mockImplementationOnce(() => pending.promise)
+    const onOrderRefresh = vi.fn()
+    const view = renderPayment({ onOrderRefresh })
+
+    const button = await screen.findByRole('button', { name: 'Gerar QR Code Pix' })
+    fireEvent.click(button)
+    fireEvent.click(button)
+    await waitFor(() => expect(createPaymentAttempt).toHaveBeenCalledTimes(1))
+    expect(createPaymentAttempt.mock.calls[0][1].operation_id).toBe(OP_1)
+    const stored = JSON.parse(window.localStorage.getItem(storageKey()))
+    expect(stored.operation_id).toBe(OP_1)
+    expect(stored).not.toHaveProperty('card_token')
+
+    await act(async () => {
+      pending.resolve({ kind: 'network', status: 0 })
+    })
+    expect(await screen.findByText(/Cobrança em confirmação/)).toBeInTheDocument()
+    const blockedButton = screen.getByRole('button', { name: 'Gerar QR Code Pix' })
+    expect(blockedButton).toBeDisabled()
+    fireEvent.click(blockedButton)
+    expect(createPaymentAttempt).toHaveBeenCalledTimes(1)
+    expect(onOrderRefresh).toHaveBeenCalled()
+    expect(window.localStorage.getItem(storageKey())).toContain(OP_1)
+
+    view.unmount()
+    createPaymentAttempt.mockClear()
+    fetchPaymentAttempt.mockResolvedValue({
+      kind: 'ok',
+      status: 200,
+      attempt: detail(
+        { status: 'pending', status_label: 'Pendente' },
+        {
+          pix: {
+            qr_code: '000201recovered-pix',
+            qr_code_base64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB',
+            ticket_url: 'https://www.mercadopago.com.br/ticket',
+          },
+        },
+      ),
+    })
+    paymentMocks.newPaymentOperationId.mockReturnValue(OP_2)
+    renderPayment({
+      order: baseOrder({ payment: summary({ status: 'pending', status_label: 'Pendente' }) }),
+      onOrderRefresh: vi.fn(),
+    })
+
+    await waitFor(() => {
+      expect(fetchPaymentAttempt).toHaveBeenCalledWith(
+        ORDER_ID,
+        ATTEMPT_ID,
+        expect.anything(),
+      )
+    })
+    expect(await screen.findByAltText('QR Code Pix')).toBeInTheDocument()
+    expect(screen.getByDisplayValue('000201recovered-pix')).toBeInTheDocument()
+    expect(window.localStorage.getItem(storageKey())).toBeNull()
+    expect(createPaymentAttempt).not.toHaveBeenCalled()
+  })
+
+  it('shares the pending operation lock with a second tab', async () => {
+    const pending = deferred()
+    createPaymentAttempt.mockImplementationOnce(() => pending.promise)
+    const first = renderPayment()
+    const second = renderPayment()
+    const firstButton = await within(first.container).findByRole(
+      'button',
+      { name: 'Gerar QR Code Pix' },
+    )
+    fireEvent.click(firstButton)
+    await waitFor(() => expect(createPaymentAttempt).toHaveBeenCalledTimes(1))
+
+    const secondButton = within(second.container).getByRole(
+      'button',
+      { name: 'Gerar QR Code Pix' },
+    )
+    fireEvent.click(secondButton)
+    expect(createPaymentAttempt).toHaveBeenCalledTimes(1)
+    expect(paymentMocks.newPaymentOperationId).toHaveBeenCalledTimes(1)
+    expect(
+      await within(second.container).findByText(/Já existe uma cobrança aguardando confirmação/),
+    ).toBeInTheDocument()
+
+    await act(async () => {
+      pending.resolve({ kind: 'timeout', status: 0 })
+    })
+  })
+
+  it('releases only a proven local pre-POST rejection and never stores the card token', async () => {
+    let brickSettings = null
+    class FakeMercadoPago {
+      bricks() {
+        return {
+          create: vi.fn(async (brick, container, settings) => {
+            brickSettings = settings
+            settings.callbacks.onReady()
+            return { unmount: vi.fn() }
+          }),
+        }
+      }
+    }
+    window.MercadoPago = FakeMercadoPago
+    const pending = deferred()
+    createPaymentAttempt.mockImplementationOnce(() => pending.promise)
+    const user = userEvent.setup()
+    renderPayment()
+
+    await user.click(await screen.findByRole('tab', { name: 'Cartão de crédito' }))
+    await user.click(screen.getByRole('checkbox', { name: /Confirmo o total/ }))
+    await waitFor(() => expect(brickSettings).not.toBeNull())
+
+    await act(async () => {
+      await brickSettings.callbacks.onSubmit({
+        token: 'short',
+        payment_method_id: 'visa',
+        installments: 1,
+      })
+    })
+    expect(createPaymentAttempt).not.toHaveBeenCalled()
+    expect(window.localStorage.getItem(storageKey())).toBeNull()
+    expect(screen.getByRole('checkbox', { name: /Confirmo o total/ })).toBeInTheDocument()
+
+    const token = 'a'.repeat(32)
+    await act(async () => {
+      brickSettings.callbacks.onSubmit({
+        token,
+        payment_method_id: 'visa',
+        installments: 1,
+      })
+      await Promise.resolve()
+    })
+    await waitFor(() => expect(createPaymentAttempt).toHaveBeenCalledTimes(1))
+    expect(createPaymentAttempt.mock.calls[0][1]).toMatchObject({
+      operation_id: OP_1,
+      method: 'card',
+      card_token: token,
+      payment_method_id: 'visa',
+      installments: 1,
+    })
+    const storedText = window.localStorage.getItem(storageKey())
+    expect(storedText).toContain(OP_1)
+    expect(storedText).not.toContain(token)
+    expect(storedText).not.toContain('visa')
+
+    await act(async () => {
+      pending.resolve({ kind: 'network', status: 0 })
+    })
+    expect(await screen.findByText(/Cobrança em confirmação/)).toBeInTheDocument()
+  })
+
+  it('clears a terminal refusal and starts a new attempt with a new operation id', async () => {
+    paymentMocks.newPaymentOperationId
+      .mockReturnValueOnce(OP_1)
+      .mockReturnValueOnce(OP_2)
+    const declinedSummary = summary({
+      status: 'declined',
+      status_label: 'Recusado',
+    })
+    createPaymentAttempt
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        status: 201,
+        attempt: declinedSummary,
+        replayed: false,
+      })
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        status: 201,
+        attempt: summary(),
+        replayed: false,
+      })
+    fetchPaymentAttempt
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        status: 200,
+        attempt: detail(
+          { status: 'declined', status_label: 'Recusado' },
+          { sync_error: '' },
+        ),
+      })
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        status: 200,
+        attempt: detail({}, {
+          pix: {
+            qr_code: '000201second',
+            qr_code_base64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB',
+            ticket_url: null,
+          },
+        }),
+      })
+    renderPayment()
+
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Gerar QR Code Pix' }),
+    )
+    expect(await screen.findByText('Pagamento recusado.')).toBeInTheDocument()
+    expect(window.localStorage.getItem(storageKey())).toBeNull()
+    expect(createPaymentAttempt.mock.calls[0][1].operation_id).toBe(OP_1)
+
+    await userEvent.click(screen.getByRole('button', { name: 'Gerar QR Code Pix' }))
+    await waitFor(() => expect(createPaymentAttempt).toHaveBeenCalledTimes(2))
+    expect(createPaymentAttempt.mock.calls[1][1].operation_id).toBe(OP_2)
+  })
+})
+
+describe('OrderPayment polling order and 3DS challenge', () => {
+  it('discards an older pending response after a manual refresh confirms 3DS', async () => {
+    const challenge = summary({
+      method: 'card',
+      status: 'action_required',
+      status_label: 'Ação necessária',
+      action_required_at: '2026-12-23T12:00:00+00:00',
+    })
+    const order = baseOrder({ payment: challenge })
+    fetchPaymentAttempt.mockResolvedValueOnce({
+      kind: 'ok',
+      status: 200,
+      attempt: detail(
+        { ...challenge },
+        { three_ds: { challenge_url: CHALLENGE_1 } },
+      ),
+    })
+    renderPayment({ order })
+
+    const frame = await screen.findByTitle('Autenticação 3DS Mercado Pago')
+    expect(frame).toHaveAttribute('src', CHALLENGE_1)
+
+    const oldPoll = deferred()
+    fetchPaymentAttempt.mockImplementationOnce(() => oldPoll.promise)
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await waitFor(() => expect(fetchPaymentAttempt).toHaveBeenCalledTimes(2))
+
+    const manual = deferred()
+    fetchPaymentAttempt.mockImplementationOnce(() => manual.promise)
+    const refreshButtons = screen.getAllByRole('button', {
+      name: 'Verificar pagamento',
+    })
+    fireEvent.click(refreshButtons[0])
+    await waitFor(() => expect(fetchPaymentAttempt).toHaveBeenCalledTimes(3))
+
+    await act(async () => {
+      manual.resolve({
+        kind: 'ok',
+        status: 200,
+        attempt: detail(
+          { ...challenge, updated_at: '2026-12-23T12:00:05+00:00' },
+          { three_ds: { challenge_url: CHALLENGE_2 } },
+        ),
+      })
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    await waitFor(() => {
+      expect(screen.getByTitle('Autenticação 3DS Mercado Pago')).toHaveAttribute(
+        'src',
+        CHALLENGE_2,
+      )
+    })
+
+    await act(async () => {
+      oldPoll.resolve({
+        kind: 'ok',
+        status: 200,
+        attempt: detail({ status: 'pending', status_label: 'Pendente' }),
+      })
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(screen.getByTitle('Autenticação 3DS Mercado Pago')).toHaveAttribute(
+      'src',
+      CHALLENGE_2,
+    )
+    expect(screen.queryByText(/Aguardando pagamento\./)).not.toBeInTheDocument()
+  })
+
+  it('keeps the challenge while hidden and refreshes it when visible again', async () => {
+    const challenge = summary({
+      method: 'card',
+      status: 'action_required',
+      status_label: 'Ação necessária',
+      action_required_at: '2026-12-23T12:00:00+00:00',
+    })
+    const order = baseOrder({ payment: challenge })
+    const originalDescriptor = Object.getOwnPropertyDescriptor(
+      document,
+      'visibilityState',
+    )
+    let visibility = 'visible'
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => visibility,
+    })
+    try {
+      fetchPaymentAttempt.mockResolvedValueOnce({
+        kind: 'ok',
+        status: 200,
+        attempt: detail(
+          { ...challenge },
+          { three_ds: { challenge_url: CHALLENGE_1 } },
+        ),
+      })
+      renderPayment({ order })
+      const frame = await screen.findByTitle('Autenticação 3DS Mercado Pago')
+      expect(frame).toHaveAttribute('src', CHALLENGE_1)
+
+      visibility = 'hidden'
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+      expect(fetchPaymentAttempt).toHaveBeenCalledTimes(1)
+      expect(screen.getByTitle('Autenticação 3DS Mercado Pago')).toHaveAttribute(
+        'src',
+        CHALLENGE_1,
+      )
+
+      fetchPaymentAttempt.mockResolvedValueOnce({
+        kind: 'ok',
+        status: 200,
+        attempt: detail(
+          { ...challenge },
+          { three_ds: { challenge_url: CHALLENGE_2 } },
+        ),
+      })
+      visibility = 'visible'
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+      await waitFor(() => expect(fetchPaymentAttempt).toHaveBeenCalledTimes(2))
+      await waitFor(() => {
+        expect(screen.getByTitle('Autenticação 3DS Mercado Pago')).toHaveAttribute(
+          'src',
+          CHALLENGE_2,
+        )
+      })
+    } finally {
+      if (originalDescriptor) {
+        Object.defineProperty(document, 'visibilityState', originalDescriptor)
+      } else {
+        delete document.visibilityState
+      }
+    }
+  })
+})

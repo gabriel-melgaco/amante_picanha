@@ -170,23 +170,22 @@ function validRate(value) {
   return typeof value === 'string' && RATE_PATTERN.test(value)
 }
 
-function validMercadoPagoUrl(value) {
+const MERCADO_PAGO_HOST_ROOTS = [
+  'mercadopago.com.br',
+  'mercadopago.com',
+  'mercadopago.com.ar',
+]
+
+export function validMercadoPagoUrl(value) {
   if (typeof value !== 'string' || value.length > 2000) return false
   if (/[\s\u0000-\u001f\u007f]/.test(value)) return false
   try {
     const url = new URL(value)
     if (url.protocol !== 'https:' || url.username || url.password) return false
     const host = url.hostname.toLowerCase()
-    return (
-      host === 'mercadopago.com.br'
-      || host === 'mercadopago.com'
-      || host === 'www.mercadopago.com.br'
-      || host === 'www.mercadopago.com'
-      || host === 'www.mercadopago.com.ar'
-      || host.endsWith('.mercadopago.com.br')
-      || host.endsWith('.mercadopago.com')
-      || host.endsWith('.mercadopago.com.ar')
-    )
+    return MERCADO_PAGO_HOST_ROOTS.some(root => (
+      host === root || host.endsWith(`.${root}`)
+    ))
   } catch {
     return false
   }
