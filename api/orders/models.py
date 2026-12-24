@@ -11,6 +11,7 @@ class Order(models.Model):
 
     class Status(models.TextChoices):
         AWAITING_PAYMENT = "awaiting_payment", "Aguardando pagamento"
+        PAID = "paid", "Pago"
         EXPIRED = "expired", "Expirado"
         CANCELLED = "cancelled", "Cancelado"
 
@@ -61,13 +62,32 @@ class Order(models.Model):
     shipping_amount = models.DecimalField(max_digits=12, decimal_places=2)
     total = models.DecimalField(max_digits=12, decimal_places=2)
     reservation_expires_at = models.DateTimeField(db_index=True)
+    # Extensions live outside the contracted snapshot; reservation_expires_at
+    # above remains the immutable original deadline.
+    payment_hold_until = models.DateTimeField(
+        null=True, blank=True, db_index=True
+    )
+    payment_review_required = models.BooleanField(default=False)
+    payment_review_reason = models.CharField(
+        max_length=64, blank=True, default=""
+    )
+    paid_at = models.DateTimeField(null=True, blank=True)
     expired_at = models.DateTimeField(null=True, blank=True)
     cancelled_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     MUTABLE_FIELDS = frozenset(
-        {"status", "expired_at", "cancelled_at", "updated_at"}
+        {
+            "status",
+            "expired_at",
+            "cancelled_at",
+            "paid_at",
+            "payment_hold_until",
+            "payment_review_required",
+            "payment_review_reason",
+            "updated_at",
+        }
     )
 
     class Meta:
@@ -77,6 +97,7 @@ class Order(models.Model):
                 condition=Q(
                     status__in=(
                         "awaiting_payment",
+                        "paid",
                         "expired",
                         "cancelled",
                     )
@@ -281,6 +302,7 @@ class StockReservation(models.Model):
     class Status(models.TextChoices):
         ACTIVE = "active", "Ativa"
         RELEASED = "released", "Liberada"
+        CONSUMED = "consumed", "Consumida"
 
     order = models.ForeignKey(
         Order, on_delete=models.CASCADE, related_name="stock_reservations"
@@ -306,6 +328,7 @@ class StockReservation(models.Model):
     )
     expires_at = models.DateTimeField(db_index=True)
     released_at = models.DateTimeField(null=True, blank=True)
+    consumed_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -317,13 +340,26 @@ class StockReservation(models.Model):
                 name="orders_stock_reservation_quantity_positive",
             ),
             models.CheckConstraint(
-                condition=Q(status__in=("active", "released")),
+                condition=Q(status__in=("active", "released", "consumed")),
                 name="orders_stock_reservation_status_valid",
             ),
             models.CheckConstraint(
                 condition=(
-                    Q(status="active", released_at__isnull=True)
-                    | Q(status="released", released_at__isnull=False)
+                    Q(
+                        status="active",
+                        released_at__isnull=True,
+                        consumed_at__isnull=True,
+                    )
+                    | Q(
+                        status="released",
+                        released_at__isnull=False,
+                        consumed_at__isnull=True,
+                    )
+                    | Q(
+                        status="consumed",
+                        released_at__isnull=True,
+                        consumed_at__isnull=False,
+                    )
                 ),
                 name="orders_stock_reservation_release_shape",
             ),
@@ -357,6 +393,7 @@ class CommercialLimitReservation(models.Model):
     class Status(models.TextChoices):
         ACTIVE = "active", "Ativa"
         RELEASED = "released", "Liberada"
+        CONSUMED = "consumed", "Consumida"
 
     order = models.ForeignKey(
         Order, on_delete=models.CASCADE, related_name="commercial_reservations"
@@ -375,6 +412,7 @@ class CommercialLimitReservation(models.Model):
     )
     expires_at = models.DateTimeField(db_index=True)
     released_at = models.DateTimeField(null=True, blank=True)
+    consumed_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -386,13 +424,26 @@ class CommercialLimitReservation(models.Model):
                 name="orders_commercial_reservation_quantity_positive",
             ),
             models.CheckConstraint(
-                condition=Q(status__in=("active", "released")),
+                condition=Q(status__in=("active", "released", "consumed")),
                 name="orders_commercial_reservation_status_valid",
             ),
             models.CheckConstraint(
                 condition=(
-                    Q(status="active", released_at__isnull=True)
-                    | Q(status="released", released_at__isnull=False)
+                    Q(
+                        status="active",
+                        released_at__isnull=True,
+                        consumed_at__isnull=True,
+                    )
+                    | Q(
+                        status="released",
+                        released_at__isnull=False,
+                        consumed_at__isnull=True,
+                    )
+                    | Q(
+                        status="consumed",
+                        released_at__isnull=True,
+                        consumed_at__isnull=False,
+                    )
                 ),
                 name="orders_commercial_reservation_release_shape",
             ),

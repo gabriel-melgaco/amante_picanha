@@ -449,11 +449,17 @@ def serialize_movement(movement):
         "previous_balance": movement.previous_balance,
         "resulting_balance": movement.resulting_balance,
         "reason": movement.reason,
-        "operator": {
-            "id": operator.pk,
-            "email": operator.email,
-            "display_name": operator.get_full_name().strip() or operator.email,
-        },
+        "operator": (
+            {
+                "id": operator.pk,
+                "email": operator.email,
+                "display_name": operator.get_full_name().strip() or operator.email,
+            }
+            if operator is not None
+            else None
+        ),
+        "origin": movement.origin,
+        "reservation_id": movement.reservation_id,
         "operation_id": str(movement.operation_id),
         "created_at": movement.created_at.isoformat(),
     }

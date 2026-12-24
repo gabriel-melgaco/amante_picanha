@@ -138,7 +138,7 @@ export default function Orders() {
   return (
     <AccountLayout
       title="Meus pedidos"
-      intro="Acompanhe os pedidos criados na sua conta. O pagamento ainda não está disponível."
+      intro="Acompanhe os pedidos criados na sua conta e o estado de cada pagamento."
       wide
       footer={(
         <p>

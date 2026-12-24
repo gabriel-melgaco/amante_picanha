@@ -21,6 +21,11 @@ urlpatterns = [
     path('api/listings/', include('listings.urls')),
     path('api/shipping/', include('shipping.urls')),
     path('api/orders/', include('orders.urls')),
+    path('api/payments/', include('payments.urls')),
+    path(
+        'api/management/payments/',
+        include('payments.management_urls'),
+    ),
     path(
         'api/management/listings/',
         include('listings.management_urls'),

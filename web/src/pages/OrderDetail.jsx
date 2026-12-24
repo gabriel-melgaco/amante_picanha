@@ -1,13 +1,15 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { useAuth } from '../auth/useAuth.js'
 import { cancelOrder, fetchOrder } from '../api/orders.js'
 import { formatBRL } from '../lib/cart.js'
 import AccountLayout from '../components/AccountLayout.jsx'
 import AuthAlert from '../components/AuthAlert.jsx'
+import OrderPayment from '../components/OrderPayment.jsx'
 
 const TIMELINE_LABELS = {
   created: 'Pedido criado',
+  paid: 'Pagamento confirmado',
   expired: 'Reserva expirada',
   cancelled: 'Pedido cancelado',
 }
@@ -30,7 +32,16 @@ function itemOptionLabels(options) {
   ))
 }
 
-function OrderContent({ order, onCancel, canceling, cancelError }) {
+function OrderContent({
+  order,
+  onCancel,
+  canceling,
+  cancelError,
+  paymentEnabled,
+  onPaymentAvailabilityChange,
+  onOrderRefresh,
+  user,
+}) {
   const buyer = order.buyer
   const address = order.delivery_address
   const buyerName = buyer.person_type === 'PF'
@@ -48,10 +59,25 @@ function OrderContent({ order, onCancel, canceling, cancelError }) {
         </span>
       </header>
 
-      {order.status === 'awaiting_payment' && (
+      {order.status === 'awaiting_payment' && !order.payment_review_required && (
         <AuthAlert tone="info">
           <strong>Pedido criado; ainda não pago.</strong>{' '}
-          O pagamento ainda não está disponível. Nenhum valor foi cobrado.
+          {paymentEnabled === false
+            ? 'O pagamento ainda não está disponível. Nenhum valor foi cobrado.'
+            : paymentEnabled === true
+              ? 'Escolha o meio de pagamento abaixo e confirme o total antes de pagar.'
+              : 'Verificando os meios de pagamento disponíveis.'}
+        </AuthAlert>
+      )}
+      {order.status === 'awaiting_payment' && order.payment_review_required && (
+        <AuthAlert tone="info">
+          <strong>Pagamento em revisão.</strong>{' '}
+          O pedido permanece reservado enquanto a cobrança é verificada.
+        </AuthAlert>
+      )}
+      {order.status === 'paid' && (
+        <AuthAlert tone="success">
+          <strong>Pagamento confirmado.</strong> Este pedido foi pago.
         </AuthAlert>
       )}
       {order.status === 'expired' && (
@@ -139,6 +165,15 @@ function OrderContent({ order, onCancel, canceling, cancelError }) {
         </p>
       </section>
 
+      {order.status === 'awaiting_payment' && (
+        <OrderPayment
+          order={order}
+          user={user}
+          onOrderRefresh={onOrderRefresh}
+          onAvailabilityChange={onPaymentAvailabilityChange}
+        />
+      )}
+
       <section className="order-detail-section" aria-labelledby="order-history-title">
         <h3 id="order-history-title">Histórico</h3>
         <ol className="order-timeline">
@@ -151,7 +186,8 @@ function OrderContent({ order, onCancel, canceling, cancelError }) {
         </ol>
         {order.status === 'awaiting_payment' && (
           <p className="order-detail-meta">
-            Reserva válida até {formatDateTime(order.reservation_expires_at)}.
+            Reserva válida até{' '}
+            {formatDateTime(order.effective_expires_at || order.reservation_expires_at)}.
           </p>
         )}
       </section>
@@ -191,6 +227,7 @@ export default function OrderDetail() {
   })
   const [canceling, setCanceling] = useState(false)
   const [cancelError, setCancelError] = useState('')
+  const [paymentEnabled, setPaymentEnabled] = useState(null)
   const mounted = useRef(true)
 
   useEffect(() => {
@@ -198,11 +235,28 @@ export default function OrderDetail() {
     return () => { mounted.current = false }
   }, [])
 
+  const handlePaymentAvailability = useCallback(value => {
+    if (mounted.current) setPaymentEnabled(value)
+  }, [])
+
+  const reloadOrder = useCallback(async () => {
+    try {
+      const result = await fetchOrder(orderId)
+      if (!mounted.current || result.kind === 'aborted') return
+      if (result.kind === 'ok') {
+        setState({ phase: 'ready', order: result.order, kind: null })
+      }
+    } catch {
+      // Keep the visible order; polling will try again.
+    }
+  }, [orderId])
+
   useEffect(() => {
     if (status !== 'authenticated' || !user?.id) return undefined
     const controller = new AbortController()
     setState({ phase: 'loading', order: null, kind: null })
     setCancelError('')
+    setPaymentEnabled(null)
     fetchOrder(orderId, { signal: controller.signal }).then(
       result => {
         if (!mounted.current || controller.signal.aborted) return
@@ -340,6 +394,10 @@ export default function OrderDetail() {
           canceling={canceling}
           cancelError={cancelError}
           onCancel={handleCancel}
+          paymentEnabled={paymentEnabled}
+          onPaymentAvailabilityChange={handlePaymentAvailability}
+          onOrderRefresh={reloadOrder}
+          user={user}
         />
       )}
     </AccountLayout>

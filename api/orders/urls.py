@@ -1,5 +1,7 @@
 from django.urls import path
 
+from payments import views as payment_views
+
 from . import views
 
 app_name = "orders"
@@ -11,5 +13,20 @@ urlpatterns = [
         "<str:order_id>/cancel/",
         views.OrderCancelView.as_view(),
         name="cancel",
+    ),
+    path(
+        "<str:order_id>/payment-options/",
+        payment_views.OrderPaymentOptionsView.as_view(),
+        name="payment_options",
+    ),
+    path(
+        "<str:order_id>/payments/",
+        payment_views.OrderPaymentAttemptCreateView.as_view(),
+        name="payment_attempts",
+    ),
+    path(
+        "<str:order_id>/payments/<str:attempt_id>/",
+        payment_views.OrderPaymentAttemptDetailView.as_view(),
+        name="payment_attempt",
     ),
 ]

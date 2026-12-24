@@ -270,23 +270,36 @@ function validProduct(product) {
 }
 
 function validMovement(movement) {
-  return Boolean(
-    movement
-    && typeof movement === 'object'
-    && Number.isInteger(movement.id)
-    && Number.isInteger(movement.variant_id)
-    && ['in', 'out', 'adjust'].includes(movement.type)
-    && Number.isInteger(movement.quantity)
-    && Number.isInteger(movement.delta)
-    && Number.isInteger(movement.previous_balance)
-    && Number.isInteger(movement.resulting_balance)
-    && typeof movement.reason === 'string'
-    && movement.operator
+  if (
+    !movement
+    || typeof movement !== 'object'
+    || !Number.isInteger(movement.id)
+    || !Number.isInteger(movement.variant_id)
+    || !['in', 'out', 'adjust'].includes(movement.type)
+    || !Number.isInteger(movement.quantity)
+    || !Number.isInteger(movement.delta)
+    || !Number.isInteger(movement.previous_balance)
+    || !Number.isInteger(movement.resulting_balance)
+    || typeof movement.reason !== 'string'
+    || typeof movement.operation_id !== 'string'
+    || typeof movement.created_at !== 'string'
+  ) {
+    return false
+  }
+  if (movement.origin !== undefined && !['manual', 'order_payment'].includes(movement.origin)) {
+    return false
+  }
+  const manual = Boolean(
+    movement.operator
     && Number.isInteger(movement.operator.id)
-    && typeof movement.operator.email === 'string'
-    && typeof movement.operation_id === 'string'
-    && typeof movement.created_at === 'string',
+    && typeof movement.operator.email === 'string',
   )
+  const automatic = Boolean(
+    movement.operator === null
+    && (movement.origin === undefined || movement.origin === 'order_payment')
+    && Number.isInteger(movement.reservation_id),
+  )
+  return manual || automatic
 }
 
 function validPage(data, validateItem) {

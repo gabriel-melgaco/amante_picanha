@@ -3,6 +3,7 @@ import {
   ensureCsrfToken,
   requestJson,
 } from './accounts.js'
+import { validPaymentAttemptSummary } from './payments.js'
 import { validShippingQuote } from './shippingQuotes.js'
 
 export const ENDPOINTS = {
@@ -24,6 +25,7 @@ const ISO_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z
 const CONTROL_PATTERN = /[\u0000-\u001f\u007f]/
 const STATUS_LABELS = {
   awaiting_payment: 'Aguardando pagamento',
+  paid: 'Pago',
   expired: 'Expirado',
   cancelled: 'Cancelado',
 }
@@ -50,8 +52,12 @@ const DETAIL_KEYS = [
   'created_at',
   'updated_at',
   'reservation_expires_at',
+  'effective_expires_at',
+  'payment_review_required',
+  'paid_at',
   'expired_at',
   'cancelled_at',
+  'payment',
   'buyer',
   'delivery_address',
   'service',
@@ -155,6 +161,8 @@ const ERROR_KINDS = {
   shipping_quote_not_found: 'quote_not_found',
   order_operation_conflict: 'operation_conflict',
   order_operation_in_progress: 'operation_in_progress',
+  payment_review_required: 'review_required',
+  order_already_paid: 'order_paid',
   order_amount_unavailable: 'amount_unavailable',
   order_not_found: 'not_found',
   melhor_envio_reauthorization_required: 'reauthorization_required',
@@ -465,7 +473,7 @@ function validTimeline(timeline, status) {
   if (
     !timeline.every(event => (
       hasExactKeys(event, ['type', 'at'])
-      && ['created', 'expired', 'cancelled'].includes(event.type)
+      && ['created', 'expired', 'cancelled', 'paid'].includes(event.type)
       && validTimestamp(event.at)
     ))
     || timeline[0].type !== 'created'
@@ -473,7 +481,11 @@ function validTimeline(timeline, status) {
     return false
   }
   if (status === 'awaiting_payment') return timeline.length === 1
-  const expected = status === 'cancelled' ? 'cancelled' : 'expired'
+  const expected = status === 'cancelled'
+    ? 'cancelled'
+    : status === 'paid'
+      ? 'paid'
+      : 'expired'
   return timeline.length === 2 && timeline[1].type === expected
 }
 
@@ -481,8 +493,18 @@ export function validOrderDetail(order) {
   if (!validCommonOrder(order, DETAIL_KEYS)) return false
   if (
     !validTimestamp(order.updated_at)
+    || !validTimestamp(order.effective_expires_at)
+    || typeof order.payment_review_required !== 'boolean'
+    || !validNullableTimestamp(order.paid_at)
     || !validNullableTimestamp(order.expired_at)
     || !validNullableTimestamp(order.cancelled_at)
+    || !(
+      order.payment === null
+      || (
+        validPaymentAttemptSummary(order.payment)
+        && order.payment.order_id === order.order_id
+      )
+    )
   ) {
     return false
   }

@@ -1,0 +1,312 @@
+import json
+from decimal import Decimal
+
+from django.core.exceptions import ImproperlyConfigured
+from django.test import TestCase, override_settings
+
+from accounts.tests.utils import APITestCase
+from orders.models import Order
+from payments.config import (
+    get_mercado_pago_runtime,
+    load_mercado_pago_settings,
+)
+from payments.models import (
+    PaymentAttempt,
+    PaymentInstallmentRate,
+    PaymentSettings,
+)
+from payments.services import (
+    compute_plan,
+    get_payment_settings,
+    public_payment_options,
+)
+from payments.tests.utils import PaymentAPITestBase, RUNTIME_OVERRIDES
+
+
+class PaymentSettingsDefaultTests(TestCase):
+    @override_settings(MERCADOPAGO_ENABLED=False)
+    def test_methods_start_disabled_without_credentials_or_auto_activation(self):
+        settings_obj = get_payment_settings()
+        self.assertFalse(settings_obj.card_enabled)
+        self.assertFalse(settings_obj.pix_enabled)
+        self.assertEqual(settings_obj.max_installments, 0)
+        self.assertFalse(settings_obj.seller_absorbs_installments)
+        self.assertEqual(settings_obj.version, 0)
+
+    def test_production_is_default_off_and_enabled_configuration_fails_closed(self):
+        disabled = load_mercado_pago_settings(
+            {"MERCADOPAGO_ENVIRONMENT": "production"}
+        )
+        self.assertFalse(disabled["MERCADOPAGO_ENABLED"])
+        self.assertEqual(disabled["MERCADOPAGO_ACCESS_TOKEN"], "")
+        self.assertEqual(disabled["MERCADOPAGO_WEBHOOK_SECRET"], "")
+        with self.assertRaises(ImproperlyConfigured):
+            load_mercado_pago_settings(
+                {
+                    "MERCADOPAGO_ENABLED": "true",
+                    "MERCADOPAGO_ENVIRONMENT": "production",
+                    "MERCADOPAGO_PUBLIC_KEY": "APP_USR-public",
+                    "MERCADOPAGO_ACCESS_TOKEN": "APP_USR-secret",
+                    "MERCADOPAGO_WEBHOOK_SECRET": "APP_USR-public",
+                    "MERCADOPAGO_SELLER_USER_ID": "12345",
+                }
+            )
+        with self.settings(
+            MERCADOPAGO_ENABLED=True,
+            MERCADOPAGO_ENVIRONMENT="production",
+            MERCADOPAGO_PUBLIC_KEY="",
+            MERCADOPAGO_ACCESS_TOKEN="",
+            MERCADOPAGO_WEBHOOK_SECRET="",
+            MERCADOPAGO_SELLER_USER_ID="",
+        ):
+            runtime = get_mercado_pago_runtime()
+            self.assertFalse(runtime.ready)
+            self.assertEqual(runtime.error_code, "payment_provider_not_configured")
+
+
+@override_settings(**RUNTIME_OVERRIDES)
+class PaymentSettingsAPITests(PaymentAPITestBase):
+    settings_url = "/api/management/payments/settings/"
+
+    def test_management_requires_explicit_admin_grant_and_keeps_secrets_out(self):
+        clean_user = self.create_user("not-admin-pay@example.com", verified=True)
+        self.client.force_login(clean_user)
+        response = self.client.get(self.settings_url)
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.json()["code"], "admin_access_denied")
+
+        admin = self.create_user("admin-pay@example.com", verified=True)
+        self.grant_admin(admin)
+        self.client.force_login(admin)
+        response = self.client.get(self.settings_url)
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        settings_obj = body["settings"]
+        self.assertTrue(settings_obj["card_enabled"])
+        self.assertTrue(settings_obj["pix_enabled"])
+        self.assertEqual(settings_obj["max_installments"], 3)
+        self.assertEqual(
+            [row["installments"] for row in settings_obj["rates"]],
+            [1, 2, 3],
+        )
+        serialized = json.dumps(body)
+        for forbidden in (
+            "TEST-access-secret",
+            "TEST-public-key",
+            "TEST-webhook-secret",
+            "TEST-webhook",
+        ):
+            self.assertNotIn(forbidden, serialized)
+
+    def test_admin_update_validates_completeness_and_version_concurrency(self):
+        admin = self.create_user("admin-pay2@example.com", verified=True)
+        self.grant_admin(admin)
+        self.client.force_login(admin)
+        current = self.payment_settings
+        payload = {
+            "expected_version": current.version,
+            "card_enabled": True,
+            "pix_enabled": False,
+            "max_installments": 2,
+            "seller_absorbs_installments": False,
+            "rates": [
+                {"installments": 1, "rate_percent": "0.0000"},
+                {"installments": 2, "rate_percent": "3.50"},
+            ],
+        }
+        response = self.client.patch(
+            self.settings_url,
+            data=json.dumps(payload),
+            content_type="application/json",
+            HTTP_X_CSRFTOKEN=self.csrf_token(),
+        )
+        self.assertEqual(response.status_code, 200, response.content.decode())
+        updated = response.json()["settings"]
+        self.assertEqual(updated["max_installments"], 2)
+        self.assertEqual(updated["version"], current.version + 1)
+        self.assertFalse(updated["pix_enabled"])
+
+        stale = {
+            **payload,
+            "expected_version": current.version,
+            "max_installments": 1,
+            "rates": [{"installments": 1, "rate_percent": "1.00"}],
+        }
+        response = self.client.patch(
+            self.settings_url,
+            data=json.dumps(stale),
+            content_type="application/json",
+            HTTP_X_CSRFTOKEN=self.csrf_token(),
+        )
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()["code"], "payment_settings_conflict")
+
+        missing = {
+            **payload,
+            "expected_version": updated["version"],
+            "max_installments": 3,
+            "rates": [{"installments": 1, "rate_percent": "0.00"}],
+        }
+        response = self.client.patch(
+            self.settings_url,
+            data=json.dumps(missing),
+            content_type="application/json",
+            HTTP_X_CSRFTOKEN=self.csrf_token(),
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("rates", response.json()["fields"])
+
+        duplicate = {
+            **payload,
+            "expected_version": updated["version"],
+            "rates": [
+                {"installments": 1, "rate_percent": "0.00"},
+                {"installments": 1, "rate_percent": "1.00"},
+            ],
+        }
+        response = self.client.patch(
+            self.settings_url,
+            data=json.dumps(duplicate),
+            content_type="application/json",
+            HTTP_X_CSRFTOKEN=self.csrf_token(),
+        )
+        self.assertEqual(response.status_code, 400)
+
+        enabled_without_rates = {
+            "expected_version": updated["version"],
+            "card_enabled": True,
+            "max_installments": 0,
+            "rates": [],
+        }
+        response = self.client.patch(
+            self.settings_url,
+            data=json.dumps(enabled_without_rates),
+            content_type="application/json",
+            HTTP_X_CSRFTOKEN=self.csrf_token(),
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_preview_uses_decimal_cents_including_1x_and_blocks_unverified_interest(self):
+        plan = compute_plan(Decimal("100.01"), Decimal("5.0000"), 2)
+        self.assertEqual(plan["surcharge_amount"], Decimal("5.00"))
+        self.assertEqual(plan["total_amount"], Decimal("105.01"))
+        self.assertEqual(plan["installment_amount"], Decimal("52.51"))
+
+        plan = compute_plan(Decimal("120.00"), Decimal("2.0000"), 1)
+        self.assertEqual(plan["surcharge_amount"], Decimal("2.40"))
+        self.assertEqual(plan["total_amount"], Decimal("122.40"))
+
+        order, _listing, _variant, _quote = self.make_payment_order(
+            price="100.00", shipping="20.00"
+        )
+        options = self.order_payment_options(order.pk)
+        card = options["card"]
+        self.assertTrue(card["enabled"])
+        self.assertEqual(options["base_amount"], "120.00")
+        self.assertEqual(
+            [row["installments"] for row in card["installments"]], [1, 2, 3]
+        )
+        one = card["installments"][0]
+        self.assertEqual(one["rate_percent"], "2.0000")
+        self.assertEqual(one["surcharge_amount"], "2.40")
+        self.assertEqual(one["total_amount"], "122.40")
+        self.assertEqual(one["installment_amount"], "122.40")
+        two = card["installments"][1]
+        self.assertEqual(two["rate_percent"], "5.0000")
+        self.assertEqual(two["surcharge_amount"], "6.00")
+        self.assertEqual(two["total_amount"], "126.00")
+        self.assertEqual(two["installment_amount"], "63.00")
+        self.assertEqual(options["pix"]["amount"], "120.00")
+
+        self.payment_settings.seller_absorbs_installments = False
+        self.payment_settings.save(
+            update_fields=["seller_absorbs_installments", "updated_at"]
+        )
+        options = self.order_payment_options(order.pk)
+        card = options["card"]
+        self.assertEqual(
+            [row["installments"] for row in card["installments"]], [1]
+        )
+        self.assertEqual(
+            {row["installments"] for row in card["blocked_installments"]},
+            {2, 3},
+        )
+        self.assertTrue(
+            all(
+                row["reason"] == "seller_installment_interest_unverified"
+                for row in card["blocked_installments"]
+            )
+        )
+        response = self.post_attempt(
+            order.pk,
+            self.attempt_payload("card", installments=2),
+        )
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(
+            response.json()["code"], "installment_interest_unverified"
+        )
+        self.assertEqual(self.gateway.create_count, 0)
+        self.assertEqual(PaymentAttempt.objects.count(), 0)
+
+    def test_missing_rate_table_disables_card_and_public_config_exposes_no_secrets(self):
+        PaymentInstallmentRate.objects.filter(
+            settings=self.payment_settings, installments=3
+        ).delete()
+        order, _listing, _variant, _quote = self.make_payment_order()
+        options = self.order_payment_options(order.pk)
+        self.assertFalse(options["card"]["enabled"])
+        self.assertEqual(options["card"]["reason"], "configuration_incomplete")
+        response = self.post_attempt(
+            order.pk, self.attempt_payload("card", installments=1)
+        )
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()["code"], "payment_method_unavailable")
+        self.assertEqual(self.gateway.create_count, 0)
+
+        config = self.client.get("/api/payments/config/")
+        self.assertEqual(config.status_code, 200)
+        body = config.json()
+        self.assertEqual(body["provider"], "mercado_pago")
+        self.assertEqual(body["public_key"], "TEST-public-key")
+        serialized = json.dumps(body)
+        self.assertNotIn("TEST-access-secret", serialized)
+        self.assertNotIn("TEST-webhook-secret", serialized)
+
+    def test_settings_change_between_preview_and_submit_conflicts_without_charge(self):
+        order, _listing, _variant, _quote = self.make_payment_order()
+        preview = self.order_payment_options(order.pk)
+        old_version = preview["settings_version"]
+        admin = self.create_user("admin-pay3@example.com", verified=True)
+        self.grant_admin(admin)
+        self.client.force_login(admin)
+        response = self.client.patch(
+            self.settings_url,
+            data=json.dumps(
+                {
+                    "expected_version": old_version,
+                    "rates": [
+                        {"installments": 1, "rate_percent": "0.0000"},
+                        {"installments": 2, "rate_percent": "4.0000"},
+                        {"installments": 3, "rate_percent": "9.0000"},
+                    ],
+                }
+            ),
+            content_type="application/json",
+            HTTP_X_CSRFTOKEN=self.csrf_token(),
+        )
+        self.assertEqual(response.status_code, 200)
+        self.client.force_login(self.user)
+        response = self.post_attempt(
+            order.pk,
+            self.attempt_payload(
+                "card", installments=2, settings_version=old_version
+            ),
+        )
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()["code"], "payment_options_changed")
+        self.assertIn("options", response.json())
+        self.assertEqual(self.gateway.create_count, 0)
+        self.assertEqual(PaymentAttempt.objects.count(), 0)
+        order.refresh_from_db()
+        self.assertEqual(order.status, Order.Status.AWAITING_PAYMENT)
+        self.assertEqual(order.total, Decimal("120.00"))

@@ -422,7 +422,7 @@ function ReviewedData({
 
       <div className="checkout-placeholder">
         <h3>Pagamento</h3>
-        <p>Em breve: o pagamento será processado pelo Mercado Pago.</p>
+        <p>O pagamento será escolhido e confirmado na tela do pedido, pelo Mercado Pago.</p>
       </div>
 
       <div className="checkout-finalize">
@@ -444,7 +444,7 @@ function ReviewedData({
         </button>
         {!canConfirmOrder && (
           <p id="checkout-finalize-note" className="account-pending">
-            Calcule o frete e escolha um serviço para confirmar o pedido. O pagamento ainda não está disponível.
+            Calcule o frete e escolha um serviço para confirmar o pedido. O meio de pagamento é escolhido na tela do pedido.
           </p>
         )}
       </div>
@@ -1516,7 +1516,7 @@ export default function Checkout({ catalogStatus, onRetryCatalog }) {
   return (
     <ClientPageLayout
       title="Checkout"
-      intro="Confira os dados, os itens e calcule o frete. A confirmação cria um pedido local Aguardando pagamento; o pagamento ainda não está disponível."
+      intro="Confira os dados, os itens e calcule o frete. A confirmação cria um pedido local Aguardando pagamento; escolha Pix ou cartão na tela do pedido."
       view={view}
       error={client.error}
       onRetry={client.retry}

@@ -16,6 +16,8 @@ class TaskRegistrationTests(SimpleTestCase):
         self.assertIn("shipping.tasks.refresh_melhor_envio_token", app.tasks)
         self.assertIn("shipping.tasks.sync_melhor_envio_catalog", app.tasks)
         self.assertIn("orders.tasks.expire_pending_orders", app.tasks)
+        self.assertIn("payments.tasks.reconcile_pending_payments", app.tasks)
+        self.assertIn("payments.tasks.cleanup_payment_webhook_events", app.tasks)
         schedule = app.conf.beat_schedule
         self.assertEqual(
             {entry["task"] for entry in schedule.values()},
@@ -23,6 +25,8 @@ class TaskRegistrationTests(SimpleTestCase):
                 "shipping.tasks.refresh_melhor_envio_token",
                 "shipping.tasks.sync_melhor_envio_catalog",
                 "orders.tasks.expire_pending_orders",
+                "payments.tasks.reconcile_pending_payments",
+                "payments.tasks.cleanup_payment_webhook_events",
             },
         )
         for entry in schedule.values():

@@ -991,3 +991,37 @@ body.dialog-open{overflow:hidden}
   .order-detail-items>li{flex-direction:column}
   .order-admin-filters{flex-direction:column;align-items:stretch}
 }
+
+/* Payment (Mercado Pago Orders API) */
+.order-status--paid{border-color:rgba(134,222,170,.6);color:#c9f2d9}
+.payment-section{display:grid;gap:.75rem}
+.payment-summary{margin:0;color:var(--mut);line-height:1.55}
+.payment-summary strong{color:var(--fg)}
+.payment-method-tabs{display:flex;flex-wrap:wrap;gap:.6rem}
+.payment-active{display:grid;gap:.75rem}
+.payment-pix{display:grid;gap:.7rem;justify-items:start}
+.payment-pix-qr{width:min(240px,100%);height:auto;border:1px solid var(--line);border-radius:.5rem;background:#fff;padding:.5rem}
+.payment-pix-code{display:grid;gap:.3rem;width:100%;font-size:.82rem;color:var(--mut)}
+.payment-pix-code textarea{width:100%;min-height:76px;padding:.55rem;border:1px solid var(--line);border-radius:.45rem;background:#fff;color:var(--fg);font:inherit;overflow-wrap:anywhere}
+.payment-challenge{display:grid;gap:.7rem}
+.payment-challenge-frame{width:100%;min-height:420px;border:1px solid var(--line);border-radius:.5rem;background:#fff}
+.payment-pix-start,.payment-card{display:grid;gap:.75rem}
+.payment-installments{border:0;margin:0;padding:0;display:grid;gap:.5rem;min-width:0}
+.payment-installments legend{padding:0;margin-bottom:.2rem;color:var(--mut);font-size:.78rem;letter-spacing:.08em;text-transform:uppercase}
+.payment-installment{display:flex;align-items:flex-start;gap:.65rem;min-height:44px;padding:.65rem .75rem;border:1px solid var(--line);border-radius:.5rem;background:rgba(21,34,46,.45);cursor:pointer}
+.payment-installment input{margin-top:.2rem;accent-color:var(--accent)}
+.payment-blocked{padding:.65rem .75rem;border:1px solid var(--line);border-radius:.5rem;background:rgba(120,45,45,.14);font-size:.84rem;line-height:1.5}
+.payment-blocked ul{margin:.3rem 0 0;padding-left:1.1rem}
+.payment-ack{display:flex;align-items:flex-start;gap:.65rem;padding:.7rem .75rem;border:1px solid var(--line);border-radius:.5rem;background:var(--surface);line-height:1.5}
+.payment-ack input{margin-top:.25rem;accent-color:var(--accent)}
+.payment-card-brick{min-height:180px}
+.payment-settings-form{display:grid;gap:.85rem;max-width:44rem}
+.payment-toggle{display:flex;align-items:flex-start;gap:.65rem;line-height:1.5}
+.payment-toggle input{margin-top:.25rem;accent-color:var(--accent)}
+.payment-field{display:grid;gap:.3rem;max-width:16rem}
+.payment-field input,.payment-rate-row input{min-height:44px;padding:.5rem .65rem;border:1px solid var(--line);border-radius:.45rem;background:#fff;color:var(--fg);font:inherit}
+.payment-rates{border:0;margin:0;padding:0;display:grid;gap:.5rem;min-width:0}
+.payment-rates legend{padding:0;color:var(--mut);font-size:.8rem}
+.payment-rate-row{display:grid;grid-template-columns:2.5rem minmax(0,10rem) 1.2rem;align-items:center;gap:.5rem}
+.admin-payments>section{margin-top:1.8rem;padding-top:1.5rem;border-top:1px solid var(--line)}
+.admin-payments h3{margin:0;font-size:1.05rem}

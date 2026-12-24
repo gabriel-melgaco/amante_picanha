@@ -221,6 +221,10 @@ class StockMovement(models.Model):
         OUT = "out", "Saída"
         ADJUST = "adjust", "Ajuste"
 
+    class Origin(models.TextChoices):
+        MANUAL = "manual", "Manual"
+        ORDER_PAYMENT = "order_payment", "Pagamento confirmado"
+
     variant = models.ForeignKey(
         Variant,
         on_delete=models.PROTECT,
@@ -232,11 +236,23 @@ class StockMovement(models.Model):
     previous_balance = models.PositiveIntegerField()
     resulting_balance = models.PositiveIntegerField()
     reason = models.CharField(max_length=500)
+    # Automatic order consumption has no human operator; manual movements
+    # always require one.
     operator = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.PROTECT,
         related_name="stock_movements",
+        null=True,
+        blank=True,
     )
+    origin = models.CharField(
+        max_length=24,
+        choices=Origin.choices,
+        default=Origin.MANUAL,
+    )
+    # Unique reservation correlation for automatic consumption (no FK to
+    # orders to keep migration dependencies acyclic).
+    reservation_id = models.BigIntegerField(null=True, blank=True, unique=True)
     operation_id = models.UUIDField(unique=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -258,6 +274,21 @@ class StockMovement(models.Model):
             models.CheckConstraint(
                 condition=models.Q(resulting_balance__gte=0),
                 name="products_movement_resulting_nonnegative",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(
+                        origin="manual",
+                        operator__isnull=False,
+                        reservation_id__isnull=True,
+                    )
+                    | models.Q(
+                        origin="order_payment",
+                        operator__isnull=True,
+                        reservation_id__isnull=False,
+                    )
+                ),
+                name="products_movement_origin_shape",
             ),
         ]
         indexes = [

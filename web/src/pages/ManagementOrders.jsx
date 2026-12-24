@@ -12,11 +12,13 @@ const PAGE_SIZE = 20
 const STATUS_OPTIONS = [
   ['', 'Todos'],
   ['awaiting_payment', 'Aguardando pagamento'],
+  ['paid', 'Pago'],
   ['expired', 'Expirado'],
   ['cancelled', 'Cancelado'],
 ]
 const TIMELINE_LABELS = {
   created: 'Pedido criado',
+  paid: 'Pagamento confirmado',
   expired: 'Reserva expirada',
   cancelled: 'Pedido cancelado',
 }
@@ -327,6 +329,20 @@ export default function ManagementOrders() {
                 </p>
               </section>
 
+              {detail.order.payment && (
+                <section aria-label="Última tentativa de pagamento">
+                  <h4>Pagamento</h4>
+                  <p>
+                    {detail.order.payment.method === 'pix' ? 'Pix' : 'Cartão de crédito'} ·{' '}
+                    {detail.order.payment.status_label} · {detail.order.payment.installments}x ·{' '}
+                    Total cobrado {formatBRL(detail.order.payment.total_amount)}
+                    {detail.order.payment.failure_code && (
+                      <> · Código {detail.order.payment.failure_code}</>
+                    )}
+                  </p>
+                </section>
+              )}
+
               <section aria-labelledby="admin-order-history-title">
                 <h4 id="admin-order-history-title">Histórico</h4>
                 <ol className="order-timeline">
@@ -339,7 +355,8 @@ export default function ManagementOrders() {
                 </ol>
                 <p>
                   Criado em {formatDateTime(detail.order.created_at)} · Reserva até{' '}
-                  {formatDateTime(detail.order.reservation_expires_at)}
+                  {formatDateTime(detail.order.effective_expires_at || detail.order.reservation_expires_at)}
+                  {detail.order.paid_at && <> · Pago em {formatDateTime(detail.order.paid_at)}</>}
                 </p>
               </section>
 

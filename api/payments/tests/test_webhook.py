@@ -1,0 +1,654 @@
+import json
+import uuid
+from datetime import timedelta
+from unittest.mock import patch
+
+from django.utils import timezone
+
+from orders.models import (
+    CommercialLimitReservation,
+    Order,
+    StockReservation,
+)
+from orders.services import cancel_owned_order, expire_overdue_orders
+from payments.gateway import ProviderResponse
+from payments.models import (
+    PaymentAttempt,
+    PaymentIncident,
+    PaymentWebhookEvent,
+)
+from payments.services import (
+    cleanup_webhook_events,
+    parse_and_store_webhook,
+    process_webhook_event,
+    reconcile_attempt,
+)
+from payments.tasks import process_payment_webhook_event
+from payments.tests.utils import (
+    PaymentAPITestBase,
+    pix_pending_order,
+    provider_order,
+    signed_webhook_headers,
+    webhook_body,
+)
+from products.models import StockMovement, Variant
+
+
+class PaymentWebhookTests(PaymentAPITestBase):
+    webhook_url = "/api/payments/webhooks/mercado-pago/"
+
+    def post_webhook(self, data_id, body, *, headers=None, query_extra=""):
+        headers = headers or signed_webhook_headers(data_id)
+        return self.client.post(
+            f"{self.webhook_url}?data.id={data_id}&type=order{query_extra}",
+            data=json.dumps(body),
+            content_type="application/json",
+            **headers,
+        )
+
+    def test_invalid_signature_environment_account_and_payload_are_rejected_before_storage(self):
+        body = webhook_body(
+            provider_order(
+                {
+                    "total_amount": "120.00",
+                    "external_reference": "APref",
+                    "transactions": {
+                        "payments": [
+                            {
+                                "amount": "120.00",
+                                "payment_method": {
+                                    "id": "pix",
+                                    "type": "bank_transfer",
+                                    "installments": 1,
+                                },
+                            }
+                        ]
+                    },
+                }
+            )
+        )
+        bad = signed_webhook_headers("ORD01BAD", secret="wrong")
+        response = self.post_webhook("ORD01BAD", body, headers=bad)
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.json()["code"], "invalid_signature")
+        self.assertEqual(PaymentWebhookEvent.objects.count(), 0)
+
+        response = self.post_webhook(
+            "ORD01BAD",
+            body,
+            headers=signed_webhook_headers("ORD01BAD", timestamp_ms=1),
+        )
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(PaymentWebhookEvent.objects.count(), 0)
+
+        wrong_live = webhook_body(
+            body["data"] if "data" in body else body,
+            live_mode=True,
+        )
+        response = self.post_webhook(
+            "ORD01BAD",
+            wrong_live,
+            headers=signed_webhook_headers("ORD01BAD"),
+        )
+        self.assertEqual(response.status_code, 400)
+        wrong_account = webhook_body(body["data"], user_id="999")
+        response = self.post_webhook(
+            "ORD01BAD",
+            wrong_account,
+            headers=signed_webhook_headers("ORD01BAD"),
+        )
+        self.assertEqual(response.status_code, 400)
+        mismatched_body = webhook_body(
+            {**body["data"], "id": "ORD01DIFFERENT"}
+        )
+        response = self.post_webhook(
+            "ORD01BAD",
+            mismatched_body,
+            headers=signed_webhook_headers("ORD01BAD"),
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(PaymentWebhookEvent.objects.count(), 0)
+
+        # Size limit is enforced before parsing.
+        with self.settings(PAYMENTS_WEBHOOK_MAX_BODY_BYTES=100):
+            response = self.post_webhook(
+                "ORD01BAD",
+                body,
+                headers=signed_webhook_headers("ORD01BAD"),
+            )
+            self.assertEqual(response.status_code, 413)
+
+    def test_valid_webhook_persists_sanitized_deduplicated_event_before_200(self):
+        order, listing, variant, quote = self.make_payment_order()
+        captured = {}
+
+        def create(payload, key):
+            captured["payload"] = payload
+            return pix_pending_order(payload, order_id="ORD01WEBHOOK01")
+
+        self.gateway.create_handler = create
+        attempt, _payload = self.create_pix_attempt(order)
+        remote = pix_pending_order(
+            captured["payload"], order_id="ORD01WEBHOOK01"
+        )
+        body = webhook_body(remote)
+        body["data"]["payer"] = {
+            "email": "secret@example.com",
+            "identification": {"type": "CPF", "number": "52998224725"},
+            "qr_code": "SHOULD-NOT-BE-STORED",
+        }
+        with patch(
+            "payments.views.process_payment_webhook_event.delay"
+        ) as delay:
+            response = self.post_webhook(
+                "ORD01WEBHOOK01",
+                body,
+                headers=signed_webhook_headers("ORD01WEBHOOK01"),
+            )
+            self.assertEqual(response.status_code, 200, response.content.decode())
+            self.assertFalse(response.json()["duplicate"])
+            delay.assert_called_once()
+        event = PaymentWebhookEvent.objects.get()
+        stored_attempt = PaymentAttempt.objects.get(order=order)
+        self.assertEqual(event.attempt_id, stored_attempt.pk)
+        self.assertEqual(event.provider_order_id, "ORD01WEBHOOK01")
+        stored_text = json.dumps(event.payload_sanitized)
+        for forbidden in (
+            "52998224725",
+            "secret@example.com",
+            "SHOULD-NOT-BE-STORED",
+            "TEST-access-secret",
+            "TEST-webhook-secret",
+        ):
+            self.assertNotIn(forbidden, stored_text)
+        self.assertNotIn("52998224725", str(event.payload_sanitized))
+
+        with patch(
+            "payments.views.process_payment_webhook_event.delay"
+        ) as delay:
+            duplicate = self.post_webhook(
+                "ORD01WEBHOOK01",
+                body,
+                headers=signed_webhook_headers(
+                    "ORD01WEBHOOK01", request_id="req-other"
+                ),
+            )
+            self.assertEqual(duplicate.status_code, 200)
+            self.assertTrue(duplicate.json()["duplicate"])
+            delay.assert_not_called()
+        self.assertEqual(PaymentWebhookEvent.objects.count(), 1)
+
+    def test_pending_webhook_does_not_approve_and_verified_approval_is_idempotent(self):
+        order, listing, variant, quote = self.make_payment_order()
+        captured = {}
+
+        def create(payload, key):
+            captured["payload"] = payload
+            return pix_pending_order(payload, order_id="ORD01WEBAPPROVE")
+
+        self.gateway.create_handler = create
+        attempt, _payload = self.create_pix_attempt(order)
+        pending_remote = pix_pending_order(
+            captured["payload"], order_id="ORD01WEBAPPROVE"
+        )
+        self.gateway.get_handler = lambda order_id: pending_remote
+        event_body = webhook_body(pending_remote)
+        with patch("payments.views.process_payment_webhook_event.delay"):
+            response = self.post_webhook(
+                "ORD01WEBAPPROVE",
+                event_body,
+                headers=signed_webhook_headers("ORD01WEBAPPROVE"),
+            )
+            self.assertEqual(response.status_code, 200)
+        event = PaymentWebhookEvent.objects.get()
+        result = process_webhook_event(event.pk)
+        self.assertEqual(result["status"], "processed")
+        order.refresh_from_db()
+        self.assertEqual(order.status, Order.Status.AWAITING_PAYMENT)
+        self.assertEqual(StockMovement.objects.count(), 0)
+        self.assertEqual(
+            PaymentAttempt.objects.get(order=order).status,
+            PaymentAttempt.Status.PENDING,
+        )
+
+        approved_remote = provider_order(
+            captured["payload"], order_id="ORD01WEBAPPROVE"
+        )
+        self.gateway.get_handler = lambda order_id: approved_remote
+        response = self.get_attempt(order.pk, attempt["attempt_id"])
+        self.assertEqual(response.status_code, 200)
+        order.refresh_from_db()
+        self.assertEqual(order.status, Order.Status.PAID)
+        self.assertIsNotNone(order.paid_at)
+        self.assertEqual(StockMovement.objects.count(), 1)
+        self.assertEqual(Variant.objects.get(pk=variant.pk).stock_quantity, 2)
+        reservation = StockReservation.objects.get(order=order)
+        self.assertEqual(reservation.status, StockReservation.Status.CONSUMED)
+        commercial = CommercialLimitReservation.objects.get(order=order)
+        self.assertEqual(
+            commercial.status, CommercialLimitReservation.Status.CONSUMED
+        )
+        self.assertEqual(PaymentAttempt.objects.get(order=order).status, "approved")
+        self.assertEqual(order.reservation_expires_at, order.reservation_expires_at)
+
+        # Duplicate webhook and duplicate GET never move stock again.
+        approved_body = webhook_body(approved_remote)
+        approved_body["data"]["status"] = "processed"
+        with patch("payments.views.process_payment_webhook_event.delay"):
+            response = self.post_webhook(
+                "ORD01WEBAPPROVE",
+                approved_body,
+                headers=signed_webhook_headers(
+                    "ORD01WEBAPPROVE", request_id="req-approved"
+                ),
+            )
+            self.assertEqual(response.status_code, 200)
+        duplicate_event = PaymentWebhookEvent.objects.exclude(pk=event.pk).get()
+        process_webhook_event(duplicate_event.pk)
+        self.get_attempt(order.pk, attempt["attempt_id"])
+        self.assertEqual(StockMovement.objects.count(), 1)
+        self.assertEqual(Variant.objects.get(pk=variant.pk).stock_quantity, 2)
+
+    def test_commercial_limit_stays_consumed_after_paid_order(self):
+        order, listing, variant, _quote = self.make_payment_order(
+            stock=5, commercial_limit=1
+        )
+        captured = {}
+
+        def create(payload, key):
+            captured["payload"] = payload
+            return provider_order(payload, order_id="ORD01LIMITPAID")
+
+        self.gateway.create_handler = create
+        response = self.post_attempt(
+            order.pk, self.attempt_payload("pix")
+        )
+        self.assertEqual(response.status_code, 201)
+        order.refresh_from_db()
+        self.assertEqual(order.status, Order.Status.PAID)
+        commercial = CommercialLimitReservation.objects.get(order=order)
+        self.assertEqual(commercial.status, "consumed")
+        listing_data = self.client.get(f"/api/listings/{listing.slug}/").json()["listing"]
+        self.assertFalse(listing_data["available"])
+        self.assertTrue(listing_data["sold_out"])
+        # Stock still has units but the durable commercial limit blocks a new order.
+        self.assertEqual(Variant.objects.get(pk=variant.pk).stock_quantity, 4)
+        self.use_priced_provider(custom_price="20.00")
+        response = self.post_quote(self.single_payload(listing, variant))
+        self.assertEqual(response.status_code, 409)
+
+    def test_kit_components_consume_one_physical_movement_per_reservation(self):
+        from listings.kit_services import create_kit_draft
+        from listings.models import Listing
+        from products.services import create_product, create_variant
+
+        order, _listing, variant, quote = self.make_payment_order(stock=5)
+        board_product = create_product(
+            name="Tábua Kit Pay", category=self.category.pk
+        )
+        board = create_variant(
+            board_product.pk,
+            sku="KITPAY-BOARD",
+            label="Grande",
+            base_price="50.00",
+            shipping_weight_kg="1.000",
+            shipping_length_cm="20.00",
+            shipping_width_cm="10.00",
+            shipping_height_cm="2.00",
+        )
+        Variant.objects.filter(pk=board.pk).update(stock_quantity=4)
+        kit = create_kit_draft(
+            title="Kit Pay",
+            description="Kit",
+            category_id=self.kit_category.pk,
+            price="149.90",
+            items=[
+                {"variant": variant.pk, "quantity": 2},
+                {"variant": board.pk, "quantity": 1},
+            ],
+            shipping_weight_kg="2.500",
+            shipping_length_cm="45.00",
+            shipping_width_cm="25.00",
+            shipping_height_cm="12.00",
+        )
+        now = timezone.now()
+        Listing.objects.filter(pk=kit.pk).update(
+            state=Listing.State.PUBLISHED,
+            starts_at=now - timedelta(minutes=1),
+            published_at=now - timedelta(minutes=1),
+            exposed_at=now - timedelta(minutes=1),
+        )
+        self.use_priced_provider(custom_price="18.00")
+        kit_quote = self.create_quote(
+            [
+                {
+                    "listing_id": kit.pk,
+                    "kind": "kit",
+                    "quantity": 1,
+                }
+            ]
+        )
+        kit_order = self.create_order(kit_quote)
+        kit_order_obj = Order.objects.get(pk=kit_order["order_id"])
+        captured = {}
+
+        def create(payload, key):
+            captured["payload"] = payload
+            return provider_order(payload, order_id="ORD01KITPAID01")
+
+        self.gateway.create_handler = create
+        response = self.post_attempt(
+            kit_order_obj.pk, self.attempt_payload("pix")
+        )
+        self.assertEqual(response.status_code, 201, response.content.decode())
+        kit_order_obj.refresh_from_db()
+        self.assertEqual(kit_order_obj.status, Order.Status.PAID)
+        movements = list(StockMovement.objects.order_by("reservation_id"))
+        self.assertEqual(len(movements), 2)
+        self.assertTrue(all(item.origin == "order_payment" for item in movements))
+        self.assertTrue(all(item.operator_id is None for item in movements))
+        reservation_ids = set(
+            StockReservation.objects.filter(order=kit_order_obj).values_list(
+                "pk", flat=True
+            )
+        )
+        self.assertEqual(
+            {item.reservation_id for item in movements}, reservation_ids
+        )
+        self.assertEqual(Variant.objects.get(pk=variant.pk).stock_quantity, 3)
+        self.assertEqual(Variant.objects.get(pk=board.pk).stock_quantity, 3)
+        self.assertEqual(
+            StockReservation.objects.filter(
+                order=kit_order_obj, status="consumed"
+            ).count(),
+            2,
+        )
+
+    def test_late_approval_after_expiry_becomes_financial_incident_without_stock(self):
+        order, _listing, variant, _quote = self.make_payment_order()
+        captured = {}
+
+        def create(payload, key):
+            captured["payload"] = payload
+            return pix_pending_order(payload, order_id="ORD01LATEEXPIRED")
+
+        self.gateway.create_handler = create
+        attempt, _payload = self.create_pix_attempt(order)
+        order.refresh_from_db()
+        hold = order.payment_hold_until
+        self.assertIsNotNone(hold)
+        self.gateway.get_handler = lambda order_id: provider_order(
+            captured["payload"], order_id="ORD01LATEEXPIRED"
+        )
+        expire_overdue_orders(limit=10, now=hold + timedelta(seconds=1))
+        order.refresh_from_db()
+        self.assertNotEqual(order.status, Order.Status.PAID)
+        self.assertTrue(order.payment_review_required)
+        incident = PaymentIncident.objects.get(order=order, kind="late_approval")
+        self.assertEqual(incident.detail_code, "order_expired")
+        self.assertEqual(StockMovement.objects.count(), 0)
+        self.assertEqual(Variant.objects.get(pk=variant.pk).stock_quantity, 3)
+        stored = PaymentAttempt.objects.get(order=order)
+        self.assertEqual(stored.status, "approved")
+        self.assertEqual(stored.failure_code, "approved_after_expiry")
+
+    def test_late_approval_after_cancel_is_detected_from_signed_webhook(self):
+        order, _listing, variant, _quote = self.make_payment_order()
+        captured = {}
+
+        def create(payload, key):
+            captured["payload"] = payload
+            return pix_pending_order(payload, order_id="ORD01LATECANCEL")
+
+        self.gateway.create_handler = create
+        attempt, _payload = self.create_pix_attempt(order)
+        self.gateway.get_handler = lambda order_id: pix_pending_order(
+            captured["payload"], order_id=order_id
+        )
+        self.gateway.cancel_handler = lambda order_id: provider_order(
+            captured["payload"],
+            order_id=order_id,
+            status="canceled",
+            status_detail="canceled_transaction",
+            payment_status="canceled",
+            payment_status_detail="canceled_transaction",
+        )
+        cancelled_order, changed = cancel_owned_order(self.user, order.pk)
+        self.assertTrue(changed)
+        self.assertEqual(cancelled_order.status, Order.Status.CANCELLED)
+
+        approved_remote = provider_order(
+            captured["payload"], order_id="ORD01LATECANCEL"
+        )
+        self.gateway.get_handler = lambda order_id: approved_remote
+        body = webhook_body(approved_remote)
+        with patch("payments.views.process_payment_webhook_event.delay"):
+            response = self.post_webhook(
+                "ORD01LATECANCEL",
+                body,
+                headers=signed_webhook_headers("ORD01LATECANCEL"),
+            )
+            self.assertEqual(response.status_code, 200)
+        event = PaymentWebhookEvent.objects.order_by("-received_at").first()
+        process_webhook_event(event.pk)
+        order.refresh_from_db()
+        self.assertEqual(order.status, Order.Status.CANCELLED)
+        self.assertTrue(
+            PaymentIncident.objects.filter(
+                order=order, kind="late_approval"
+            ).exists()
+        )
+        self.assertEqual(StockMovement.objects.count(), 0)
+        self.assertEqual(Variant.objects.get(pk=variant.pk).stock_quantity, 3)
+
+    def test_stock_compromised_and_other_reservations_protected(self):
+        order_a, listing, variant, _quote = self.make_payment_order(
+            stock=2, commercial_limit=5
+        )
+        self.use_priced_provider(custom_price="20.00")
+        quote_b = self.create_quote(
+            [self.single_item(listing, variant, quantity=1)]
+        )
+        order_b = self.create_order(quote_b)
+        order_b = Order.objects.get(pk=order_b["order_id"])
+        self.assertEqual(
+            StockReservation.objects.filter(status="active").count(), 2
+        )
+        captured_a = {}
+        captured_b = {}
+
+        def create(payload, key):
+            if order_a.pk and "payload" and not captured_a:
+                captured_a["payload"] = payload
+                return provider_order(payload, order_id="ORD01PROTECTEDA")
+            captured_b["payload"] = payload
+            return provider_order(payload, order_id="ORD01PROTECTEDB")
+
+        self.gateway.create_handler = create
+        response = self.post_attempt(
+            order_a.pk, self.attempt_payload("pix")
+        )
+        self.assertEqual(response.status_code, 201, response.content.decode())
+        order_a.refresh_from_db()
+        self.assertEqual(order_a.status, Order.Status.PAID)
+        self.assertEqual(Variant.objects.get(pk=variant.pk).stock_quantity, 1)
+        self.assertEqual(
+            StockReservation.objects.filter(order=order_b, status="active").count(),
+            1,
+        )
+        # Manual adjustment cannot consume the other order's hold.
+        admin = self.create_user("admin-stock-race@example.com", verified=True)
+        self.grant_admin(admin)
+        self.client.force_login(admin)
+        response = self.post_json(
+            f"/api/management/products/{variant.product_id}/variants/{variant.pk}/movements/",
+            {
+                "type": "adjust",
+                "target_balance": 0,
+                "reason": "Contagem",
+                "operation_id": str(uuid.uuid4()),
+            },
+        )
+        self.assertEqual(response.status_code, 409)
+        self.client.force_login(self.user)
+        response = self.post_attempt(
+            order_b.pk, self.attempt_payload("pix")
+        )
+        self.assertEqual(response.status_code, 201)
+        order_b.refresh_from_db()
+        self.assertEqual(order_b.status, Order.Status.PAID)
+        self.assertEqual(Variant.objects.get(pk=variant.pk).stock_quantity, 0)
+        self.assertEqual(StockMovement.objects.count(), 2)
+        self.assertEqual(
+            StockMovement.objects.filter(origin="order_payment").count(), 2
+        )
+        self.assertEqual(StockMovement.objects.filter(operator__isnull=False).count(), 0)
+
+    def test_stock_already_compromised_creates_incident_without_negative_stock(self):
+        order, _listing, variant, _quote = self.make_payment_order(stock=1)
+        Variant.objects.filter(pk=variant.pk).update(stock_quantity=0)
+        self.gateway.create_handler = lambda payload, key: provider_order(
+            payload, order_id="ORD01NOSTOCK001"
+        )
+        response = self.post_attempt(
+            order.pk, self.attempt_payload("pix")
+        )
+        self.assertEqual(response.status_code, 201, response.content.decode())
+        self.assertEqual(response.json()["attempt"]["status"], "approved")
+        order.refresh_from_db()
+        self.assertNotEqual(order.status, Order.Status.PAID)
+        self.assertTrue(order.payment_review_required)
+        self.assertEqual(order.payment_review_reason, "paid_stock_unavailable")
+        self.assertTrue(
+            PaymentIncident.objects.filter(
+                order=order, kind="stock_unavailable"
+            ).exists()
+        )
+        self.assertEqual(StockMovement.objects.count(), 0)
+        self.assertEqual(Variant.objects.get(pk=variant.pk).stock_quantity, 0)
+        self.assertTrue(
+            StockReservation.objects.filter(order=order, status="active").exists()
+        )
+
+    def test_webhook_arriving_before_create_response_is_verified_once(self):
+        order, _listing, variant, _quote = self.make_payment_order()
+
+        def create(payload, key):
+            approved = provider_order(
+                payload, order_id="ORD01EARLYWEB01"
+            )
+            self.gateway.get_handler = lambda order_id: approved
+            raw_headers = signed_webhook_headers("ORD01EARLYWEB01")
+            event, created = parse_and_store_webhook(
+                {
+                    "x-signature": raw_headers["HTTP_X_SIGNATURE"],
+                    "x-request-id": raw_headers["HTTP_X_REQUEST_ID"],
+                },
+                {"data.id": "ORD01EARLYWEB01", "type": "order"},
+                webhook_body(approved),
+            )
+            self.assertTrue(created)
+            process_webhook_event(event.pk)
+            return pix_pending_order(
+                payload, order_id="ORD01EARLYWEB01"
+            )
+
+        self.gateway.create_handler = create
+        attempt, _ = self.create_pix_attempt(order)
+        self.assertEqual(attempt["status"], "approved")
+        order.refresh_from_db()
+        self.assertEqual(order.status, Order.Status.PAID)
+        self.assertEqual(StockMovement.objects.count(), 1)
+        self.assertEqual(Variant.objects.get(pk=variant.pk).stock_quantity, 2)
+        self.assertFalse(
+            PaymentIncident.objects.filter(kind="post_approval_incident").exists()
+        )
+        # The stale POST response did not trigger another movement.
+        self.assertEqual(PaymentAttempt.objects.get(order=order).status, "approved")
+
+    def test_payment_verified_exactly_at_deadline_is_accepted(self):
+        order, _listing, variant, _quote = self.make_payment_order()
+        captured = {}
+
+        def create(payload, key):
+            captured["payload"] = payload
+            return pix_pending_order(payload, order_id="ORD01ATLIMIT001")
+
+        self.gateway.create_handler = create
+        attempt, _ = self.create_pix_attempt(order)
+        order.refresh_from_db()
+        hold = order.payment_hold_until
+        self.assertIsNotNone(hold)
+        approved = provider_order(
+            captured["payload"], order_id="ORD01ATLIMIT001"
+        )
+        self.gateway.get_handler = lambda order_id: approved
+        result = reconcile_attempt(attempt["attempt_id"], now=hold)
+        self.assertEqual(result.status, "approved")
+        order.refresh_from_db()
+        self.assertEqual(order.status, Order.Status.PAID)
+        self.assertEqual(StockMovement.objects.count(), 1)
+        self.assertEqual(Variant.objects.get(pk=variant.pk).stock_quantity, 2)
+
+    def test_webhook_retention_cleanup_removes_only_old_events(self):
+        now = timezone.now()
+        old = PaymentWebhookEvent.objects.create(
+            dedupe_key="a" * 64,
+            provider_order_id="ORD01OLD",
+        )
+        fresh = PaymentWebhookEvent.objects.create(
+            dedupe_key="b" * 64,
+            provider_order_id="ORD01FRESH",
+        )
+        PaymentWebhookEvent.objects.filter(pk=old.pk).update(
+            received_at=now - timedelta(days=40)
+        )
+        PaymentWebhookEvent.objects.filter(pk=fresh.pk).update(
+            received_at=now - timedelta(days=2)
+        )
+        result = cleanup_webhook_events(now=now)
+        self.assertEqual(result["deleted"], 1)
+        self.assertFalse(PaymentWebhookEvent.objects.filter(pk=old.pk).exists())
+        self.assertTrue(PaymentWebhookEvent.objects.filter(pk=fresh.pk).exists())
+
+    def test_management_attempts_and_incidents_are_admin_only_and_sanitized(self):
+        order, _listing, _variant, _quote = self.make_payment_order()
+        self.gateway.create_handler = lambda payload, key: provider_order(
+            payload, amount="1.00", order_id="ORD01ADMININC01"
+        )
+        self.create_card_attempt(order, installments=2)
+        self.gateway.create_handler = lambda payload, key: provider_order(
+            payload, order_id="ORD01ADMINOK001"
+        )
+        order2, _l2, _v2, _q2 = self.make_payment_order()
+        self.create_pix_attempt(order2)
+        self.gateway.create_handler = lambda payload, key: pix_pending_order(
+            payload, order_id="ORD01ADMINPIX01"
+        )
+        order3, _l3, _v3, _q3 = self.make_payment_order()
+        self.create_pix_attempt(order3)
+        clean = self.create_user("clean-admin-pay@example.com", verified=True)
+        self.client.force_login(clean)
+        self.assertEqual(
+            self.client.get("/api/management/payments/attempts/").status_code,
+            403,
+        )
+        admin = self.create_user("admin-pay-list@example.com", verified=True)
+        self.grant_admin(admin)
+        self.client.force_login(admin)
+        attempts = self.client.get("/api/management/payments/attempts/")
+        self.assertEqual(attempts.status_code, 200)
+        text = json.dumps(attempts.json())
+        for forbidden in (
+            "TEST-access-secret",
+            "TEST-webhook-secret",
+            self.user.email,
+            "52998224725",
+            "a" * 32,
+        ):
+            self.assertNotIn(forbidden, text)
+        self.assertEqual(attempts.json()["count"], 3)
+        incidents = self.client.get("/api/management/payments/incidents/")
+        self.assertEqual(incidents.status_code, 200)
+        self.assertEqual(incidents.json()["count"], 1)
+        self.assertNotIn("52998224725", json.dumps(incidents.json()))

@@ -1096,14 +1096,14 @@ describe('Checkout review', () => {
     ).toBeEnabled()
     expect(screen.getByRole('heading', { name: 'Pagamento' })).toBeInTheDocument()
     expect(
-      screen.getByText('Em breve: o pagamento será processado pelo Mercado Pago.'),
+      screen.getByText('O pagamento será escolhido e confirmado na tela do pedido, pelo Mercado Pago.'),
     ).toBeInTheDocument()
 
     const finalize = screen.getByRole('button', { name: 'Confirmar pedido' })
     expect(finalize).toBeDisabled()
     expect(finalize).toHaveAttribute('aria-describedby', 'checkout-finalize-note')
     expect(document.getElementById('checkout-finalize-note')).toHaveTextContent(
-      'Calcule o frete e escolha um serviço para confirmar o pedido. O pagamento ainda não está disponível.',
+      'Calcule o frete e escolha um serviço para confirmar o pedido. O meio de pagamento é escolhido na tela do pedido.',
     )
 
     const requests = [
@@ -1685,7 +1685,7 @@ describe('Checkout shipping quote', () => {
     expect(finalize).not.toHaveAttribute('aria-describedby')
     expect(document.getElementById('checkout-finalize-note')).not.toBeInTheDocument()
     expect(screen.queryByText(
-      'O pedido será criado como Aguardando pagamento. O pagamento ainda não está disponível e nenhum valor será cobrado agora.',
+      'O pedido será criado como Aguardando pagamento, ainda não pago.',
     )).not.toBeInTheDocument()
     expect(createOrder).not.toHaveBeenCalled()
     expect(calculateShippingQuote).toHaveBeenCalledTimes(1)

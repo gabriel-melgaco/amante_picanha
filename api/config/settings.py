@@ -28,6 +28,7 @@ INSTALLED_APPS = [
     'accounts',
     'clients',
     'orders',
+    'payments',
     'django.contrib.admin',
     'django.contrib.auth',
     'django.contrib.contenttypes',
@@ -134,6 +135,37 @@ ORDERS_OPERATION_WAIT_SECONDS = float(
 ORDERS_EXPIRY_BATCH_SIZE = int(
     os.environ.get('ORDERS_EXPIRY_BATCH_SIZE', '100')
 )
+# Payment API limits and bounded reconciliation/hold policy.
+PAYMENTS_API_MAX_BODY_BYTES = int(
+    os.environ.get('PAYMENTS_API_MAX_BODY_BYTES', '16384')
+)
+PAYMENTS_WEBHOOK_MAX_BODY_BYTES = int(
+    os.environ.get('PAYMENTS_WEBHOOK_MAX_BODY_BYTES', '65536')
+)
+PAYMENTS_WEBHOOK_RETENTION_DAYS = int(
+    os.environ.get('PAYMENTS_WEBHOOK_RETENTION_DAYS', '30')
+)
+PAYMENTS_WEBHOOK_SIGNATURE_TOLERANCE_SECONDS = int(
+    os.environ.get('PAYMENTS_WEBHOOK_SIGNATURE_TOLERANCE_SECONDS', '300')
+)
+PAYMENTS_API_RATE_LIMIT_USER = int(
+    os.environ.get('PAYMENTS_API_RATE_LIMIT_USER', '20')
+)
+PAYMENTS_API_RATE_WINDOW_SECONDS = int(
+    os.environ.get('PAYMENTS_API_RATE_WINDOW_SECONDS', '60')
+)
+PAYMENTS_PREPARING_LEASE_SECONDS = int(
+    os.environ.get('PAYMENTS_PREPARING_LEASE_SECONDS', '120')
+)
+PAYMENTS_RECONCILE_BATCH_SIZE = int(
+    os.environ.get('PAYMENTS_RECONCILE_BATCH_SIZE', '100')
+)
+PAYMENTS_RECONCILE_MAX_ATTEMPTS = int(
+    os.environ.get('PAYMENTS_RECONCILE_MAX_ATTEMPTS', '10')
+)
+PAYMENTS_RECONCILE_INTERVAL_SECONDS = int(
+    os.environ.get('PAYMENTS_RECONCILE_INTERVAL_SECONDS', '60')
+)
 # Product/variant image uploads are decoded by Pillow before being stored.
 PRODUCTS_IMAGE_MAX_BYTES = int(
     os.environ.get('PRODUCTS_IMAGE_MAX_BYTES', str(10 * 1024 * 1024))
@@ -178,6 +210,20 @@ MELHOR_ENVIO_TOKEN_ENCRYPTION_KEYS = MELHOR_ENVIO['MELHOR_ENVIO_TOKEN_ENCRYPTION
 MELHOR_ENVIO_CONNECT_TIMEOUT_SECONDS = MELHOR_ENVIO['MELHOR_ENVIO_CONNECT_TIMEOUT_SECONDS']
 MELHOR_ENVIO_READ_TIMEOUT_SECONDS = MELHOR_ENVIO['MELHOR_ENVIO_READ_TIMEOUT_SECONDS']
 del MELHOR_ENVIO
+
+# Mercado Pago Orders API. Disabled by default in every environment; secrets
+# stay server-side and are empty while disabled.
+from payments.config import load_mercado_pago_settings
+
+MERCADO_PAGO = load_mercado_pago_settings(os.environ)
+MERCADOPAGO_ENABLED = MERCADO_PAGO['MERCADOPAGO_ENABLED']
+MERCADOPAGO_ENVIRONMENT = MERCADO_PAGO['MERCADOPAGO_ENVIRONMENT']
+MERCADOPAGO_PUBLIC_KEY = MERCADO_PAGO['MERCADOPAGO_PUBLIC_KEY']
+MERCADOPAGO_ACCESS_TOKEN = MERCADO_PAGO['MERCADOPAGO_ACCESS_TOKEN']
+MERCADOPAGO_WEBHOOK_SECRET = MERCADO_PAGO['MERCADOPAGO_WEBHOOK_SECRET']
+MERCADOPAGO_SELLER_USER_ID = MERCADO_PAGO['MERCADOPAGO_SELLER_USER_ID']
+MERCADOPAGO_TIMEOUT_SECONDS = MERCADO_PAGO['MERCADOPAGO_TIMEOUT_SECONDS']
+del MERCADO_PAGO
 
 # Google is a separate gate. It only operates when the accounts API is also
 # enabled and all three values below are valid.
@@ -388,6 +434,14 @@ CELERY_BEAT_SCHEDULE = {
     'orders_expire_pending': {
         'task': 'orders.tasks.expire_pending_orders',
         'schedule': 60.0,
+    },
+    'payments_reconcile_pending': {
+        'task': 'payments.tasks.reconcile_pending_payments',
+        'schedule': 60.0,
+    },
+    'payments_cleanup_webhooks': {
+        'task': 'payments.tasks.cleanup_payment_webhook_events',
+        'schedule': crontab(minute=30, hour=4),
     },
 }
 

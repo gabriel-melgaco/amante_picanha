@@ -45,6 +45,13 @@ vi.mock('../api/orders.js', () => ({
   cancelOrder: vi.fn(),
 }))
 
+vi.mock('../api/payments.js', () => ({
+  fetchManagedPaymentSettings: vi.fn(),
+  updateManagedPaymentSettings: vi.fn(),
+  fetchManagedPaymentAttempts: vi.fn(),
+  fetchManagedPaymentIncidents: vi.fn(),
+}))
+
 vi.mock('../api/managementShipping.js', () => ({
   fetchShippingSettings: vi.fn(),
   updateShippingSettings: vi.fn(),
@@ -72,6 +79,11 @@ import {
   fetchShippingOrigin,
   fetchShippingSettings,
 } from '../api/managementShipping.js'
+import {
+  fetchManagedPaymentAttempts,
+  fetchManagedPaymentIncidents,
+  fetchManagedPaymentSettings,
+} from '../api/payments.js'
 
 function page(path = '/management') {
   return (
@@ -83,6 +95,7 @@ function page(path = '/management') {
         <Route path="/management/listings" element={<Management />} />
         <Route path="/management/shipping" element={<Management />} />
         <Route path="/management/orders" element={<Management />} />
+        <Route path="/management/payments" element={<Management />} />
         <Route path="/account/login" element={<p>Login</p>} />
         <Route path="/account" element={<p>Conta</p>} />
         <Route path="/account/verify-email" element={<p>Verificação</p>} />
@@ -187,6 +200,39 @@ beforeEach(() => {
   })
   fetchMelhorEnvioServices.mockResolvedValue({ kind: 'ok', status: 200, services: [] })
   fetchManagedOrders.mockResolvedValue({
+    kind: 'ok',
+    status: 200,
+    count: 0,
+    page: 1,
+    pageSize: 20,
+    pages: 0,
+    results: [],
+  })
+  fetchManagedPaymentSettings.mockResolvedValue({
+    kind: 'ok',
+    status: 200,
+    settings: {
+      id: 1,
+      card_enabled: false,
+      pix_enabled: false,
+      max_installments: 0,
+      seller_absorbs_installments: false,
+      rates: [],
+      version: 0,
+      created_at: '2026-12-23T12:00:00+00:00',
+      updated_at: '2026-12-23T12:00:00+00:00',
+    },
+  })
+  fetchManagedPaymentAttempts.mockResolvedValue({
+    kind: 'ok',
+    status: 200,
+    count: 0,
+    page: 1,
+    pageSize: 20,
+    pages: 0,
+    results: [],
+  })
+  fetchManagedPaymentIncidents.mockResolvedValue({
     kind: 'ok',
     status: 200,
     count: 0,
@@ -308,6 +354,19 @@ describe('Management', () => {
     expect(fetchShippingSettings).toHaveBeenCalledTimes(1)
     expect(fetchShippingOrigin).toHaveBeenCalledTimes(1)
     expect(fetchDispatchBoxes).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the access gate on the payments route and renders the Pagamentos menu entry', async () => {
+    renderPage('/management/payments')
+
+    expect(await screen.findByText('user@example.com')).toBeInTheDocument()
+    const link = screen.getByRole('link', { name: 'Pagamentos' })
+    expect(link).toHaveAttribute('href', '/management/payments')
+    expect(link).toHaveAttribute('aria-current', 'page')
+    expect(
+      await screen.findByRole('heading', { name: 'Pagamentos' }),
+    ).toBeInTheDocument()
+    expect(fetchManagedPaymentSettings).toHaveBeenCalledTimes(1)
   })
 
   it('keeps the access gate on the products route and drops the draft on identity change', async () => {

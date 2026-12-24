@@ -54,6 +54,14 @@ class CeleryConfigTests(SimpleTestCase):
                 "orders.tasks.expire_pending_orders",
                 "expire_pending_orders",
             ),
+            "payments_reconcile_pending": (
+                "payments.tasks.reconcile_pending_payments",
+                "reconcile_pending_payments",
+            ),
+            "payments_cleanup_webhooks": (
+                "payments.tasks.cleanup_payment_webhook_events",
+                "cleanup_payment_webhook_events",
+            ),
         }
         schedule = settings.CELERY_BEAT_SCHEDULE
         self.assertEqual(set(schedule), set(expected))
@@ -79,16 +87,16 @@ class CeleryConfigTests(SimpleTestCase):
             "shipping.tasks.refresh_melhor_envio_token",
             "shipping.tasks.sync_melhor_envio_catalog",
             "orders.tasks.expire_pending_orders",
+            "payments.tasks.reconcile_pending_payments",
+            "payments.tasks.cleanup_payment_webhook_events",
         })
         for marker in (
             "quote",
             "calculate",
             "label",
             "tracking",
-            "webhook",
             "checkout",
             "purchase",
-            "payment",
         ):
             self.assertFalse(
                 [name for name in registered if marker in name],

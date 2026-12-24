@@ -556,6 +556,10 @@ def record_movement(
     target_balance=None,
 ):
     movement_type = _movement_type(movement_type)
+    if operator is None:
+        raise ProductValidationError(
+            {"operator": ["Operador obrigatório para movimentação manual."]}
+        )
     reason = _text(
         reason,
         "reason",
@@ -653,6 +657,7 @@ def record_movement(
                     resulting_balance=resulting,
                     reason=reason,
                     operator=operator,
+                    origin=StockMovement.Origin.MANUAL,
                     operation_id=operation_id,
                 )
         except IntegrityError as exc:
@@ -670,6 +675,86 @@ def record_movement(
                 return existing, False
             raise OperationConflict("operation already used") from exc
 
+        variant.stock_quantity = resulting
+        variant.save(update_fields=["stock_quantity", "updated_at"])
+        return movement, True
+
+
+def consume_reserved_stock(
+    *,
+    variant_id,
+    reservation_id,
+    quantity,
+    reason,
+    operation_id,
+    minimum_resulting=0,
+):
+    """Automatic physical exit for one paid reservation, without fake operator.
+
+    The caller owns the surrounding transaction and order locks. Each
+    reservation maps to at most one StockMovement through ``reservation_id``.
+    """
+    if reservation_id is None:
+        raise ProductValidationError(
+            {"reservation_id": ["Reserva obrigatória."]}
+        )
+    quantity = _quantity(quantity)
+    reason = _text(
+        reason,
+        "reason",
+        maximum=REASON_MAX_LENGTH,
+        required=True,
+    )
+    operation_id = _operation_id(operation_id)
+    try:
+        minimum_resulting = int(minimum_resulting)
+    except (TypeError, ValueError):
+        minimum_resulting = 0
+    minimum_resulting = max(0, minimum_resulting)
+
+    with transaction.atomic():
+        variant = (
+            Variant.objects.select_for_update()
+            .filter(pk=variant_id)
+            .first()
+        )
+        if variant is None:
+            raise VariantNotFound("variant not found")
+        existing = StockMovement.objects.filter(
+            reservation_id=reservation_id
+        ).first()
+        if existing is not None:
+            if (
+                existing.variant_id == variant.pk
+                and existing.movement_type == StockMovement.Type.OUT
+                and existing.quantity == quantity
+                and existing.origin == StockMovement.Origin.ORDER_PAYMENT
+                and existing.operator_id is None
+            ):
+                return existing, False
+            raise OperationConflict("reservation already consumed")
+        if StockMovement.objects.filter(operation_id=operation_id).exists():
+            raise OperationConflict("operation already used")
+
+        previous = variant.stock_quantity
+        if quantity > previous:
+            raise InsufficientStock(previous)
+        resulting = previous - quantity
+        if resulting < minimum_resulting or resulting < 0:
+            raise InsufficientStock(max(previous - minimum_resulting, 0))
+        movement = StockMovement.objects.create(
+            variant=variant,
+            movement_type=StockMovement.Type.OUT,
+            quantity=quantity,
+            delta=-quantity,
+            previous_balance=previous,
+            resulting_balance=resulting,
+            reason=reason,
+            operator=None,
+            origin=StockMovement.Origin.ORDER_PAYMENT,
+            reservation_id=reservation_id,
+            operation_id=operation_id,
+        )
         variant.stock_quantity = resulting
         variant.save(update_fields=["stock_quantity", "updated_at"])
         return movement, True

@@ -17,9 +17,48 @@ vi.mock('../api/orders.js', () => ({
   cancelManagedOrder: vi.fn(),
 }))
 
+vi.mock('../api/payments.js', () => ({
+  fetchPaymentOptions: vi.fn(),
+  fetchPaymentConfig: vi.fn(),
+  fetchPaymentAttempt: vi.fn(),
+  createPaymentAttempt: vi.fn(),
+  newPaymentOperationId: vi.fn(() => '11111111-1111-4111-8111-111111111111'),
+}))
+
 import { cancelOrder, fetchOrder } from '../api/orders.js'
+import {
+  createPaymentAttempt,
+  fetchPaymentAttempt,
+  fetchPaymentConfig,
+  fetchPaymentOptions,
+  newPaymentOperationId,
+} from '../api/payments.js'
 
 const ORDER_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+
+function disabledOptions(overrides = {}) {
+  return {
+    order_id: ORDER_ID,
+    settings_version: 0,
+    base_amount: '120.00',
+    provider_ready: false,
+    pix: {
+      enabled: false,
+      amount: '120.00',
+      expires_minutes: 30,
+      reason: 'payment_provider_disabled',
+    },
+    card: {
+      enabled: false,
+      max_installments: 0,
+      seller_absorbs_installments: false,
+      installments: [],
+      blocked_installments: [],
+      reason: 'payment_provider_disabled',
+    },
+    ...overrides,
+  }
+}
 
 function order(overrides = {}) {
   return {
@@ -33,8 +72,12 @@ function order(overrides = {}) {
     created_at: '2026-12-21T22:00:00+00:00',
     updated_at: '2026-12-21T22:00:00+00:00',
     reservation_expires_at: '2026-12-21T22:30:00+00:00',
+    effective_expires_at: '2026-12-21T22:30:00+00:00',
+    payment_review_required: false,
+    paid_at: null,
     expired_at: null,
     cancelled_at: null,
+    payment: null,
     buyer: {
       person_type: 'PF',
       document: '52998224725',
@@ -113,6 +156,96 @@ function order(overrides = {}) {
   }
 }
 
+function enabledOptions(overrides = {}) {
+  return {
+    order_id: ORDER_ID,
+    settings_version: 2,
+    base_amount: '120.00',
+    provider_ready: true,
+    pix: { enabled: true, amount: '120.00', expires_minutes: 30 },
+    card: {
+      enabled: true,
+      max_installments: 2,
+      seller_absorbs_installments: true,
+      installments: [
+        {
+          installments: 1,
+          rate_percent: '0.0000',
+          base_amount: '120.00',
+          surcharge_amount: '0.00',
+          total_amount: '120.00',
+          installment_amount: '120.00',
+        },
+        {
+          installments: 2,
+          rate_percent: '5.0000',
+          base_amount: '120.00',
+          surcharge_amount: '6.00',
+          total_amount: '126.00',
+          installment_amount: '63.00',
+        },
+      ],
+      blocked_installments: [],
+    },
+    ...overrides,
+  }
+}
+
+function attemptSummary(overrides = {}) {
+  return {
+    attempt_id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+    order_id: ORDER_ID,
+    method: 'pix',
+    status: 'pending',
+    status_label: 'Pendente',
+    installments: 1,
+    base_amount: '120.00',
+    rate_percent: '0.0000',
+    surcharge_amount: '0.00',
+    total_amount: '120.00',
+    installment_amount: '120.00',
+    environment: 'sandbox',
+    settings_version: 2,
+    provider_order_id: 'ORD01TEST',
+    provider_transaction_id: 'PAY01TEST',
+    failure_code: '',
+    created_at: '2026-12-23T12:00:00+00:00',
+    updated_at: '2026-12-23T12:00:00+00:00',
+    approved_at: null,
+    hold_expires_at: '2026-12-23T12:30:00+00:00',
+    remote_expires_at: '2026-12-23T12:30:00+00:00',
+    action_required_at: null,
+    ...overrides,
+  }
+}
+
+function attemptDetail(overrides = {}) {
+  return {
+    ...attemptSummary(),
+    sync_error: '',
+    pix: null,
+    three_ds: null,
+    ...overrides,
+  }
+}
+
+function paidOrder() {
+  return order({
+    status: 'paid',
+    status_label: 'Pago',
+    paid_at: '2026-12-21T22:10:00+00:00',
+    payment: attemptSummary({
+      status: 'approved',
+      status_label: 'Aprovado',
+      approved_at: '2026-12-21T22:10:00+00:00',
+    }),
+    timeline: [
+      { type: 'created', at: '2026-12-21T22:00:00+00:00' },
+      { type: 'paid', at: '2026-12-21T22:10:00+00:00' },
+    ],
+  })
+}
+
 function cancelledOrder() {
   return order({
     status: 'cancelled',
@@ -145,6 +278,23 @@ beforeEach(() => {
     verificationRequired: false,
     refresh: vi.fn(),
   }
+  fetchPaymentOptions.mockResolvedValue({
+    kind: 'ok',
+    status: 200,
+    options: disabledOptions(),
+  })
+  fetchPaymentConfig.mockResolvedValue({
+    kind: 'ok',
+    status: 200,
+    config: {
+      provider: 'mercado_pago',
+      enabled: false,
+      environment: 'sandbox',
+      public_key: null,
+      settings_version: 0,
+    },
+  })
+  fetchPaymentAttempt.mockResolvedValue({ kind: 'not_found', status: 404 })
 })
 
 describe('Detalhe do pedido', () => {
@@ -165,7 +315,7 @@ describe('Detalhe do pedido', () => {
     )
     expect(screen.queryByRole('button', { name: /pagar|pagamento/i })).not.toBeInTheDocument()
     expect(screen.queryByRole('link', { name: /pagar|pagamento/i })).not.toBeInTheDocument()
-    expect(screen.getByText(/O pagamento ainda não está disponível/)).toBeInTheDocument()
+    expect(await screen.findByText(/O pagamento ainda não está disponível/)).toBeInTheDocument()
   })
 
   it('cancels an awaiting order and updates the visible status', async () => {
@@ -193,11 +343,239 @@ describe('Detalhe do pedido', () => {
     await screen.findByText('Pedido criado; ainda não pago.')
 
     await userEvent.setup().click(screen.getByRole('button', { name: 'Cancelar pedido' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent(
-      /Não foi possível cancelar o pedido/,
-    )
+    expect(
+      await screen.findByText(/Não foi possível cancelar o pedido/),
+    ).toBeInTheDocument()
     expect(screen.getByText('Faca do Chef')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Cancelar pedido' })).toBeEnabled()
+  })
+
+  it('creates Pix, shows QR only after persistence, and waits for verified approval', async () => {
+    const user = userEvent.setup()
+    const pendingSummary = attemptSummary()
+    const pendingDetail = attemptDetail({
+      pix: {
+        qr_code: '000201pix-code',
+        qr_code_base64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB',
+        ticket_url: 'https://www.mercadopago.com.br/ticket',
+      },
+    })
+    const approvedDetail = attemptDetail({
+      status: 'approved',
+      status_label: 'Aprovado',
+      approved_at: '2026-12-21T22:10:00+00:00',
+    })
+    fetchOrder
+      .mockResolvedValueOnce({ kind: 'ok', status: 200, order: order() })
+      .mockResolvedValueOnce({ kind: 'ok', status: 200, order: paidOrder() })
+    fetchPaymentOptions.mockResolvedValue({
+      kind: 'ok',
+      status: 200,
+      options: enabledOptions(),
+    })
+    createPaymentAttempt.mockResolvedValue({
+      kind: 'ok',
+      status: 201,
+      attempt: pendingSummary,
+      replayed: false,
+    })
+    fetchPaymentAttempt
+      .mockResolvedValueOnce({ kind: 'ok', status: 200, attempt: pendingDetail })
+      .mockResolvedValueOnce({ kind: 'ok', status: 200, attempt: approvedDetail })
+    renderDetail()
+
+    expect(await screen.findByRole('tab', { name: 'Pix' })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'Cartão de crédito' })).toBeInTheDocument()
+    expect(screen.queryByText(/O pagamento ainda não está disponível/)).not.toBeInTheDocument()
+    expect(await screen.findByText(/Escolha o meio de pagamento/)).toBeInTheDocument()
+    expect(newPaymentOperationId).toBeDefined()
+
+    await user.click(screen.getByRole('button', { name: 'Gerar QR Code Pix' }))
+    await waitFor(() => {
+      expect(createPaymentAttempt).toHaveBeenCalledWith(
+        ORDER_ID,
+        {
+          operation_id: '11111111-1111-4111-8111-111111111111',
+          method: 'pix',
+          settings_version: 2,
+        },
+      )
+    })
+    expect(await screen.findByAltText('QR Code Pix')).toBeInTheDocument()
+    expect(screen.getByDisplayValue('000201pix-code')).toBeInTheDocument()
+    expect(screen.getByText(/Aguardando pagamento\./)).toBeInTheDocument()
+    expect(screen.queryByText('Pagamento confirmado.')).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Verificar pagamento' }))
+    await waitFor(() => expect(fetchOrder).toHaveBeenCalledTimes(2))
+    expect(await screen.findByText('Pago')).toBeInTheDocument()
+    expect(screen.getAllByText(/Pagamento confirmado/).length).toBeGreaterThan(0)
+  })
+
+  it('shows server installment totals, requires acknowledgment, and submits only tokenized fields', async () => {
+    const user = userEvent.setup()
+    const created = []
+    let brickSettings = null
+    class FakeMercadoPago {
+      constructor(publicKey) {
+        created.push({ publicKey })
+      }
+
+      bricks() {
+        return {
+          create: vi.fn(async (brick, container, settings) => {
+            brickSettings = settings
+            settings.callbacks.onReady()
+            return { unmount: vi.fn() }
+          }),
+        }
+      }
+    }
+    window.MercadoPago = FakeMercadoPago
+    const approvedSummary = attemptSummary({
+      method: 'card',
+      status: 'approved',
+      status_label: 'Aprovado',
+      installments: 2,
+      rate_percent: '5.0000',
+      surcharge_amount: '6.00',
+      total_amount: '126.00',
+      installment_amount: '63.00',
+      approved_at: '2026-12-21T22:10:00+00:00',
+    })
+    fetchOrder
+      .mockResolvedValueOnce({ kind: 'ok', status: 200, order: order() })
+      .mockResolvedValueOnce({ kind: 'ok', status: 200, order: paidOrder() })
+    fetchPaymentOptions.mockResolvedValue({
+      kind: 'ok',
+      status: 200,
+      options: enabledOptions(),
+    })
+    fetchPaymentConfig.mockResolvedValue({
+      kind: 'ok',
+      status: 200,
+      config: {
+        provider: 'mercado_pago',
+        enabled: true,
+        environment: 'sandbox',
+        public_key: 'TEST-public',
+        settings_version: 2,
+      },
+    })
+    createPaymentAttempt.mockResolvedValue({
+      kind: 'ok',
+      status: 201,
+      attempt: approvedSummary,
+      replayed: false,
+    })
+    fetchPaymentAttempt.mockResolvedValue({
+      kind: 'ok',
+      status: 200,
+      attempt: attemptDetail({
+        ...approvedSummary,
+        sync_error: '',
+        pix: null,
+        three_ds: null,
+      }),
+    })
+    renderDetail()
+
+    await user.click(await screen.findByRole('tab', { name: 'Cartão de crédito' }))
+    expect(screen.getAllByText(/1x de R\$\s*120,00/).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(/2x de R\$\s*63,00/).length).toBeGreaterThan(0)
+    expect(screen.getByText(/Acréscimo R\$\s*6,00/)).toBeInTheDocument()
+    await user.click(screen.getByRole('radio', { name: /2x de/ }))
+    expect(screen.getByText(/Confirmo o total de/)).toHaveTextContent(/R\$\s*126,00/)
+    expect(screen.getByText(/acréscimo de R\$\s*6,00/)).toBeInTheDocument()
+    expect(brickSettings).toBeNull()
+    await user.click(screen.getByRole('checkbox', { name: /Confirmo o total/ }))
+    await waitFor(() => expect(brickSettings).not.toBeNull())
+    expect(created[0].publicKey).toBe('TEST-public')
+    expect(brickSettings.initialization.amount).toBe(126)
+    expect(brickSettings.initialization.payer).toEqual({
+      email: 'ana@example.invalid',
+      identification: { type: 'CPF', number: '52998224725' },
+    })
+    expect(brickSettings.customization.paymentMethods).toEqual({
+      types: { excluded: ['debit_card', 'prepaid_card'] },
+      minInstallments: 2,
+      maxInstallments: 2,
+    })
+
+    await brickSettings.callbacks.onSubmit({
+      token: 'a'.repeat(32),
+      payment_method_id: 'visa',
+      installments: 2,
+      transaction_amount: 1,
+      payer: { email: 'evil@example.com' },
+    })
+    await waitFor(() => {
+      expect(createPaymentAttempt).toHaveBeenCalledTimes(1)
+    })
+    const [orderId, payload] = createPaymentAttempt.mock.calls[0]
+    expect(orderId).toBe(ORDER_ID)
+    expect(payload).toEqual({
+      operation_id: '11111111-1111-4111-8111-111111111111',
+      method: 'card',
+      installments: 2,
+      card_token: 'a'.repeat(32),
+      payment_method_id: 'visa',
+      settings_version: 2,
+    })
+    expect(payload).not.toHaveProperty('transaction_amount')
+    expect(payload).not.toHaveProperty('payer')
+    delete window.MercadoPago
+  })
+
+  it('renders a verified 3DS challenge and never treats the iframe event as approval', async () => {
+    const challengeUrl = 'https://www.mercadopago.com.br/auth/challenge'
+    const challengeSummary = attemptSummary({
+      method: 'card',
+      status: 'action_required',
+      status_label: 'Ação necessária',
+      installments: 1,
+      action_required_at: '2026-12-23T12:00:00+00:00',
+    })
+    fetchOrder.mockResolvedValue({
+      kind: 'ok',
+      status: 200,
+      order: order({ payment: challengeSummary }),
+    })
+    fetchPaymentOptions.mockResolvedValue({
+      kind: 'ok',
+      status: 200,
+      options: enabledOptions(),
+    })
+    fetchPaymentAttempt
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        status: 200,
+        attempt: attemptDetail({
+          ...challengeSummary,
+          three_ds: { challenge_url: challengeUrl },
+        }),
+      })
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        status: 200,
+        attempt: attemptDetail({
+          ...challengeSummary,
+          status: 'pending',
+          status_label: 'Pendente',
+        }),
+      })
+    renderDetail()
+
+    const frame = await screen.findByTitle('Autenticação 3DS Mercado Pago')
+    expect(frame).toHaveAttribute('src', challengeUrl)
+    expect(screen.queryByText('Pagamento confirmado.')).not.toBeInTheDocument()
+    window.dispatchEvent(new MessageEvent('message', {
+      data: { status: 'COMPLETE' },
+      origin: 'https://www.mercadopago.com.br',
+    }))
+    await waitFor(() => expect(fetchPaymentAttempt).toHaveBeenCalledTimes(2))
+    expect(screen.queryByText('Pagamento confirmado.')).not.toBeInTheDocument()
+    expect(fetchOrder).toHaveBeenCalledTimes(1)
   })
 
   it('shows not found and retry for transient errors', async () => {

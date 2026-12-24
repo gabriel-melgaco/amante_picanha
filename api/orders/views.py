@@ -312,13 +312,25 @@ class ManagementOrderListView(View):
                 Q(status=Order.Status.EXPIRED)
                 | Q(
                     status=Order.Status.AWAITING_PAYMENT,
+                    payment_review_required=False,
+                    payment_hold_until__isnull=True,
                     reservation_expires_at__lte=now,
+                )
+                | Q(
+                    status=Order.Status.AWAITING_PAYMENT,
+                    payment_review_required=False,
+                    payment_hold_until__lte=now,
                 )
             )
         elif status == Order.Status.AWAITING_PAYMENT:
             orders = orders.filter(
-                status=Order.Status.AWAITING_PAYMENT,
-                reservation_expires_at__gt=now,
+                Q(status=Order.Status.AWAITING_PAYMENT),
+                Q(payment_review_required=True)
+                | Q(
+                    payment_hold_until__isnull=True,
+                    reservation_expires_at__gt=now,
+                )
+                | Q(payment_hold_until__gt=now),
             )
         elif status:
             orders = orders.filter(status=status)

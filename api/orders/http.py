@@ -175,10 +175,24 @@ def serialize_order_summary(order, *, now=None):
     }
 
 
+def _serialize_latest_payment(order):
+    from payments.http import serialize_attempt_summary
+    from payments.models import PaymentAttempt
+
+    attempt = (
+        PaymentAttempt.objects.filter(order_id=order.pk)
+        .order_by("-created_at", "-pk")
+        .first()
+    )
+    if attempt is None:
+        return None
+    return serialize_attempt_summary(attempt)
+
+
 def serialize_order_detail(order, *, now=None):
     from django.utils import timezone
 
-    from .services import effective_order_status
+    from .services import effective_order_deadline, effective_order_status
 
     now = now or timezone.now()
     status = effective_order_status(order, now=now)
@@ -193,6 +207,10 @@ def serialize_order_detail(order, *, now=None):
                 "type": "expired",
                 "at": _iso(order.expired_at or order.reservation_expires_at),
             }
+        )
+    elif status == Order.Status.PAID:
+        timeline.append(
+            {"type": "paid", "at": _iso(order.paid_at or order.updated_at)}
         )
     expired_at = (
         order.expired_at or order.reservation_expires_at
@@ -240,8 +258,12 @@ def serialize_order_detail(order, *, now=None):
         "created_at": _iso(order.created_at),
         "updated_at": _iso(order.updated_at),
         "reservation_expires_at": _iso(order.reservation_expires_at),
+        "effective_expires_at": _iso(effective_order_deadline(order)),
+        "payment_review_required": bool(order.payment_review_required),
+        "paid_at": _iso(order.paid_at),
         "expired_at": _iso(expired_at),
         "cancelled_at": _iso(order.cancelled_at),
+        "payment": _serialize_latest_payment(order),
         "buyer": dict(order.buyer_snapshot),
         "delivery_address": dict(order.address_snapshot),
         "service": dict(order.service_snapshot),

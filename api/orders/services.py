@@ -10,6 +10,7 @@ from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from clients.models import Address, ClientProfile
@@ -807,17 +808,54 @@ def create_order(user, data):
         raise
 
 
+def effective_order_deadline(order):
+    """Effective reservation deadline; contracted snapshot stays untouched."""
+    original = order.reservation_expires_at
+    hold = getattr(order, "payment_hold_until", None)
+    if hold is not None and hold > original:
+        return hold
+    return original
+
+
+def _preparing_payment_active(order_id, now):
+    from payments.models import PaymentAttempt
+
+    return PaymentAttempt.objects.filter(
+        order_id=order_id,
+        status=PaymentAttempt.Status.PREPARING,
+        preparing_until__gt=now,
+    ).exists()
+
+
+def _blocking_payment_attempts(order_id):
+    from payments.models import PaymentAttempt
+
+    return PaymentAttempt.objects.filter(
+        order_id=order_id,
+        status__in=(
+            PaymentAttempt.Status.PREPARING,
+            PaymentAttempt.Status.PENDING,
+            PaymentAttempt.Status.ACTION_REQUIRED,
+            PaymentAttempt.Status.UNCERTAIN,
+        ),
+    )
+
+
 def effective_order_status(order, now=None):
     now = now or _now()
-    if (
-        order.status == Order.Status.AWAITING_PAYMENT
-        and order.reservation_expires_at <= now
-    ):
-        return Order.Status.EXPIRED
+    if order.status == Order.Status.AWAITING_PAYMENT:
+        if getattr(order, "payment_review_required", False):
+            return Order.Status.AWAITING_PAYMENT
+        if effective_order_deadline(order) <= now:
+            if _blocking_payment_attempts(order.pk).exists():
+                return Order.Status.AWAITING_PAYMENT
+            return Order.Status.EXPIRED
     return order.status
 
 
 def _release_order_reservations(order, now):
+    if order.status == Order.Status.PAID:
+        return
     StockReservation.objects.filter(
         order_id=order.pk, status=StockReservation.Status.ACTIVE
     ).update(
@@ -836,10 +874,16 @@ def _release_order_reservations(order, now):
 
 
 def _transition_locked_order(order, requested_status, now):
+    if order.status == Order.Status.PAID:
+        return order, False
     if order.status != Order.Status.AWAITING_PAYMENT:
         _release_order_reservations(order, now)
         return order, False
-    if order.reservation_expires_at <= now:
+    if _blocking_payment_attempts(order.pk).exists():
+        return order, False
+    if effective_order_deadline(order) <= now:
+        if _preparing_payment_active(order.pk, now):
+            return order, False
         target = Order.Status.EXPIRED
     elif requested_status == Order.Status.CANCELLED:
         target = Order.Status.CANCELLED
@@ -853,11 +897,30 @@ def _transition_locked_order(order, requested_status, now):
         order.status = Order.Status.CANCELLED
         order.cancelled_at = order.cancelled_at or now
         order.expired_at = None
+    order.payment_review_required = False
+    order.payment_review_reason = ""
     order.save(
-        update_fields=["status", "expired_at", "cancelled_at", "updated_at"]
+        update_fields=[
+            "status",
+            "expired_at",
+            "cancelled_at",
+            "payment_review_required",
+            "payment_review_reason",
+            "updated_at",
+        ]
     )
     _release_order_reservations(order, now)
     return order, True
+
+
+def _reconcile_before_transition(order_id, *, reason, now):
+    if not _blocking_payment_attempts(order_id).exists():
+        return None
+    from payments.services import reconcile_and_cancel_order
+
+    return reconcile_and_cancel_order(
+        order_id, reason=reason, cancel_if_pending=True, now=now
+    )
 
 
 def cancel_owned_order(user, order_id, *, now=None):
@@ -865,15 +928,46 @@ def cancel_owned_order(user, order_id, *, now=None):
     if parsed is None:
         raise OrderNotFound("Order not found.")
     now = now or _now()
-    with transaction.atomic():
+    for _attempt in range(2):
         order = (
-            Order.objects.select_for_update()
-            .filter(pk=parsed, user_id=user.pk)
-            .first()
+            Order.objects.filter(pk=parsed, user_id=user.pk).first()
         )
         if order is None:
             raise OrderNotFound("Order not found.")
-        return _transition_locked_order(order, Order.Status.CANCELLED, now)
+        outcome = _reconcile_before_transition(
+            order.pk, reason="cancel_requested", now=now
+        )
+        if outcome is not None:
+            if outcome.status == "paid":
+                return Order.objects.get(pk=order.pk), False
+            if outcome.status == "in_progress":
+                raise OrderConflict(
+                    "payment_in_progress",
+                    "Uma cobrança deste pedido ainda está em andamento. Tente novamente.",
+                    retry_after=2,
+                )
+            if outcome.status == "review":
+                raise OrderConflict(
+                    "payment_review_required",
+                    "Há uma cobrança em análise. O pedido não foi liberado.",
+                    retry_after=5,
+                )
+        with transaction.atomic():
+            order = (
+                Order.objects.select_for_update()
+                .filter(pk=parsed, user_id=user.pk)
+                .first()
+            )
+            if order is None:
+                raise OrderNotFound("Order not found.")
+            if _blocking_payment_attempts(order.pk).exists():
+                continue
+            return _transition_locked_order(order, Order.Status.CANCELLED, now)
+    raise OrderConflict(
+        "payment_review_required",
+        "Há uma cobrança em andamento. Tente novamente em instantes.",
+        retry_after=5,
+    )
 
 
 def cancel_order_by_id(order_id, *, now=None):
@@ -881,13 +975,42 @@ def cancel_order_by_id(order_id, *, now=None):
     if parsed is None:
         raise OrderNotFound("Order not found.")
     now = now or _now()
-    with transaction.atomic():
-        order = (
-            Order.objects.select_for_update().filter(pk=parsed).first()
-        )
+    for _attempt in range(2):
+        order = Order.objects.filter(pk=parsed).first()
         if order is None:
             raise OrderNotFound("Order not found.")
-        return _transition_locked_order(order, Order.Status.CANCELLED, now)
+        outcome = _reconcile_before_transition(
+            order.pk, reason="cancel_requested", now=now
+        )
+        if outcome is not None:
+            if outcome.status == "paid":
+                return Order.objects.get(pk=order.pk), False
+            if outcome.status == "in_progress":
+                raise OrderConflict(
+                    "payment_in_progress",
+                    "Uma cobrança deste pedido ainda está em andamento. Tente novamente.",
+                    retry_after=2,
+                )
+            if outcome.status == "review":
+                raise OrderConflict(
+                    "payment_review_required",
+                    "Há uma cobrança em análise. O pedido não foi liberado.",
+                    retry_after=5,
+                )
+        with transaction.atomic():
+            order = (
+                Order.objects.select_for_update().filter(pk=parsed).first()
+            )
+            if order is None:
+                raise OrderNotFound("Order not found.")
+            if _blocking_payment_attempts(order.pk).exists():
+                continue
+            return _transition_locked_order(order, Order.Status.CANCELLED, now)
+    raise OrderConflict(
+        "payment_review_required",
+        "Há uma cobrança em andamento. Tente novamente em instantes.",
+        retry_after=5,
+    )
 
 
 def expire_overdue_orders(limit=None, *, now=None):
@@ -903,13 +1026,23 @@ def expire_overdue_orders(limit=None, *, now=None):
     order_ids = list(
         Order.objects.filter(
             status=Order.Status.AWAITING_PAYMENT,
-            reservation_expires_at__lte=now,
+        )
+        .filter(
+            Q(reservation_expires_at__lte=now, payment_hold_until__isnull=True)
+            | Q(payment_hold_until__lte=now)
         )
         .order_by("reservation_expires_at", "pk")
         .values_list("pk", flat=True)[:limit]
     )
     expired = 0
+    processed = 0
     for order_id in order_ids:
+        processed += 1
+        outcome = _reconcile_before_transition(
+            order_id, reason="expiry_reconcile", now=now
+        )
+        if outcome is not None and outcome.status in ("review", "in_progress"):
+            continue
         with transaction.atomic():
             order = (
                 Order.objects.select_for_update()
@@ -918,10 +1051,13 @@ def expire_overdue_orders(limit=None, *, now=None):
             )
             if order is None:
                 continue
+            if _blocking_payment_attempts(order.pk).exists():
+                continue
             changed = False
             if (
                 order.status == Order.Status.AWAITING_PAYMENT
-                and order.reservation_expires_at <= now
+                and not order.payment_review_required
+                and effective_order_deadline(order) <= now
             ):
                 order, changed = _transition_locked_order(
                     order, Order.Status.EXPIRED, now
@@ -930,4 +1066,4 @@ def expire_overdue_orders(limit=None, *, now=None):
                 _release_order_reservations(order, now)
             if changed and order.status == Order.Status.EXPIRED:
                 expired += 1
-    return {"expired": expired, "processed": len(order_ids)}
+    return {"expired": expired, "processed": processed}

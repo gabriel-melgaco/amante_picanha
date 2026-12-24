@@ -42,8 +42,12 @@ void orderItemCount
 const DETAIL = {
   ...DETAIL_BASE,
   updated_at: '2026-12-21T22:00:00+00:00',
+  effective_expires_at: DETAIL_BASE.reservation_expires_at,
+  payment_review_required: false,
+  paid_at: null,
   expired_at: null,
   cancelled_at: null,
+  payment: null,
   buyer: {
     person_type: 'PF',
     document: '52998224725',
@@ -182,6 +186,11 @@ describe('orders API contracts', () => {
     expect(validOrderSummary({ ...SUMMARY, buyer: DETAIL.buyer })).toBe(false)
     expect(validOrderSummary({ ...SUMMARY, total: '120.0' })).toBe(false)
     expect(validOrderSummary({ ...SUMMARY, status: 'paid' })).toBe(false)
+    expect(validOrderSummary({
+      ...SUMMARY,
+      status: 'paid',
+      status_label: 'Pago',
+    })).toBe(true)
     expect(validOrderSummary({ ...SUMMARY, item_count: -1 })).toBe(false)
 
     expect(validOrderDetail(DETAIL)).toBe(true)
@@ -193,6 +202,16 @@ describe('orders API contracts', () => {
       ...DETAIL,
       items: [{ ...DETAIL.items[0], total_price: '99.00' }],
     })).toBe(false)
+    expect(validOrderDetail({
+      ...DETAIL,
+      status: 'paid',
+      status_label: 'Pago',
+      paid_at: DETAIL.created_at,
+      timeline: [
+        { type: 'created', at: DETAIL.created_at },
+        { type: 'paid', at: DETAIL.created_at },
+      ],
+    })).toBe(true)
     expect(validOrderDetail({
       ...DETAIL,
       timeline: [{ type: 'paid', at: DETAIL.created_at }],
