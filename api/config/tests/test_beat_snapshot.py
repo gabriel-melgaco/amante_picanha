@@ -1,6 +1,7 @@
 import json
 import os
 import tempfile
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -13,6 +14,7 @@ from config.beat_snapshot import (
     build_beat_snapshot,
     schedule_to_data,
     snapshot_path,
+    validate_beat_snapshot,
     write_beat_snapshot,
 )
 
@@ -150,10 +152,127 @@ class BeatSnapshotTests(SimpleTestCase):
             target = Path(tmp) / "effective.json"
             write_beat_snapshot(scheduler, path=target, pid=77)
             self.assertTrue(target.is_file())
-            self.assertEqual(
-                json.loads(target.read_text())["pid"], 77
-            )
+            payload = json.loads(target.read_text())
+            self.assertEqual(payload["pid"], 77)
+            self.assertIsInstance(payload["updated_at"], str)
             self.assertEqual(
                 [path.name for path in Path(tmp).iterdir()],
                 ["effective.json"],
             )
+
+    def test_build_snapshot_includes_process_start_identity(self):
+        now = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
+        snapshot = build_beat_snapshot(
+            SimpleNamespace(_schedule={}),
+            pid=4321,
+            now=now,
+            start_ticks=98765,
+        )
+        self.assertEqual(snapshot["updated_at"], now.isoformat())
+        self.assertEqual(snapshot["pid"], 4321)
+        self.assertEqual(snapshot["process_start_ticks"], 98765)
+
+    def test_validate_snapshot_rejects_missing_or_invalid_timestamp(self):
+        now = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
+        started = now - timedelta(minutes=5)
+        base = {
+            "pid": 42,
+            "process_start_ticks": 1000,
+            "updated_at": (now - timedelta(seconds=5)).isoformat(),
+        }
+        healthy = validate_beat_snapshot(
+            base,
+            pid=42,
+            now=now,
+            max_age_seconds=60,
+            live_start_ticks=1000,
+            live_started_at=started,
+        )
+        self.assertTrue(healthy["timestamp_ok"])
+        self.assertTrue(healthy["fresh"])
+        self.assertTrue(healthy["process_ok"])
+        self.assertTrue(healthy["started_ok"])
+        self.assertAlmostEqual(healthy["age_seconds"], 5.0)
+
+        for invalid in (None, "", "not-a-timestamp", "2026-01-01T12:00:00"):
+            with self.subTest(updated_at=invalid):
+                result = validate_beat_snapshot(
+                    {**base, "updated_at": invalid},
+                    pid=42,
+                    now=now,
+                    max_age_seconds=60,
+                    live_start_ticks=1000,
+                    live_started_at=started,
+                )
+                self.assertFalse(result["timestamp_ok"])
+                self.assertFalse(result["fresh"])
+                self.assertFalse(result["started_ok"])
+                self.assertTrue(result["process_ok"])
+                self.assertIsNone(result["age_seconds"])
+
+    def test_validate_snapshot_rejects_stale_future_and_process_mismatches(self):
+        now = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
+        started = now - timedelta(minutes=5)
+        base = {
+            "pid": 42,
+            "process_start_ticks": 1000,
+            "updated_at": (now - timedelta(seconds=5)).isoformat(),
+        }
+        stale = validate_beat_snapshot(
+            {**base, "updated_at": (now - timedelta(seconds=61)).isoformat()},
+            pid=42,
+            now=now,
+            max_age_seconds=60,
+            live_start_ticks=1000,
+            live_started_at=started,
+        )
+        self.assertTrue(stale["timestamp_ok"])
+        self.assertFalse(stale["fresh"])
+        self.assertTrue(stale["process_ok"])
+
+        future = validate_beat_snapshot(
+            {**base, "updated_at": (now + timedelta(seconds=10)).isoformat()},
+            pid=42,
+            now=now,
+            max_age_seconds=60,
+            live_start_ticks=1000,
+            live_started_at=started,
+        )
+        self.assertTrue(future["timestamp_ok"])
+        self.assertFalse(future["fresh"])
+
+        other_process = validate_beat_snapshot(
+            base,
+            pid=42,
+            now=now,
+            max_age_seconds=60,
+            live_start_ticks=7777,
+            live_started_at=started,
+        )
+        self.assertFalse(other_process["process_ok"])
+
+        new_process_old_snapshot = validate_beat_snapshot(
+            {
+                **base,
+                "updated_at": (now - timedelta(minutes=4)).isoformat(),
+            },
+            pid=42,
+            now=now,
+            max_age_seconds=300,
+            live_start_ticks=1000,
+            live_started_at=now - timedelta(minutes=2),
+        )
+        self.assertTrue(new_process_old_snapshot["timestamp_ok"])
+        self.assertTrue(new_process_old_snapshot["fresh"])
+        self.assertTrue(new_process_old_snapshot["process_ok"])
+        self.assertFalse(new_process_old_snapshot["started_ok"])
+
+        wrong_snapshot_pid = validate_beat_snapshot(
+            {**base, "pid": 99},
+            pid=42,
+            now=now,
+            max_age_seconds=60,
+            live_start_ticks=1000,
+            live_started_at=started,
+        )
+        self.assertFalse(wrong_snapshot_pid["process_ok"])

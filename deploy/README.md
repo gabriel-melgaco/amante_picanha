@@ -384,11 +384,14 @@ separadamente: o worker precisa responder pelo node-name do container em
 execução (resposta de outro worker no broadcast é rejeitada), e o beat precisa
 ter a linha `PeriodicTask` configurada e a agenda efetiva carregada pelo
 `scheduler` em execução. O processo do beat grava um snapshot da agenda via
-`config.beat_snapshot` no `beat_init` e a cada tick; a checagem compara esse
-snapshot com o pidfile/processo vivo, não apenas com o banco. O script não
-confia em `inspect ping`/`registered` sem destino nem em linhas do banco para
-proclamar o beat agendado. Uma tag/label correta da API não prova readiness de
-worker ou beat.
+`config.beat_snapshot` no `beat_init` e a cada tick; a checagem exige que o
+snapshot tenha `updated_at` válido, posterior ao início do processo do beat,
+recente (falha fechada se ausente, inválido ou obsoleto) e identidade de
+processo (`pid` + `process_start_ticks`) igual à do pidfile/processo vivo, além
+de comparar as entradas com o scheduler em execução — não apenas com o banco.
+O script não confia em `inspect ping`/`registered` sem destino nem em linhas do
+banco ou no processo vivo para proclamar o beat agendado. Uma tag/label correta
+da API não prova readiness de worker ou beat.
 
 Cada recriação de `api`, `web`, `celery-worker` ou `celery-beat` é registrada
 como tentativa **antes** do `compose up`; se o comando falhar depois de trocar
@@ -460,19 +463,24 @@ script tenta reverter automaticamente os serviços já substituídos/afetados
 para as respectivas imagens anteriores, recria o `web` com a imagem anterior
 para renovar o proxy quando a API mudou de container e verifica o proxy pelo
 Nginx. O estado real por serviço fica em `last-failure.json`
-(`service_states`, `rollback_failed`, `proxy_refresh_error`). Se o rollback
-automático não completar (por exemplo, falha de compose/tag em um serviço),
-inspecione `docker compose logs <serviço>` e o `last-failure.json`; use a tag
-`rollback-*` específica do serviço com
-`docker tag <rollback> <repo>:local` + `up -d --no-deps --force-recreate
-<serviço>`, e depois recrie/verifique o `web`. Isso reverte a imagem, **não**
-o schema/migrations já aplicadas: `migration` e `image_rollback` são
-reportados separadamente. Falha de publicação/proxy do frontend: a
-API/worker/beat novos continuam até o rollback; inspecione `docker compose
-logs web` e recrie o `web` com a imagem correta. Worker respondendo por node
-errado, `PeriodicTask` ausente/desabilitada/fora do intervalo ou agenda não
-carregada pelo beat em execução falham em `worker-readiness`/`beat-readiness`
-antes do `web` e disparam o mesmo rollback.
+(`service_states`, `services_image_restored`, `services_rolled_back`,
+`rollback_failed`, `proxy_refresh_error`). `services_image_restored` separa a
+imagem anterior restaurada de `services_rolled_back` (serviço pronto): o
+worker-alvo só entra como pronto após `ping`/`registered`, e o beat após
+pidfile/snapshot fresco e agenda efetiva do processo anterior; se a readiness
+falhar após a imagem voltar, `rollback_failed` registra o serviço e
+`image_rollback` fica `partial`. Se o rollback automático não completar (por
+exemplo, falha de compose/tag/readiness em um serviço), inspecione `docker
+compose logs <serviço>` e o `last-failure.json`; use a tag `rollback-*`
+específica do serviço com `docker tag <rollback> <repo>:local` + `up -d
+--no-deps --force-recreate <serviço>`, e depois recrie/verifique o `web`. Isso
+reverte a imagem, **não** o schema/migrations já aplicadas: `migration` e
+`image_rollback` são reportados separadamente. Falha de publicação/proxy do
+frontend: a API/worker/beat novos continuam até o rollback; inspecione `docker
+compose logs web` e recrie o `web` com a imagem correta. Worker respondendo por
+node errado, `PeriodicTask` ausente/desabilitada/fora do intervalo, agenda não
+carregada ou snapshot ausente/inválido/obsoleto pelo beat em execução falham em
+`worker-readiness`/`beat-readiness` antes do `web` e disparam o mesmo rollback.
 
 A restauração de um dump só deve ser feita em banco isolado e com autorização;
 o CD nunca restaura automaticamente. Preserve logs, backups e o estado antes de

@@ -120,9 +120,18 @@ class FakeDocker:
         self.worker_wrong_responder = False
         self.missing_worker_tasks = set()
         self.worker_hostname = "worker_old"
+        self.rollback_worker_ping_failing = False
+        self.rollback_worker_registered_failing = False
         self.beat_health_failing = False
         self.beat_schedule_failing = False
         self.beat_process_failing = False
+        self.beat_snapshot_missing_timestamp = False
+        self.beat_snapshot_stale = False
+        self.beat_snapshot_new_process_old_snapshot = False
+        self.beat_snapshot_process_mismatch = False
+        self.rollback_beat_health_failing = False
+        self.rollback_beat_snapshot_stale = False
+        self.rollback_beat_process_failing = False
         self.missing_beat_tasks = set()
         self.disabled_beat_tasks = set()
         self.wrong_timing_beat_tasks = set()
@@ -176,6 +185,12 @@ class FakeDocker:
             return self.sha
         return "b" * 40
 
+    def service_is_new(self, service):
+        return (
+            self.service_images.get(service)
+            == self.new_image_ids[RUNTIME_SERVICES[service]]
+        )
+
     def docker(self, argv):
         if argv[1] == "version":
             return Result(0, b"29.0.0\n")
@@ -218,7 +233,10 @@ class FakeDocker:
                 revision = self.revision_for_image(image_id)
                 health = (
                     "unhealthy"
-                    if service in self.unhealthy_services
+                    if (
+                        service in self.unhealthy_services
+                        and self.service_is_new(service)
+                    )
                     else self.service_health.get(service, "healthy")
                 )
                 return Result(
@@ -333,22 +351,36 @@ class FakeDocker:
                 elif "-d" in args:
                     destination = args[args.index("-d") + 1]
                 target = f"celery@{self.worker_hostname}"
+                is_new = (
+                    self.service_images.get("celery-worker")
+                    == self.new_image_ids["api"]
+                )
+                ping_failing = (
+                    self.worker_ping_failing
+                    if is_new
+                    else self.rollback_worker_ping_failing
+                )
+                registered_failing = (
+                    self.worker_registered_failing
+                    if is_new
+                    else self.rollback_worker_registered_failing
+                )
                 node = (
                     "celery@wrong-worker"
-                    if self.worker_wrong_responder
+                    if is_new and self.worker_wrong_responder
                     else (destination or target)
                 )
                 if "ping" in args:
-                    if self.worker_ping_failing:
+                    if ping_failing:
                         return Result(1, b"", b"Error: No nodes replied")
                     payload = {node: {"ok": "pong"}}
                 elif "registered" in args:
-                    if self.worker_registered_failing:
+                    if registered_failing:
                         return Result(1, b"", b"Error: No nodes replied")
                     tasks = [
                         name
                         for name in PAYMENT_WORKER_TASKS
-                        if name not in self.missing_worker_tasks
+                        if (not is_new or name not in self.missing_worker_tasks)
                     ]
                     payload = {node: tasks}
                 else:
@@ -366,15 +398,24 @@ class FakeDocker:
             return Result(1, b"", b"unexpected worker exec")
         if service == "celery-beat":
             args = rest[rest.index("celery-beat") + 1 :]
+            is_new = (
+                self.service_images.get("celery-beat")
+                == self.new_image_ids["api"]
+            )
             if args[0] == "sh" and "kill -0" in args[-1]:
-                if self.beat_health_failing:
+                health_failing = (
+                    self.beat_health_failing
+                    if is_new
+                    else self.rollback_beat_health_failing
+                )
+                if health_failing:
                     return Result(1, b"", b"process not running")
                 return Result(0, b"")
             if args[0] == "python" and any(
                 "beat_snapshot" in arg or "PeriodicTask" in arg
                 for arg in args
             ):
-                if self.beat_schedule_failing:
+                if is_new and self.beat_schedule_failing:
                     return Result(1, b"", b"cannot inspect schedule")
                 task_to_name = {
                     "payments.tasks.reconcile_pending_payments": (
@@ -391,22 +432,48 @@ class FakeDocker:
                 for name, task in sorted(
                     (v, k) for k, v in task_to_name.items()
                 ):
-                    if task in self.missing_beat_tasks:
+                    if is_new and task in self.missing_beat_tasks:
                         continue
                     db_rows.append(name)
-                    if (
+                    if is_new and (
                         task in self.disabled_beat_tasks
                         or task in self.wrong_timing_beat_tasks
                     ):
                         continue
                     configured.append(name)
-                    if (
+                    if is_new and (
                         task in self.unloaded_beat_tasks
                         or task in self.unscheduled_beat_tasks
                     ):
                         continue
                     loaded.append(name)
                 expected = sorted(task_to_name)
+                timestamp_ok = not (
+                    is_new and self.beat_snapshot_missing_timestamp
+                )
+                fresh = timestamp_ok and not (
+                    (is_new and self.beat_snapshot_stale)
+                    or (not is_new and self.rollback_beat_snapshot_stale)
+                )
+                started_ok = timestamp_ok and not (
+                    is_new and self.beat_snapshot_new_process_old_snapshot
+                )
+                process_identity_ok = not (
+                    (is_new and (
+                        self.beat_process_failing
+                        or self.beat_snapshot_process_mismatch
+                    ))
+                    or (
+                        not is_new and self.rollback_beat_process_failing
+                    )
+                )
+                age = "5.000" if fresh else "3600.000"
+                all_ok = (
+                    timestamp_ok
+                    and fresh
+                    and started_ok
+                    and process_identity_ok
+                )
                 return Result(
                     0,
                     (
@@ -420,7 +487,12 @@ class FakeDocker:
                         f"EXTRA_DB=\n"
                         f"LOADED={','.join(loaded)}\n"
                         f"LOADED_MISMATCH=\n"
-                        f"PROCESS_OK={0 if self.beat_process_failing else 1}\n"
+                        f"SNAPSHOT_TIMESTAMP_OK={'1' if timestamp_ok else '0'}\n"
+                        f"SNAPSHOT_FRESH_OK={'1' if fresh else '0'}\n"
+                        f"SNAPSHOT_PROCESS_OK={'1' if process_identity_ok else '0'}\n"
+                        f"SNAPSHOT_STARTED_OK={'1' if started_ok else '0'}\n"
+                        f"SNAPSHOT_AGE_SECONDS={age}\n"
+                        f"PROCESS_OK={'1' if all_ok else '0'}\n"
                         f"SNAPSHOT_SCHEDULER={self.beat_scheduler}\n"
                     ).encode(),
                 )
@@ -1343,6 +1415,164 @@ class ReleaseTests(unittest.TestCase):
                         fake.service_images["web"],
                         fake.old_image_ids["web"],
                     )
+
+    def test_beat_snapshot_requires_timestamp_freshness_and_process_identity(self):
+        cases = (
+            (
+                "missing_timestamp",
+                lambda fake: setattr(
+                    fake, "beat_snapshot_missing_timestamp", True
+                ),
+                "timestamp",
+            ),
+            (
+                "stale",
+                lambda fake: setattr(fake, "beat_snapshot_stale", True),
+                "stale",
+            ),
+            (
+                "new_process_old_snapshot",
+                lambda fake: setattr(
+                    fake, "beat_snapshot_new_process_old_snapshot", True
+                ),
+                "predates",
+            ),
+            (
+                "process_mismatch",
+                lambda fake: setattr(
+                    fake, "beat_snapshot_process_mismatch", True
+                ),
+                "process",
+            ),
+        )
+        for name, configure, expected_text in cases:
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as tmp:
+                fake = FakeDocker()
+                configure(fake)
+                release, fake, root = self.make_release(tmp, fake=fake)
+                code, output, errors = self.run_release(release)
+
+                self.assertEqual(code, 1)
+                self.assertIn("stage=beat-readiness", errors)
+                self.assertIn(expected_text, errors)
+                failure = json.loads(
+                    (root / "state" / "last-failure.json").read_text()
+                )
+                self.assertEqual(
+                    failure["services_rolled_back"],
+                    ["api", "celery-beat", "celery-worker"],
+                )
+                self.assertEqual(
+                    failure["services_image_restored"],
+                    ["api", "celery-beat", "celery-worker"],
+                )
+                self.assertEqual(failure["image_rollback"], "completed")
+
+    def test_rollback_worker_readiness_failure_is_partial_after_image_restored(self):
+        for flag in (
+            "rollback_worker_ping_failing",
+            "rollback_worker_registered_failing",
+        ):
+            with self.subTest(flag=flag), tempfile.TemporaryDirectory() as tmp:
+                fake = FakeDocker()
+                fake.beat_health_failing = True
+                setattr(fake, flag, True)
+                release, fake, root = self.make_release(tmp, fake=fake)
+                code, output, errors = self.run_release(release)
+
+                self.assertEqual(code, 1)
+                self.assertIn("stage=beat-readiness", errors)
+                failure = json.loads(
+                    (root / "state" / "last-failure.json").read_text()
+                )
+                self.assertEqual(
+                    failure["services_image_restored"],
+                    ["api", "celery-beat", "celery-worker"],
+                )
+                self.assertEqual(
+                    failure["services_rolled_back"],
+                    ["api", "celery-beat"],
+                )
+                self.assertIn("celery-worker", failure["rollback_failed"])
+                self.assertEqual(failure["image_rollback"], "partial")
+                self.assertTrue(failure["proxy_refreshed"])
+                self.assertEqual(
+                    fake.service_images["celery-worker"],
+                    fake.old_image_ids["celery-worker"],
+                )
+                self.assertEqual(
+                    fake.tags["amante-picanha-api:local"],
+                    fake.service_images["api"],
+                )
+
+    def test_rollback_beat_without_ticks_is_reported_incomplete_after_image_restored(self):
+        cases = (
+            ("rollback_beat_snapshot_stale", "stale"),
+            ("rollback_beat_process_failing", "process"),
+            ("rollback_beat_health_failing", "healthcheck"),
+        )
+        for flag, expected_text in cases:
+            with self.subTest(flag=flag), tempfile.TemporaryDirectory() as tmp:
+                fake = FakeDocker()
+                fake.beat_schedule_failing = True
+                setattr(fake, flag, True)
+                release, fake, root = self.make_release(tmp, fake=fake)
+                code, output, errors = self.run_release(release)
+
+                self.assertEqual(code, 1)
+                self.assertIn("stage=beat-readiness", errors)
+                failure = json.loads(
+                    (root / "state" / "last-failure.json").read_text()
+                )
+                self.assertEqual(
+                    failure["services_image_restored"],
+                    ["api", "celery-beat", "celery-worker"],
+                )
+                self.assertEqual(
+                    failure["services_rolled_back"],
+                    ["api", "celery-worker"],
+                )
+                self.assertIn("celery-beat", failure["rollback_failed"])
+                self.assertIn(
+                    expected_text, failure["rollback_failed"]["celery-beat"]
+                )
+                self.assertEqual(failure["image_rollback"], "partial")
+                self.assertTrue(failure["proxy_refreshed"])
+                self.assertEqual(
+                    fake.service_images["celery-beat"],
+                    fake.old_image_ids["celery-beat"],
+                )
+
+    def test_rollback_checks_worker_and_beat_readiness_before_completed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = FakeDocker()
+            fake.beat_schedule_failing = True
+            release, fake, root = self.make_release(tmp, fake=fake)
+            code, output, errors = self.run_release(release)
+
+            self.assertEqual(code, 1)
+            self.assertIn("stage=beat-readiness", errors)
+            failure = json.loads(
+                (root / "state" / "last-failure.json").read_text()
+            )
+            self.assertEqual(
+                failure["services_image_restored"],
+                ["api", "celery-beat", "celery-worker"],
+            )
+            self.assertEqual(
+                failure["services_rolled_back"],
+                ["api", "celery-beat", "celery-worker"],
+            )
+            self.assertEqual(failure["rollback_failed"], {})
+            self.assertEqual(failure["image_rollback"], "completed")
+            self.assertTrue(failure["proxy_refreshed"])
+            joined = [" ".join(call) for call in fake.calls]
+            self.assertGreaterEqual(
+                sum("inspect ping" in item for item in joined), 2
+            )
+            self.assertGreaterEqual(
+                sum("beat_snapshot" in item for item in joined), 2
+            )
 
     def test_unhealthy_service_blocks_publication_and_rolls_back(self):
         with tempfile.TemporaryDirectory() as tmp:

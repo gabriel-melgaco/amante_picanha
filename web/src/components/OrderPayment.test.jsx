@@ -26,6 +26,7 @@ import {
 
 const ORDER_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 const ATTEMPT_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+const ATTEMPT_B = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
 const OP_1 = '11111111-1111-4111-8111-111111111111'
 const OP_2 = '22222222-2222-4222-8222-222222222222'
 const CHALLENGE_1 = 'https://www.mercadopago.com.br/auth/challenge/one'
@@ -1260,6 +1261,195 @@ describe('OrderPayment idempotency and recovery', () => {
       screen.getByRole('button', { name: 'Gerar QR Code Pix' }),
     ).toBeDisabled()
     expect(onOrderRefresh).not.toHaveBeenCalled()
+    expect(recoverPaymentOperation).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the recovered Pix QR when a stale order snapshot detail resolves last', async () => {
+    const mainKey = storageKey()
+    const intentB = intentPayload(OP_2)
+    window.localStorage.setItem(`${mainKey}:${OP_2}`, JSON.stringify(intentB))
+    window.localStorage.setItem(mainKey, JSON.stringify(intentB))
+    const lateA = deferred()
+    fetchPaymentAttempt
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        status: 200,
+        attempt: detail(
+          {
+            attempt_id: ATTEMPT_B,
+            status: 'pending',
+            status_label: 'Pendente',
+          },
+          {
+            pix: {
+              qr_code: '000201recovered-b',
+              qr_code_base64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB',
+              ticket_url: null,
+            },
+          },
+        ),
+      })
+      .mockImplementationOnce(() => lateA.promise)
+    recoverPaymentOperation.mockResolvedValueOnce(
+      recoveryResult({
+        operation_id: OP_2,
+        state: 'attempt_found',
+        attempt: summary({
+          attempt_id: ATTEMPT_B,
+          status: 'pending',
+          status_label: 'Pendente',
+        }),
+        retry_after_seconds: 0,
+      }),
+    )
+    const onOrderRefresh = vi.fn()
+    const view = renderPayment({ onOrderRefresh })
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Verificar situação' }),
+    )
+    expect(await screen.findByAltText('QR Code Pix')).toBeInTheDocument()
+    expect(screen.getByDisplayValue('000201recovered-b')).toBeInTheDocument()
+
+    view.rerender(
+      <OrderPayment
+        order={baseOrder({
+          payment: summary({
+            attempt_id: ATTEMPT_ID,
+            status: 'declined',
+            status_label: 'Recusado',
+          }),
+        })}
+        user={USER}
+        onOrderRefresh={onOrderRefresh}
+        onAvailabilityChange={vi.fn()}
+      />,
+    )
+    await waitFor(() => {
+      expect(fetchPaymentAttempt).toHaveBeenCalledWith(
+        ORDER_ID,
+        ATTEMPT_ID,
+        expect.anything(),
+      )
+    })
+    expect(screen.getByAltText('QR Code Pix')).toBeInTheDocument()
+    expect(screen.getByDisplayValue('000201recovered-b')).toBeInTheDocument()
+
+    await act(async () => {
+      lateA.resolve({
+        kind: 'ok',
+        status: 200,
+        attempt: detail({
+          attempt_id: ATTEMPT_ID,
+          status: 'declined',
+          status_label: 'Recusado',
+        }),
+      })
+    })
+    await waitFor(() => {
+      expect(screen.getByAltText('QR Code Pix')).toBeInTheDocument()
+    })
+    expect(screen.getByDisplayValue('000201recovered-b')).toBeInTheDocument()
+    expect(screen.queryByText('Pagamento recusado.')).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: 'Gerar QR Code Pix' }),
+    ).not.toBeInTheDocument()
+    expect(window.localStorage.getItem(mainKey)).toBeNull()
+  })
+
+  it('keeps the recovered operation when a stale order detail resolves while recovery detail is pending', async () => {
+    const mainKey = storageKey()
+    const intentB = intentPayload(OP_2)
+    window.localStorage.setItem(`${mainKey}:${OP_2}`, JSON.stringify(intentB))
+    window.localStorage.setItem(mainKey, JSON.stringify(intentB))
+    const detailB = deferred()
+    const detailA = deferred()
+    fetchPaymentAttempt.mockImplementationOnce(() => detailB.promise)
+    recoverPaymentOperation.mockResolvedValueOnce(
+      recoveryResult({
+        operation_id: OP_2,
+        state: 'attempt_found',
+        attempt: summary({
+          attempt_id: ATTEMPT_B,
+          status: 'pending',
+          status_label: 'Pendente',
+        }),
+        retry_after_seconds: 0,
+      }),
+    )
+    const onOrderRefresh = vi.fn()
+    const view = renderPayment({ onOrderRefresh })
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Verificar situação' }),
+    )
+    await waitFor(() => {
+      expect(fetchPaymentAttempt).toHaveBeenCalledWith(
+        ORDER_ID,
+        ATTEMPT_B,
+        expect.anything(),
+      )
+    })
+
+    fetchPaymentAttempt.mockImplementationOnce(() => detailA.promise)
+    view.rerender(
+      <OrderPayment
+        order={baseOrder({
+          payment: summary({
+            attempt_id: ATTEMPT_ID,
+            status: 'declined',
+            status_label: 'Recusado',
+          }),
+        })}
+        user={USER}
+        onOrderRefresh={onOrderRefresh}
+        onAvailabilityChange={vi.fn()}
+      />,
+    )
+    await waitFor(() => {
+      expect(fetchPaymentAttempt).toHaveBeenCalledWith(
+        ORDER_ID,
+        ATTEMPT_ID,
+        expect.anything(),
+      )
+    })
+    await act(async () => {
+      detailA.resolve({
+        kind: 'ok',
+        status: 200,
+        attempt: detail({
+          attempt_id: ATTEMPT_ID,
+          status: 'declined',
+          status_label: 'Recusado',
+        }),
+      })
+    })
+    expect(screen.queryByText('Pagamento recusado.')).not.toBeInTheDocument()
+
+    await act(async () => {
+      detailB.resolve({
+        kind: 'ok',
+        status: 200,
+        attempt: detail(
+          {
+            attempt_id: ATTEMPT_B,
+            status: 'pending',
+            status_label: 'Pendente',
+          },
+          {
+            pix: {
+              qr_code: '000201recovered-during-get',
+              qr_code_base64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB',
+              ticket_url: null,
+            },
+          },
+        ),
+      })
+    })
+    expect(await screen.findByAltText('QR Code Pix')).toBeInTheDocument()
+    expect(
+      screen.getByDisplayValue('000201recovered-during-get'),
+    ).toBeInTheDocument()
+    expect(screen.queryByText('Pagamento recusado.')).not.toBeInTheDocument()
+    expect(window.localStorage.getItem(mainKey)).toBeNull()
     expect(recoverPaymentOperation).toHaveBeenCalledTimes(1)
   })
 })

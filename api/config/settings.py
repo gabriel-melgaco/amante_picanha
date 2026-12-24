@@ -191,9 +191,10 @@ PAYMENTS_POST_APPROVAL_RECONCILE_BATCH_SIZE = int(
 PAYMENTS_POST_APPROVAL_RECONCILE_MAX_CHECKS = int(
     os.environ.get('PAYMENTS_POST_APPROVAL_RECONCILE_MAX_CHECKS', '121')
 )
-# A final observation must cover the window end. Beat ticks delayed within this
-# grace period may still perform that last check; beyond it an uncovered window
-# raises a gap incident even when all earlier GETs succeeded.
+# A final observation must cover the window end. Beat ticks delayed up to and
+# including this exact grace boundary may still perform that last check;
+# beyond it an uncovered window raises a gap incident even when all earlier
+# GETs succeeded. The inclusive boundary costs at most one tick of extra delay.
 PAYMENTS_POST_APPROVAL_RECONCILE_GRACE_SECONDS = int(
     os.environ.get('PAYMENTS_POST_APPROVAL_RECONCILE_GRACE_SECONDS', '300')
 )

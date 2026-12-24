@@ -128,7 +128,11 @@ from celery.schedules import maybe_schedule
 from django.conf import settings
 from django_celery_beat.models import PeriodicTask
 
-from config.beat_snapshot import schedule_to_data, snapshot_path
+from config.beat_snapshot import (
+    schedule_to_data,
+    snapshot_path,
+    validate_beat_snapshot,
+)
 
 expected_spec = json.loads(sys.argv[1])
 
@@ -200,6 +204,13 @@ except Exception:
 loaded = []
 loaded_mismatch = []
 process_ok = False
+snapshot_health = {
+    "timestamp_ok": False,
+    "fresh": False,
+    "process_ok": False,
+    "started_ok": False,
+    "age_seconds": None,
+}
 if isinstance(snapshot, dict):
     snap_entries = snapshot.get("entries")
     if (
@@ -227,19 +238,26 @@ if isinstance(snapshot, dict):
                 and got.get("task") in expected_tasks
             ):
                 loaded_mismatch.append(name)
-        try:
-            with open("/tmp/celerybeat.pid", "r", encoding="utf-8") as handle:
-                pid = int(handle.read().strip())
-            with open(f"/proc/{pid}/cmdline", "rb") as handle:
-                cmdline = handle.read().decode("utf-8", "replace")
-            process_ok = (
-                snapshot.get("pid") == pid
-                and "celery" in cmdline
-                and "beat" in cmdline
-            )
-        except Exception:
-            process_ok = False
+    try:
+        with open("/tmp/celerybeat.pid", "r", encoding="utf-8") as handle:
+            pid = int(handle.read().strip())
+        with open(f"/proc/{pid}/cmdline", "rb") as handle:
+            cmdline = handle.read().decode("utf-8", "replace")
+        snapshot_health = validate_beat_snapshot(snapshot, pid=pid)
+        process_ok = bool(
+            "celery" in cmdline
+            and "beat" in cmdline
+            and snapshot.get("pid") == pid
+            and snapshot_health["timestamp_ok"]
+            and snapshot_health["fresh"]
+            and snapshot_health["process_ok"]
+            and snapshot_health["started_ok"]
+        )
+    except Exception:
+        process_ok = False
 
+age = snapshot_health.get("age_seconds")
+age_text = f"{age:.3f}" if isinstance(age, (int, float)) else ""
 print("SCHEDULER=" + str(settings.CELERY_BEAT_SCHEDULER))
 print("SETTINGS_OK=" + ("1" if settings_ok else "0"))
 print("EXPECTED_NAMES=" + ",".join(expected_names))
@@ -250,6 +268,11 @@ print("EXTRA_DB=" + ",".join(extra_db))
 print("DB_CONFIG_OK=" + ("1" if db_config_ok else "0"))
 print("LOADED=" + ",".join(sorted(loaded)))
 print("LOADED_MISMATCH=" + ",".join(sorted(set(loaded_mismatch))))
+print("SNAPSHOT_TIMESTAMP_OK=" + ("1" if snapshot_health["timestamp_ok"] else "0"))
+print("SNAPSHOT_FRESH_OK=" + ("1" if snapshot_health["fresh"] else "0"))
+print("SNAPSHOT_PROCESS_OK=" + ("1" if snapshot_health["process_ok"] else "0"))
+print("SNAPSHOT_STARTED_OK=" + ("1" if snapshot_health["started_ok"] else "0"))
+print("SNAPSHOT_AGE_SECONDS=" + age_text)
 print("PROCESS_OK=" + ("1" if process_ok else "0"))
 print(
     "SNAPSHOT_SCHEDULER="
@@ -513,6 +536,7 @@ class Release:
         self._web_replaced = False
         self._attempted_services: set[str] = set()
         self._replaced_services: set[str] = set()
+        self._image_restored_services: set[str] = set()
         self._rolled_back_services: set[str] = set()
         self._rollback_failed_services: dict[str, str] = {}
         self._rollback_warnings: dict[str, str] = {}
@@ -1555,6 +1579,28 @@ class Release:
                 "loaded by the running beat process: "
                 + ", ".join(sorted(missing_loaded | loaded_mismatch)),
             )
+        if values.get("SNAPSHOT_TIMESTAMP_OK") != "1":
+            raise ReleaseError(
+                self._stage,
+                "celery-beat schedule snapshot timestamp is missing or invalid",
+            )
+        if values.get("SNAPSHOT_PROCESS_OK") != "1":
+            raise ReleaseError(
+                self._stage,
+                "celery-beat schedule snapshot does not belong to the "
+                "running beat process (process identity mismatch)",
+            )
+        if values.get("SNAPSHOT_STARTED_OK") != "1":
+            raise ReleaseError(
+                self._stage,
+                "celery-beat schedule snapshot predates the running beat "
+                "process",
+            )
+        if values.get("SNAPSHOT_FRESH_OK") != "1":
+            raise ReleaseError(
+                self._stage,
+                "celery-beat schedule snapshot is stale (beat is not ticking)",
+            )
         if values.get("PROCESS_OK") != "1":
             raise ReleaseError(
                 self._stage,
@@ -1742,6 +1788,11 @@ class Release:
             raise ReleaseError(
                 "rollback", f"{service} did not return to the previous image"
             )
+        if state["health"] not in ("healthy", "none"):
+            raise ReleaseError(
+                "rollback",
+                f"{service} container health is {state['health']}",
+            )
 
     def _wait_for_previous_image(self, service, previous) -> None:
         self._stage = "rollback"
@@ -1806,6 +1857,27 @@ class Release:
             f"{self.config.timeout_seconds:g}s (last: {last})",
         )
 
+    def _wait_for_previous_service_ready(self, service, previous) -> None:
+        last = "no attempt"
+        for _ in range(self._attempts):
+            try:
+                self._assert_running_previous_image(service, previous)
+                if service == "celery-worker":
+                    self._worker_ping()
+                    self._assert_worker_payment_tasks()
+                elif service == "celery-beat":
+                    self._beat_health()
+                    self._assert_beat_schedule()
+                return
+            except ReleaseError as exc:
+                last = exc.message
+            self.sleep(self.config.interval_seconds)
+        raise ReleaseError(
+            "rollback",
+            f"{service} did not become ready on the previous image within "
+            f"{self.config.timeout_seconds:g}s (last: {last})",
+        )
+
     def _restore_service(
         self, service: str, previous: Mapping[str, object]
     ):
@@ -1828,38 +1900,54 @@ class Release:
             )
         except Exception as exc:
             command_error = exc
+        previous_image_error = None
         if command_error is None:
             try:
                 self._wait_for_previous_image(service, previous)
             except ReleaseError as exc:
-                command_error = exc
+                previous_image_error = exc
         state = self._safe_service_state(service, stage="rollback")
-        restored = (
+        image_restored = (
             state.get("status") == "running"
             and state.get("image_id") == previous.get("image_id")
         )
-        if restored:
-            warning = (
-                _tail(
-                    _sanitize(
-                        f"{type(command_error).__name__}: {command_error}"
-                    ),
+        if not image_restored:
+            error = command_error or previous_image_error
+            if error is None:
+                detail = f"{service} did not return to the previous image"
+            else:
+                detail = _tail(
+                    _sanitize(f"{type(error).__name__}: {error}"),
                     400,
                 )
-                if command_error is not None
-                else None
-            )
-            return True, state, warning
-        if command_error is None:
-            detail = f"{service} did not return to the previous image"
-        else:
-            detail = _tail(
-                _sanitize(
-                    f"{type(command_error).__name__}: {command_error}"
+            return False, False, state, detail
+        try:
+            self._wait_for_previous_service_ready(service, previous)
+        except ReleaseError as exc:
+            state = self._safe_service_state(service, stage="rollback")
+            return (
+                True,
+                False,
+                state,
+                _tail(
+                    _sanitize(
+                        f"{service} image restored but service readiness "
+                        f"failed: {exc.message}"
+                    ),
+                    400,
                 ),
+            )
+        state = self._safe_service_state(service, stage="rollback")
+        error = command_error or previous_image_error
+        warning = (
+            _tail(
+                _sanitize(f"{type(error).__name__}: {error}"),
                 400,
             )
-        return False, state, detail
+            if error is not None
+            else None
+        )
+        return True, True, state, warning
 
     def _refresh_web_proxy(self):
         previous = self._previous.get("web")
@@ -1967,11 +2055,13 @@ class Release:
                         "no previous image snapshot"
                     )
                     continue
-                restored, state, detail = self._restore_service(
+                restored, ready, state, detail = self._restore_service(
                     service, previous
                 )
                 self._service_states[service] = state
                 if restored:
+                    self._image_restored_services.add(service)
+                if restored and ready:
                     self._rolled_back_services.add(service)
                     if detail:
                         self._rollback_warnings[service] = detail
@@ -2076,6 +2166,9 @@ class Release:
                     "beat_replaced": self._is_replaced("celery-beat"),
                     "services_attempted": sorted(self._attempted_services),
                     "services_replaced": sorted(self._replaced_services),
+                    "services_image_restored": sorted(
+                        self._image_restored_services
+                    ),
                     "services_rolled_back": sorted(
                         self._rolled_back_services
                     ),
@@ -2113,7 +2206,9 @@ class Release:
         )
         if self._rollback_attempted:
             print(
-                "image rollback: restored="
+                "image rollback: images_restored="
+                + (",".join(sorted(self._image_restored_services)) or "none")
+                + " ready="
                 + (",".join(sorted(self._rolled_back_services)) or "none")
                 + " failed="
                 + (",".join(sorted(self._rollback_failed_services)) or "none")

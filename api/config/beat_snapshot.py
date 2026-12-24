@@ -1,7 +1,7 @@
 import json
 import logging
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from celery.schedules import crontab, maybe_schedule, schedule as interval_schedule
@@ -9,6 +9,10 @@ from celery.schedules import crontab, maybe_schedule, schedule as interval_sched
 logger = logging.getLogger(__name__)
 
 DEFAULT_SNAPSHOT_PATH = "/tmp/celerybeat-effective-schedule.json"
+# DatabaseScheduler loops at least every 5s; 60s tolerates transient pauses
+# while rejecting a hung beat that stopped writing fresh ticks.
+SNAPSHOT_MAX_AGE_SECONDS = 60
+SNAPSHOT_FUTURE_TOLERANCE_SECONDS = 5
 
 
 def snapshot_path():
@@ -16,6 +20,154 @@ def snapshot_path():
         os.environ.get("CELERY_BEAT_SCHEDULE_SNAPSHOT_FILE")
         or DEFAULT_SNAPSHOT_PATH
     )
+
+
+def snapshot_max_age_seconds():
+    try:
+        value = int(
+            os.environ.get(
+                "CELERY_BEAT_SNAPSHOT_MAX_AGE_SECONDS",
+                str(SNAPSHOT_MAX_AGE_SECONDS),
+            )
+        )
+    except (TypeError, ValueError):
+        value = SNAPSHOT_MAX_AGE_SECONDS
+    return max(5, min(3600, value))
+
+
+def process_start_ticks(pid=None):
+    resolved_pid = os.getpid() if pid is None else int(pid)
+    try:
+        with open(
+            f"/proc/{resolved_pid}/stat", "r", encoding="utf-8"
+        ) as handle:
+            content = handle.read()
+    except (OSError, ValueError):
+        return None
+    close_index = content.rfind(")")
+    if close_index < 0:
+        return None
+    fields = content[close_index + 2 :].split()
+    if len(fields) < 20:
+        return None
+    try:
+        return int(fields[19])
+    except (TypeError, ValueError):
+        return None
+
+
+def _process_started_at(pid, start_ticks=None):
+    ticks = process_start_ticks(pid) if start_ticks is None else start_ticks
+    if ticks is None:
+        return None
+    try:
+        with open("/proc/stat", "r", encoding="utf-8") as handle:
+            boot_time = None
+            for line in handle:
+                if line.startswith("btime "):
+                    boot_time = int(line.split()[1])
+                    break
+        clock_ticks = os.sysconf("SC_CLK_TCK")
+    except (OSError, ValueError):
+        return None
+    if boot_time is None or clock_ticks <= 0:
+        return None
+    return datetime.fromtimestamp(
+        boot_time + int(ticks) / clock_ticks, tz=timezone.utc
+    )
+
+
+def parse_snapshot_timestamp(value):
+    if (
+        not isinstance(value, str)
+        or not value
+        or len(value) > 64
+        or value != value.strip()
+    ):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return None
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        return None
+    return parsed.astimezone(timezone.utc)
+
+
+def validate_beat_snapshot(
+    snapshot,
+    *,
+    pid,
+    now=None,
+    max_age_seconds=None,
+    live_start_ticks=None,
+    live_started_at=None,
+):
+    result = {
+        "timestamp_ok": False,
+        "fresh": False,
+        "process_ok": False,
+        "started_ok": False,
+        "age_seconds": None,
+    }
+    if not isinstance(snapshot, dict):
+        return result
+    updated_at = parse_snapshot_timestamp(snapshot.get("updated_at"))
+    if updated_at is not None:
+        result["timestamp_ok"] = True
+        current = now or datetime.now(timezone.utc)
+        if current.tzinfo is None or current.utcoffset() is None:
+            current = current.replace(tzinfo=timezone.utc)
+        age_seconds = (current - updated_at).total_seconds()
+        result["age_seconds"] = age_seconds
+        limit = (
+            snapshot_max_age_seconds()
+            if max_age_seconds is None
+            else max(0.0, float(max_age_seconds))
+        )
+        result["fresh"] = (
+            -SNAPSHOT_FUTURE_TOLERANCE_SECONDS
+            <= age_seconds
+            <= limit
+        )
+
+    try:
+        expected_pid = int(pid)
+    except (TypeError, ValueError):
+        expected_pid = None
+    snapshot_pid = snapshot.get("pid")
+    snapshot_ticks = snapshot.get("process_start_ticks")
+    if live_start_ticks is None and expected_pid is not None:
+        live_start_ticks = process_start_ticks(expected_pid)
+    result["process_ok"] = bool(
+        expected_pid is not None
+        and isinstance(snapshot_pid, int)
+        and not isinstance(snapshot_pid, bool)
+        and snapshot_pid == expected_pid
+        and isinstance(snapshot_ticks, int)
+        and not isinstance(snapshot_ticks, bool)
+        and live_start_ticks is not None
+        and snapshot_ticks == int(live_start_ticks)
+    )
+
+    if (
+        live_started_at is None
+        and expected_pid is not None
+        and live_start_ticks is not None
+    ):
+        live_started_at = _process_started_at(
+            expected_pid, live_start_ticks
+        )
+    if live_started_at is not None and updated_at is not None:
+        if (
+            live_started_at.tzinfo is None
+            or live_started_at.utcoffset() is None
+        ):
+            live_started_at = live_started_at.replace(tzinfo=timezone.utc)
+        result["started_ok"] = updated_at >= (
+            live_started_at - timedelta(seconds=1)
+        )
+    return result
 
 
 def schedule_to_data(value):
@@ -67,6 +219,7 @@ def build_beat_snapshot(
     scheduler_class=None,
     pid=None,
     now=None,
+    start_ticks=None,
 ):
     schedule = getattr(scheduler, "_schedule", None)
     if schedule is None:
@@ -88,10 +241,16 @@ def build_beat_snapshot(
         scheduler_class = (
             f"{type(scheduler).__module__}:{type(scheduler).__qualname__}"
         )
+    resolved_pid = os.getpid() if pid is None else int(pid)
+    if start_ticks is None:
+        start_ticks = process_start_ticks(resolved_pid)
     timestamp = now or datetime.now(timezone.utc)
     return {
         "version": 1,
-        "pid": os.getpid() if pid is None else int(pid),
+        "pid": resolved_pid,
+        "process_start_ticks": (
+            int(start_ticks) if start_ticks is not None else None
+        ),
         "scheduler": scheduler_class,
         "updated_at": timestamp.isoformat(),
         "entries": entries,
@@ -104,9 +263,12 @@ def write_beat_snapshot(
     path=None,
     pid=None,
     now=None,
+    start_ticks=None,
 ):
     target = Path(path) if path is not None else snapshot_path()
-    payload = build_beat_snapshot(scheduler, pid=pid, now=now)
+    payload = build_beat_snapshot(
+        scheduler, pid=pid, now=now, start_ticks=start_ticks
+    )
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_name(
         f"{target.name}.{os.getpid()}.tmp"

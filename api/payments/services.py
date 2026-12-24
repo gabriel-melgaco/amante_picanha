@@ -1530,6 +1530,7 @@ def _apply_classification_locked(
             )
             attempt.status = PaymentAttempt.Status.APPROVED
             attempt.approved_at = now
+            attempt.post_approval_next_check_at = now
             attempt.failure_code = f"approved_after_{previous_status}"[:64]
             if order.status == Order.Status.AWAITING_PAYMENT:
                 order.payment_review_required = True
@@ -1569,6 +1570,9 @@ def _apply_classification_locked(
             )
             attempt.status = PaymentAttempt.Status.APPROVED
             attempt.approved_at = attempt.approved_at or now
+            attempt.post_approval_next_check_at = (
+                attempt.post_approval_next_check_at or now
+            )
             attempt.preparing_until = None
             attempt.failure_code = "duplicate_approval"
             attempt.save()
@@ -1584,6 +1588,7 @@ def _apply_classification_locked(
             )
             attempt.status = PaymentAttempt.Status.APPROVED
             attempt.approved_at = now
+            attempt.post_approval_next_check_at = now
             attempt.preparing_until = None
             attempt.failure_code = "approved_after_close"
             attempt.save()
@@ -1617,6 +1622,7 @@ def _apply_classification_locked(
             )
             attempt.status = PaymentAttempt.Status.APPROVED
             attempt.approved_at = now
+            attempt.post_approval_next_check_at = now
             attempt.preparing_until = None
             attempt.failure_code = "approved_after_expiry"
             order.payment_review_required = True
@@ -1644,6 +1650,7 @@ def _apply_classification_locked(
             )
             attempt.status = PaymentAttempt.Status.APPROVED
             attempt.approved_at = now
+            attempt.post_approval_next_check_at = now
             attempt.preparing_until = None
             attempt.failure_code = "paid_stock_unavailable"
             order.payment_review_required = True
@@ -1676,6 +1683,9 @@ def _apply_classification_locked(
         )
         attempt.status = PaymentAttempt.Status.APPROVED
         attempt.approved_at = now
+        # Recording the first due check in the same approval transaction marks
+        # the monitoring obligation, including for attempts that never tick.
+        attempt.post_approval_next_check_at = now
         attempt.preparing_until = None
         attempt.failure_code = ""
         attempt.save()
@@ -3949,6 +3959,8 @@ def _alert_post_approval_window_gaps(
 
     window_delta = timedelta(days=window_days)
     grace_cutoff = window_cutoff - timedelta(seconds=grace_seconds)
+    # The exact grace boundary is still eligible for a final observation;
+    # alert a coverage gap only once the window+grace deadline has passed.
     gap_attempts = list(
         PaymentAttempt.objects.select_related("order")
         .annotate(
@@ -3961,7 +3973,7 @@ def _alert_post_approval_window_gaps(
             status=PaymentAttempt.Status.APPROVED,
             order__status=Order.Status.PAID,
             approved_at__isnull=False,
-            approved_at__lte=grace_cutoff,
+            approved_at__lt=grace_cutoff,
             post_approval_alerted_at__isnull=True,
             post_approval_failures=0,
         )
@@ -3989,7 +4001,7 @@ def _alert_post_approval_window_gaps(
                 or order.status != Order.Status.PAID
                 or locked.post_approval_alerted_at is not None
                 or locked.approved_at is None
-                or locked.approved_at > grace_cutoff
+                or locked.approved_at >= grace_cutoff
                 or locked.post_approval_failures > 0
             ):
                 continue

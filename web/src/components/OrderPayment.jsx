@@ -194,6 +194,19 @@ async function withPaymentClaimLock(lockName, callback) {
   }
 }
 
+function isOlderAttempt(candidate, current) {
+  const candidateRaw = candidate?.created_at || candidate?.updated_at
+  const currentRaw = current?.created_at || current?.updated_at
+  if (typeof candidateRaw !== 'string' || typeof currentRaw !== 'string') {
+    return false
+  }
+  const candidateTime = Date.parse(candidateRaw)
+  const currentTime = Date.parse(currentRaw)
+  return Number.isFinite(candidateTime)
+    && Number.isFinite(currentTime)
+    && candidateTime < currentTime
+}
+
 function isAmbiguousCreateResult(result) {
   if (!result) return true
   if (
@@ -507,6 +520,9 @@ export default function OrderPayment({
   const pendingIntentRef = useRef(null)
   const submitLockRef = useRef(false)
   const attemptSeqRef = useRef(0)
+  const currentAttemptRef = useRef(null)
+  const supersededAttemptIdsRef = useRef(new Set())
+  const orderStatusRef = useRef(order.status)
   const manualRefreshRef = useRef(false)
   const orderId = order.order_id
   const intentKey = intentStorageKey(orderId, user?.id)
@@ -516,6 +532,50 @@ export default function OrderPayment({
     mounted.current = true
     return () => {
       mounted.current = false
+    }
+  }, [])
+
+  useEffect(() => {
+    orderStatusRef.current = order.status
+  }, [order.status])
+
+  useEffect(() => {
+    currentAttemptRef.current = null
+    supersededAttemptIdsRef.current = new Set()
+  }, [orderId])
+
+  const isValidAttemptIdentity = useCallback(candidate => Boolean(
+    candidate
+    && typeof candidate.attempt_id === 'string'
+    && String(candidate.order_id) === String(orderId),
+  ), [orderId])
+
+  const isAttemptCurrent = useCallback(attemptId => {
+    const current = currentAttemptRef.current
+    return Boolean(
+      mounted.current
+      && orderStatusRef.current === 'awaiting_payment'
+      && attemptId
+      && current
+      && current.attempt_id === attemptId
+      && String(current.order_id) === String(orderId)
+      && !supersededAttemptIdsRef.current.has(attemptId),
+    )
+  }, [orderId])
+
+  const commitAttempt = useCallback(next => {
+    const previous = currentAttemptRef.current
+    if (
+      previous?.attempt_id
+      && next?.attempt_id
+      && previous.attempt_id !== next.attempt_id
+    ) {
+      supersededAttemptIdsRef.current.add(previous.attempt_id)
+    }
+    currentAttemptRef.current = next ?? null
+    if (mounted.current) {
+      setAttempt(next ?? null)
+      setAttemptLoading(false)
     }
   }, [])
 
@@ -597,10 +657,16 @@ export default function OrderPayment({
 
   const requestAttemptDetail = useCallback(async (
     attemptId,
-    { signal, showErrors = false, isCurrent, apply = true } = {},
+    {
+      signal,
+      showErrors = false,
+      isCurrent,
+      apply = true,
+      trackSequence = true,
+    } = {},
   ) => {
     if (!attemptId) return undefined
-    const seq = ++attemptSeqRef.current
+    const seq = trackSequence ? ++attemptSeqRef.current : null
     let result
     try {
       result = await fetchPaymentAttempt(orderId, attemptId, { signal })
@@ -608,7 +674,17 @@ export default function OrderPayment({
       result = { kind: 'network', status: 0 }
     }
     if (!mounted.current || signal?.aborted) return undefined
-    if (seq !== attemptSeqRef.current) return undefined
+    if (seq !== null && seq !== attemptSeqRef.current) return undefined
+    if (
+      result?.kind === 'ok'
+      && (
+        !result.attempt
+        || result.attempt.attempt_id !== attemptId
+        || String(result.attempt.order_id) !== String(orderId)
+      )
+    ) {
+      return undefined
+    }
     if (isCurrent) {
       let current = false
       try {
@@ -619,8 +695,9 @@ export default function OrderPayment({
       if (!current) return undefined
     }
     if (!apply) return result
+    if (!isAttemptCurrent(attemptId)) return undefined
     if (result.kind === 'ok') {
-      setAttempt(result.attempt)
+      commitAttempt(result.attempt)
       if (result.attempt.status === 'approved') {
         onOrderRefresh?.()
       } else if (result.attempt.status === 'declined') {
@@ -632,7 +709,12 @@ export default function OrderPayment({
       setActionError(paymentErrorMessage(result))
     }
     return null
-  }, [orderId, onOrderRefresh])
+  }, [
+    orderId,
+    onOrderRefresh,
+    commitAttempt,
+    isAttemptCurrent,
+  ])
 
   async function recoverPendingIntent() {
     if (recoveryChecking) return
@@ -720,6 +802,13 @@ export default function OrderPayment({
           continue
         }
         if (recovery.attempt) {
+          if (!isValidAttemptIdentity(recovery.attempt)) {
+            setRecoveryMessage(
+              'Não foi possível confirmar a operação original. Não gere outra cobrança; consulte novamente.',
+            )
+            return
+          }
+          const foundAttemptId = recovery.attempt.attempt_id
           const found = {
             ...recovery.attempt,
             pix: null,
@@ -727,7 +816,7 @@ export default function OrderPayment({
             sync_error: '',
           }
           const detailResult = await requestAttemptDetail(
-            recovery.attempt.attempt_id,
+            foundAttemptId,
             {
               apply: false,
               isCurrent: () => isOperationActive(target),
@@ -736,15 +825,16 @@ export default function OrderPayment({
           if (!mounted.current) return
           if (!isOperationActive(target)) return
           if (detailResult === undefined) return
+          if (supersededAttemptIdsRef.current.has(foundAttemptId)) return
           clearPendingIntent(target)
           setActionError('')
           if (detailResult.kind === 'ok') {
-            setAttempt(detailResult.attempt)
+            commitAttempt(detailResult.attempt)
             if (detailResult.attempt.status === 'declined') {
               setBrickEpoch(value => value + 1)
             }
           } else {
-            setAttempt(found)
+            commitAttempt(found)
           }
           onOrderRefresh?.()
           return
@@ -862,17 +952,79 @@ export default function OrderPayment({
   ])
 
   useEffect(() => {
-    if (order.status !== 'awaiting_payment' || !order.payment?.attempt_id) {
-      setAttempt(null)
+    if (order.status !== 'awaiting_payment') {
       setAttemptLoading(false)
       return undefined
     }
+    const payment = order.payment
+    const attemptId = payment?.attempt_id
+    if (!attemptId) {
+      // A stale order snapshot without payment must not clear a recovered attempt.
+      if (!currentAttemptRef.current && mounted.current) {
+        setAttempt(null)
+        setAttemptLoading(false)
+      }
+      return undefined
+    }
+    if (String(payment.order_id) !== String(orderId)) {
+      return undefined
+    }
     const controller = new AbortController()
+    const current = currentAttemptRef.current
+    const sameAttempt = Boolean(
+      current && current.attempt_id === attemptId,
+    )
+    const currentActive = Boolean(
+      current && ACTIVE_ATTEMPT_STATUSES.has(current.status),
+    )
+    const pendingActive = Boolean(
+      readActiveStoredIntent(intentKey) || pendingIntentRef.current,
+    )
+    const superseded = supersededAttemptIdsRef.current.has(attemptId)
+    const conflictsWithCurrent = Boolean(current && !sameAttempt)
+    const staleSnapshot = Boolean(
+      superseded
+      || (conflictsWithCurrent && (
+        currentActive
+        || pendingActive
+        || isOlderAttempt(payment, current)
+      ))
+      || (!current && pendingActive),
+    )
+    if (staleSnapshot) {
+      if (
+        conflictsWithCurrent
+        && (
+          !ACTIVE_ATTEMPT_STATUSES.has(payment.status)
+          || isOlderAttempt(payment, current)
+        )
+      ) {
+        supersededAttemptIdsRef.current.add(attemptId)
+      }
+      void requestAttemptDetail(attemptId, {
+        signal: controller.signal,
+        apply: false,
+        trackSequence: false,
+        isCurrent: () => false,
+      })
+      return () => controller.abort()
+    }
+    if (!sameAttempt) {
+      if (current) {
+        supersededAttemptIdsRef.current.add(current.attempt_id)
+      }
+      currentAttemptRef.current = payment
+    }
     setAttemptLoading(true)
-    requestAttemptDetail(order.payment.attempt_id, {
+    requestAttemptDetail(attemptId, {
       signal: controller.signal,
+      isCurrent: () => isAttemptCurrent(attemptId),
     }).finally(() => {
-      if (mounted.current && !controller.signal.aborted) {
+      if (
+        mounted.current
+        && !controller.signal.aborted
+        && currentAttemptRef.current?.attempt_id === attemptId
+      ) {
         setAttemptLoading(false)
       }
     })
@@ -880,8 +1032,10 @@ export default function OrderPayment({
   }, [
     orderId,
     order.status,
-    order.payment?.attempt_id,
+    order.payment,
+    intentKey,
     requestAttemptDetail,
+    isAttemptCurrent,
   ])
 
   const shouldPoll = Boolean(
@@ -905,7 +1059,9 @@ export default function OrderPayment({
       if (isHidden()) return
       inFlight = true
       try {
-        await requestAttemptDetail(attempt.attempt_id)
+        await requestAttemptDetail(attempt.attempt_id, {
+          isCurrent: () => isAttemptCurrent(attempt.attempt_id),
+        })
       } finally {
         inFlight = false
       }
@@ -924,14 +1080,28 @@ export default function OrderPayment({
         document.removeEventListener('visibilitychange', handleVisibility)
       }
     }
-  }, [shouldPoll, attempt?.attempt_id, requestAttemptDetail])
+  }, [
+    shouldPoll,
+    attempt?.attempt_id,
+    requestAttemptDetail,
+    isAttemptCurrent,
+  ])
 
   async function refreshAttempt(attemptId = attempt?.attempt_id) {
-    if (!attemptId || manualRefreshRef.current) return null
+    if (
+      !attemptId
+      || manualRefreshRef.current
+      || !isAttemptCurrent(attemptId)
+    ) {
+      return null
+    }
     manualRefreshRef.current = true
     setSyncing(true)
     try {
-      return await requestAttemptDetail(attemptId, { showErrors: true })
+      return await requestAttemptDetail(attemptId, {
+        showErrors: true,
+        isCurrent: () => isAttemptCurrent(attemptId),
+      })
     } finally {
       manualRefreshRef.current = false
       if (mounted.current) setSyncing(false)
@@ -940,13 +1110,25 @@ export default function OrderPayment({
 
   async function applyAttemptResult(result, fallbackAttempt = null) {
     if (result.kind === 'ok') {
+      if (!isValidAttemptIdentity(result.attempt)) {
+        setActionError(paymentErrorMessage({ kind: 'invalid_response' }))
+        return
+      }
       setActionError('')
       setNotice('')
-      setAttempt(result.attempt)
-      const detailAttempt = await requestAttemptDetail(result.attempt.attempt_id)
+      commitAttempt(result.attempt)
+      const attemptId = result.attempt.attempt_id
+      const detailAttempt = await requestAttemptDetail(attemptId, {
+        isCurrent: () => isAttemptCurrent(attemptId),
+      })
       if (!mounted.current) return
-      if (detailAttempt === null && fallbackAttempt) {
-        setAttempt(fallbackAttempt)
+      if (
+        detailAttempt === null
+        && fallbackAttempt
+        && isValidAttemptIdentity(fallbackAttempt)
+        && isAttemptCurrent(attemptId)
+      ) {
+        commitAttempt(fallbackAttempt)
       }
       return
     }
@@ -968,12 +1150,30 @@ export default function OrderPayment({
       (result.kind === 'in_progress' || result.kind === 'review_required')
       && result.attempt
     ) {
-      setAttempt(fallbackAttempt ?? result.attempt)
-      const detailAttempt = await requestAttemptDetail(result.attempt.attempt_id)
-      if (!detailAttempt && fallbackAttempt && mounted.current) {
-        setAttempt(fallbackAttempt)
+      if (!isValidAttemptIdentity(result.attempt)) {
+        setActionError(paymentErrorMessage(result))
+        return
       }
-      setActionError(paymentErrorMessage(result))
+      const candidate = fallbackAttempt && isValidAttemptIdentity(fallbackAttempt)
+        ? fallbackAttempt
+        : result.attempt
+      commitAttempt(candidate)
+      const attemptId = result.attempt.attempt_id
+      const detailAttempt = await requestAttemptDetail(attemptId, {
+        isCurrent: () => isAttemptCurrent(attemptId),
+      })
+      if (!mounted.current) return
+      if (
+        !detailAttempt
+        && fallbackAttempt
+        && isValidAttemptIdentity(fallbackAttempt)
+        && isAttemptCurrent(attemptId)
+      ) {
+        commitAttempt(fallbackAttempt)
+      }
+      if (isAttemptCurrent(attemptId)) {
+        setActionError(paymentErrorMessage(result))
+      }
       return
     }
     setActionError(paymentErrorMessage(result))
