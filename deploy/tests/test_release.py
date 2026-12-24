@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import re
 import stat
 import sys
 import tempfile
@@ -15,6 +16,11 @@ sys.path.insert(0, str(ROOT))
 from deploy.release import (  # noqa: E402
     CLIENTS_MIGRATIONS,
     EXPECTED_SCHEMA,
+    PAYMENT_BEAT_TASKS,
+    PAYMENT_WORKER_TASKS,
+    PUBLISH_ORDER,
+    ROLLBACK_ORDER,
+    RUNTIME_SERVICES,
     Config,
     Release,
     Result,
@@ -73,11 +79,51 @@ class FakeDocker:
     def __init__(self, sha=SHA):
         self.sha = sha
         self.calls = []
-        self.api_container = "api_old"
-        self.web_container = "web_old"
         self.probe_direct = "ok"
         self.probe_web_clients = "ok"
         self.up_calls = []
+        self.services = list(RUNTIME_SERVICES)
+        self.containers = {
+            "api": "api_old",
+            "web": "web_old",
+            "celery-worker": "worker_old",
+            "celery-beat": "beat_old",
+            "db": "dbcid",
+        }
+        self.container_services = {
+            "api_old": "api",
+            "web_old": "web",
+            "worker_old": "celery-worker",
+            "beat_old": "celery-beat",
+        }
+        self.new_image_ids = {
+            "api": "sha256:apinew",
+            "web": "sha256:webnew",
+        }
+        self.old_image_ids = {
+            "api": "sha256:apiold",
+            "web": "sha256:webold",
+            "celery-worker": "sha256:workerold",
+            "celery-beat": "sha256:beatold",
+        }
+        self.service_images = dict(self.old_image_ids)
+        self.tags = {
+            "amante-picanha-api:local": self.old_image_ids["api"],
+            "amante-picanha-web:local": self.old_image_ids["web"],
+        }
+        self.up_counts = {service: 0 for service in self.services}
+        self.stale_services = set()
+        self.fail_up_counts = {}
+        self.worker_ping_failing = False
+        self.worker_registered_failing = False
+        self.missing_worker_tasks = set()
+        self.beat_health_failing = False
+        self.beat_schedule_failing = False
+        self.missing_beat_tasks = set()
+        self.unscheduled_beat_tasks = set()
+        self.beat_scheduler = (
+            "django_celery_beat.schedulers:DatabaseScheduler"
+        )
 
     def run(self, argv, *, env=None, stdout=None, stdin=None, timeout=None):
         return self(argv, env=env, stdout=stdout, stdin=stdin, timeout=timeout)
@@ -104,56 +150,97 @@ class FakeDocker:
             return self.docker(argv)
         return Result(1, b"", b"unexpected executable")
 
+    def image_for_tag(self, tag):
+        if tag in self.tags:
+            return self.tags[tag]
+        if tag.startswith("sha256:"):
+            return tag
+        return None
+
+    def revision_for_image(self, image_id):
+        if image_id in self.new_image_ids.values():
+            return self.sha
+        return "b" * 40
+
     def docker(self, argv):
         if argv[1] == "version":
             return Result(0, b"29.0.0\n")
         if argv[1:3] in (["volume", "inspect"], ["network", "inspect"]):
             return Result(0, b"[]")
         if argv[1] == "tag":
+            source = self.image_for_tag(argv[2])
+            if source is None:
+                return Result(1, b"", b"unknown source image")
+            self.tags[argv[3]] = source
             return Result(0, b"")
         if argv[1:3] == ["image", "inspect"]:
             fmt = argv[4]
             tag = argv[-1]
-            service = "api" if "-api:" in tag else "web"
-            identifier = f"sha256:{service}new"
+            identifier = self.image_for_tag(tag)
+            if identifier is None:
+                return Result(1, b"", b"No such image")
             if "Config.Labels" in fmt:
-                return Result(0, f"{identifier}|{self.sha}\n".encode())
+                return Result(
+                    0,
+                    f"{identifier}|{self.revision_for_image(identifier)}\n".encode(),
+                )
             return Result(0, (identifier + "\n").encode())
         if argv[1] == "inspect":
             fmt = argv[3]
             container = argv[-1]
+            service = self.container_services.get(container)
+            if service is None:
+                return Result(1, b"", b"No such container")
+            image_id = self.service_images[service]
             if ".Config.Image" in fmt:
-                service = "api" if container.startswith("api") else "web"
+                image_name = (
+                    f"amante-picanha-{RUNTIME_SERVICES[service]}:local"
+                )
                 return Result(
                     0,
-                    f"sha256:{service}old|amante-picanha-{service}:local|running\n".encode(),
+                    f"{image_id}|{image_name}|running\n".encode(),
                 )
-            service = "api" if container.startswith("api") else "web"
-            return Result(
-                0,
-                f"running|{self.sha}|sha256:{service}new\n".encode(),
-            )
+            if "org.opencontainers.image.revision" in fmt:
+                revision = self.revision_for_image(image_id)
+                return Result(
+                    0,
+                    f"running|{revision}|{image_id}\n".encode(),
+                )
+            return Result(0, f"running|{self.sha}|{image_id}\n".encode())
         return Result(1, b"", b"unexpected docker command")
 
     def compose(self, rest, stdout):
         if rest[0] == "config":
             return Result(0, b"")
         if rest[0] == "build":
+            self.tags["amante-picanha-api:local"] = self.new_image_ids["api"]
+            self.tags["amante-picanha-web:local"] = self.new_image_ids["web"]
             return Result(0, b"")
         if rest[0] == "ps":
             service = rest[-1]
-            if service == "db":
-                return Result(0, b"dbcid\n")
-            if service == "api":
-                return Result(0, (self.api_container + "\n").encode())
-            return Result(0, (self.web_container + "\n").encode())
+            container = self.containers.get(service)
+            if not container:
+                return Result(0, b"")
+            return Result(0, (container + "\n").encode())
         if rest[0] == "up":
             service = rest[-1]
             self.up_calls.append(service)
-            if service == "api":
-                self.api_container = "api_new"
-            elif service == "web":
-                self.web_container = "web_new"
+            self.up_counts[service] = self.up_counts.get(service, 0) + 1
+            if self.up_counts[service] in self.fail_up_counts.get(service, set()):
+                return Result(
+                    1, b"", f"compose up failed for {service}".encode()
+                )
+            if service in self.services:
+                if service not in self.stale_services:
+                    image_key = RUNTIME_SERVICES[service]
+                    local_tag = f"amante-picanha-{image_key}:local"
+                    image_id = self.tags.get(
+                        local_tag, self.new_image_ids[image_key]
+                    )
+                    self.service_images[service] = image_id
+                container_id = f"{service}_{self.up_counts[service]}"
+                self.containers[service] = container_id
+                self.container_services[container_id] = service
             return Result(0, b"")
         if rest[0] == "exec":
             return self.exec_command(rest, stdout)
@@ -197,6 +284,53 @@ class FakeDocker:
                 url = args[-1]
                 return Result(0, self.probe_output(url))
             return Result(1, b"", b"unexpected api exec")
+        if service == "celery-worker":
+            args = rest[rest.index("celery-worker") + 1 :]
+            if "inspect" in args and "ping" in args:
+                if self.worker_ping_failing:
+                    return Result(1, b"", b"Error: No nodes replied")
+                return Result(0, b"->  celery@worker: OK\n    pong\n")
+            if "inspect" in args and "registered" in args:
+                if self.worker_registered_failing:
+                    return Result(1, b"", b"Error: No nodes replied")
+                tasks = [
+                    name
+                    for name in PAYMENT_WORKER_TASKS
+                    if name not in self.missing_worker_tasks
+                ]
+                body = "->  celery@worker: OK\n" + "".join(
+                    f"    {name}\n" for name in tasks
+                )
+                return Result(0, body.encode())
+            return Result(1, b"", b"unexpected worker exec")
+        if service == "celery-beat":
+            args = rest[rest.index("celery-beat") + 1 :]
+            if args[0] == "sh" and "kill -0" in args[-1]:
+                if self.beat_health_failing:
+                    return Result(1, b"", b"process not running")
+                return Result(0, b"")
+            if args[0] == "python" and "PeriodicTask" in args[-1]:
+                if self.beat_schedule_failing:
+                    return Result(1, b"", b"cannot inspect schedule")
+                expected = sorted(
+                    task
+                    for task in PAYMENT_BEAT_TASKS
+                    if task not in self.missing_beat_tasks
+                )
+                scheduled = sorted(
+                    task
+                    for task in expected
+                    if task not in self.unscheduled_beat_tasks
+                )
+                return Result(
+                    0,
+                    (
+                        f"SCHEDULER={self.beat_scheduler}\n"
+                        f"EXPECTED={','.join(expected)}\n"
+                        f"SCHEDULED={','.join(scheduled)}\n"
+                    ).encode(),
+                )
+            return Result(1, b"", b"unexpected beat exec")
         return Result(1, b"", b"unexpected exec service")
 
     def probe_output(self, url):
@@ -554,6 +688,281 @@ class ReleaseTests(unittest.TestCase):
             backups = sorted((root / "backups").glob("*.dump"))
             self.assertEqual(len(backups), 2)
             self.assertEqual(len({path.name for path in backups}), 2)
+
+    def test_success_publishes_api_worker_beat_web_in_order_and_records_service_state(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            release, fake, root = self.make_release(tmp)
+            code, output, errors = self.run_release(release)
+
+            self.assertEqual(code, 0, errors)
+            self.assertIn("worker ready", output)
+            self.assertIn("beat ready", output)
+            self.assertEqual(fake.up_calls, list(PUBLISH_ORDER))
+            joined = [" ".join(call) for call in fake.calls]
+            for service in ("db", "redis", "minio", "cloudflared"):
+                self.assertFalse(
+                    any(
+                        f" up " in item and item.endswith(service)
+                        for item in joined
+                    ),
+                    f"{service} must not be recreated",
+                )
+            rollback_tags = [
+                call[-1]
+                for call in fake.calls
+                if len(call) > 3
+                and call[0].endswith("docker")
+                and call[1] == "tag"
+                and ":rollback-" in call[-1]
+            ]
+            self.assertEqual(len(rollback_tags), 4)
+            for service in RUNTIME_SERVICES:
+                self.assertTrue(
+                    any(f":rollback-{service}-" in tag for tag in rollback_tags),
+                    rollback_tags,
+                )
+
+            state = json.loads((root / "state" / "state.json").read_text())
+            self.assertEqual(set(state["runtime_services"]), set(RUNTIME_SERVICES))
+            self.assertEqual(
+                set(state["previous_images"]), set(RUNTIME_SERVICES)
+            )
+            for service in ("celery-worker", "celery-beat"):
+                self.assertEqual(
+                    state["runtime_services"][service]["image_id"],
+                    state["images"]["api"]["id"],
+                )
+                self.assertEqual(
+                    state["previous_images"][service]["image_id"],
+                    fake.old_image_ids[service],
+                )
+            self.assertEqual(
+                state["previous_images"]["celery-worker"]["image_id"],
+                fake.old_image_ids["celery-worker"],
+            )
+            self.assertEqual(state["worker_tasks"], list(PAYMENT_WORKER_TASKS))
+            self.assertEqual(state["beat_tasks"], list(PAYMENT_BEAT_TASKS))
+
+    def test_stale_worker_image_fails_and_rolls_back_api_and_worker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = FakeDocker()
+            fake.stale_services.add("celery-worker")
+            release, fake, root = self.make_release(tmp, fake=fake)
+            code, output, errors = self.run_release(release)
+
+            self.assertEqual(code, 1)
+            self.assertIn("stage=worker-readiness", errors)
+            self.assertNotIn("web", fake.up_calls)
+            self.assertFalse((root / "state" / "state.json").exists())
+            failure = json.loads(
+                (root / "state" / "last-failure.json").read_text()
+            )
+            self.assertEqual(failure["stage"], "worker-readiness")
+            self.assertEqual(failure["migration"], "completed")
+            self.assertIn("api", failure["services_replaced"])
+            self.assertIn("celery-worker", failure["services_replaced"])
+            self.assertIn("api", failure["services_rolled_back"])
+            self.assertEqual(failure["image_rollback"], "completed")
+            self.assertFalse(failure["api_replaced"])
+            self.assertEqual(fake.service_images["api"], fake.old_image_ids["api"])
+            self.assertEqual(
+                fake.service_images["celery-worker"],
+                fake.old_image_ids["celery-worker"],
+            )
+            self.assertIn("database migrations are not reverted", errors)
+
+    def test_beat_schedule_missing_payment_tasks_fails_and_rolls_back_three_services(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = FakeDocker()
+            fake.unscheduled_beat_tasks.add(PAYMENT_BEAT_TASKS[0])
+            release, fake, root = self.make_release(tmp, fake=fake)
+            code, output, errors = self.run_release(release)
+
+            self.assertEqual(code, 1)
+            self.assertIn("stage=beat-readiness", errors)
+            self.assertIn("effective beat schedule is missing payments tasks", errors)
+            self.assertNotIn("web", fake.up_calls)
+            last_ups = [
+                call[-1]
+                for call in fake.calls
+                if " up " in " ".join(call)
+                and "up -d --no-deps --force-recreate" in " ".join(call)
+            ]
+            self.assertEqual(
+                fake.up_calls,
+                list(PUBLISH_ORDER[:3]) + list(ROLLBACK_ORDER[1:]),
+            )
+            self.assertEqual(fake.service_images["api"], fake.old_image_ids["api"])
+            self.assertEqual(
+                fake.service_images["celery-worker"],
+                fake.old_image_ids["celery-worker"],
+            )
+            self.assertEqual(
+                fake.service_images["celery-beat"],
+                fake.old_image_ids["celery-beat"],
+            )
+            failure = json.loads(
+                (root / "state" / "last-failure.json").read_text()
+            )
+            self.assertEqual(failure["services_rolled_back"], [
+                "api",
+                "celery-beat",
+                "celery-worker",
+            ])
+            self.assertTrue(last_ups)
+
+    def test_stale_beat_image_fails_and_rolls_back_api_worker_and_beat(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = FakeDocker()
+            fake.stale_services.add("celery-beat")
+            release, fake, root = self.make_release(tmp, fake=fake)
+            code, output, errors = self.run_release(release)
+
+            self.assertEqual(code, 1)
+            self.assertIn("stage=beat-readiness", errors)
+            self.assertNotIn("web", fake.up_calls)
+            self.assertEqual(
+                fake.service_images["celery-beat"],
+                fake.old_image_ids["celery-beat"],
+            )
+            failure = json.loads(
+                (root / "state" / "last-failure.json").read_text()
+            )
+            self.assertEqual(failure["stage"], "beat-readiness")
+            self.assertEqual(failure["migration"], "completed")
+            self.assertEqual(failure["image_rollback"], "completed")
+            self.assertEqual(failure["services_rolled_back"], [
+                "api",
+                "celery-beat",
+                "celery-worker",
+            ])
+
+    def test_worker_and_beat_healthcheck_failures_block_publication(self):
+        for failure_kind in (
+            "worker_ping",
+            "worker_registered",
+            "beat_health",
+        ):
+            with self.subTest(failure_kind=failure_kind):
+                with tempfile.TemporaryDirectory() as tmp:
+                    fake = FakeDocker()
+                    if failure_kind == "worker_ping":
+                        fake.worker_ping_failing = True
+                        expected_stage = "worker-readiness"
+                    elif failure_kind == "worker_registered":
+                        fake.worker_registered_failing = True
+                        expected_stage = "worker-readiness"
+                    else:
+                        fake.beat_health_failing = True
+                        expected_stage = "beat-readiness"
+                    release, fake, root = self.make_release(tmp, fake=fake)
+                    code, output, errors = self.run_release(release)
+
+                    self.assertEqual(code, 1)
+                    self.assertIn(f"stage={expected_stage}", errors)
+                    self.assertNotIn("web", fake.up_calls)
+                    self.assertFalse((root / "state" / "state.json").exists())
+                    failure = json.loads(
+                        (root / "state" / "last-failure.json").read_text()
+                    )
+                    self.assertEqual(failure["stage"], expected_stage)
+                    self.assertEqual(failure["migration"], "completed")
+                    self.assertEqual(failure["image_rollback"], "completed")
+
+    def test_partial_rollback_failure_is_reported_separately_from_applied_migrations(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = FakeDocker()
+            fake.beat_health_failing = True
+            fake.fail_up_counts["api"] = {2}
+            release, fake, root = self.make_release(tmp, fake=fake)
+            code, output, errors = self.run_release(release)
+
+            self.assertEqual(code, 1)
+            self.assertIn("release state: migration=completed", errors)
+            self.assertIn("image rollback:", errors)
+            self.assertIn("database migrations are not reverted", errors)
+            failure = json.loads(
+                (root / "state" / "last-failure.json").read_text()
+            )
+            self.assertEqual(failure["migration"], "completed")
+            self.assertEqual(failure["image_rollback"], "partial")
+            self.assertEqual(failure["services_rolled_back"], [
+                "celery-beat",
+                "celery-worker",
+            ])
+            self.assertIn("api", failure["rollback_failed"])
+            self.assertTrue(failure["api_replaced"])
+            self.assertEqual(fake.service_images["api"], fake.new_image_ids["api"])
+            self.assertEqual(
+                fake.service_images["celery-worker"],
+                fake.old_image_ids["celery-worker"],
+            )
+            self.assertEqual(
+                fake.service_images["celery-beat"],
+                fake.old_image_ids["celery-beat"],
+            )
+
+    def test_same_revision_release_is_idempotent_and_still_updates_worker_and_beat(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            first, fake, root = self.make_release(tmp, run_id="run-1")
+            code, _, errors = self.run_release(first)
+            self.assertEqual(code, 0, errors)
+            second, fake2, _ = self.make_release(tmp, run_id="run-2")
+            code2, _, errors2 = self.run_release(second)
+            self.assertEqual(code2, 0, errors2)
+            self.assertEqual(fake.up_calls, list(PUBLISH_ORDER))
+            self.assertEqual(fake2.up_calls, list(PUBLISH_ORDER))
+            backups = sorted((root / "backups").glob("*.dump"))
+            self.assertEqual(len(backups), 2)
+            self.assertEqual(
+                len({path.name for path in backups}),
+                2,
+            )
+            state = json.loads((root / "state" / "state.json").read_text())
+            self.assertEqual(state["run_id"], "run-2")
+            self.assertEqual(
+                set(state["runtime_services"]), set(RUNTIME_SERVICES)
+            )
+
+    def test_real_compose_exposes_worker_and_beat_with_shared_api_image_and_healthchecks(self):
+        compose = (ROOT / "compose.yaml").read_text(encoding="utf-8")
+        self.assertIn("x-api-common:", compose)
+        self.assertIn("image: amante-picanha-api:local", compose)
+        for service in ("api", "celery-worker", "celery-beat"):
+            match = re.search(
+                rf"^  {service}:\n(?P<body>(?:    .*\n|\n)+)",
+                compose,
+                re.M,
+            )
+            self.assertIsNotNone(match, service)
+            self.assertIn("<<: *api-common", match.group("body"))
+            self.assertIn("healthcheck:", match.group("body"))
+        worker = re.search(
+            r"^  celery-worker:\n(?P<body>(?:    .*\n|\n)+)",
+            compose,
+            re.M,
+        ).group("body")
+        beat = re.search(
+            r"^  celery-beat:\n(?P<body>(?:    .*\n|\n)+)",
+            compose,
+            re.M,
+        ).group("body")
+        self.assertIn('"worker"', worker)
+        self.assertIn('"beat"', beat)
+        self.assertIn(
+            "django_celery_beat.schedulers:DatabaseScheduler", beat
+        )
+        tasks_text = (ROOT / "api" / "payments" / "tasks.py").read_text(
+            encoding="utf-8"
+        )
+        settings_text = (ROOT / "api" / "config" / "settings.py").read_text(
+            encoding="utf-8"
+        )
+        for task in PAYMENT_WORKER_TASKS:
+            self.assertIn(task, tasks_text)
+        for task in PAYMENT_BEAT_TASKS:
+            self.assertIn(task, settings_text)
+            self.assertIn(task, tasks_text)
 
     def test_disabled_auth_flag_is_accepted_as_json_503(self):
         class Disabled(FakeDocker):

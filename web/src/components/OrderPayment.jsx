@@ -24,23 +24,28 @@ const BLOCKED_MESSAGES = {
 }
 
 const PENDING_INTENT_PREFIX = 'amante:payment-intent:'
+const PENDING_INTENT_JOURNAL_SEPARATOR = ':'
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
 function intentStorageKey(orderId, userId) {
   return `${PENDING_INTENT_PREFIX}${userId ?? 'anonymous'}:${orderId}`
 }
 
-function readStoredIntent(key) {
-  if (typeof window === 'undefined' || !window.localStorage) return null
+function journalStorageKey(key, operationId) {
+  return `${key}${PENDING_INTENT_JOURNAL_SEPARATOR}${operationId}`
+}
+
+function parseStoredIntent(raw) {
+  if (!raw) return null
   try {
-    const raw = window.localStorage.getItem(key)
-    if (!raw) return null
     const parsed = JSON.parse(raw)
     if (
       !parsed
       || typeof parsed !== 'object'
       || typeof parsed.operation_id !== 'string'
       || !UUID_PATTERN.test(parsed.operation_id)
+      || typeof parsed.order_id !== 'string'
+      || !parsed.order_id
       || !['pix', 'card'].includes(parsed.method)
     ) {
       return null
@@ -51,35 +56,141 @@ function readStoredIntent(key) {
   }
 }
 
+function serializeStoredIntent(intent) {
+  // Only the idempotent operation identity is stored; card tokens, PAN,
+  // CVV, Device ID and payer data never reach browser storage.
+  return JSON.stringify({
+    version: 1,
+    order_id: intent.order_id,
+    operation_id: intent.operation_id,
+    method: intent.method,
+    installments: intent.installments,
+    settings_version: intent.settings_version,
+    base_attempt_id: intent.base_attempt_id ?? '',
+    created_at: intent.created_at,
+  })
+}
+
+function readStoredIntent(key) {
+  if (typeof window === 'undefined' || !window.localStorage) return null
+  try {
+    return parseStoredIntent(window.localStorage.getItem(key))
+  } catch {
+    return null
+  }
+}
+
+function readStoredIntents(key) {
+  if (typeof window === 'undefined' || !window.localStorage) return []
+  const intents = new Map()
+  const main = readStoredIntent(key)
+  if (main) intents.set(main.operation_id, main)
+  try {
+    const prefix = `${key}${PENDING_INTENT_JOURNAL_SEPARATOR}`
+    for (let index = 0; index < window.localStorage.length; index += 1) {
+      const storageKey = window.localStorage.key(index)
+      if (!storageKey || !storageKey.startsWith(prefix)) continue
+      const parsed = parseStoredIntent(window.localStorage.getItem(storageKey))
+      if (!parsed) continue
+      if (storageKey !== journalStorageKey(key, parsed.operation_id)) continue
+      intents.set(parsed.operation_id, parsed)
+    }
+  } catch {
+    return main ? [main] : []
+  }
+  return [...intents.values()].sort((left, right) => (
+    (Number(left.created_at) || 0) - (Number(right.created_at) || 0)
+    || left.operation_id.localeCompare(right.operation_id)
+  ))
+}
+
+function readActiveStoredIntent(key) {
+  const main = readStoredIntent(key)
+  if (main) return main
+  const all = readStoredIntents(key)
+  return all.length > 0 ? all[all.length - 1] : null
+}
+
 function writeStoredIntent(key, intent) {
   if (typeof window === 'undefined' || !window.localStorage) return
   try {
-    // Only the idempotent operation identity is stored; card tokens, PAN,
-    // CVV and Device ID never reach browser storage.
+    const serialized = serializeStoredIntent(intent)
     window.localStorage.setItem(
-      key,
-      JSON.stringify({
-        version: 1,
-        order_id: intent.order_id,
-        operation_id: intent.operation_id,
-        method: intent.method,
-        installments: intent.installments,
-        settings_version: intent.settings_version,
-        base_attempt_id: intent.base_attempt_id ?? '',
-        created_at: intent.created_at,
-      }),
+      journalStorageKey(key, intent.operation_id),
+      serialized,
     )
+    const existing = readStoredIntent(key)
+    if (!existing || existing.operation_id === intent.operation_id) {
+      window.localStorage.setItem(key, serialized)
+    }
   } catch {
     // Storage can be unavailable in private contexts; backend still blocks.
   }
 }
 
-function clearStoredIntent(key) {
+function clearStoredIntent(key, intent) {
+  if (
+    typeof window === 'undefined'
+    || !window.localStorage
+    || !intent
+    || typeof intent.operation_id !== 'string'
+  ) {
+    return
+  }
+  try {
+    window.localStorage.removeItem(
+      journalStorageKey(key, intent.operation_id),
+    )
+    const current = parseStoredIntent(window.localStorage.getItem(key))
+    if (
+      current
+      && current.operation_id === intent.operation_id
+      && current.order_id === intent.order_id
+    ) {
+      window.localStorage.removeItem(key)
+      const remaining = readStoredIntents(key).filter(
+        item => item.operation_id !== intent.operation_id,
+      )
+      if (remaining.length > 0) {
+        window.localStorage.setItem(
+          key,
+          serializeStoredIntent(remaining[remaining.length - 1]),
+        )
+      }
+    }
+  } catch {
+    // Ignore storage cleanup failures; the server remains authoritative.
+  }
+}
+
+function clearAllStoredIntents(key) {
   if (typeof window === 'undefined' || !window.localStorage) return
   try {
     window.localStorage.removeItem(key)
+    const prefix = `${key}${PENDING_INTENT_JOURNAL_SEPARATOR}`
+    const keys = []
+    for (let index = 0; index < window.localStorage.length; index += 1) {
+      const storageKey = window.localStorage.key(index)
+      if (storageKey && storageKey.startsWith(prefix)) keys.push(storageKey)
+    }
+    for (const storageKey of keys) window.localStorage.removeItem(storageKey)
   } catch {
     // Ignore storage cleanup failures; the server remains authoritative.
+  }
+}
+
+async function withPaymentClaimLock(lockName, callback) {
+  const locks = typeof navigator !== 'undefined' ? navigator.locks : null
+  if (!locks || typeof locks.request !== 'function') return callback()
+  let started = false
+  try {
+    return await locks.request(lockName, async () => {
+      started = true
+      return callback()
+    })
+  } catch (error) {
+    if (!started) return callback()
+    throw error
   }
 }
 
@@ -408,14 +519,25 @@ export default function OrderPayment({
     }
   }, [])
 
-  const clearPendingIntent = useCallback(() => {
+  const clearPendingIntent = useCallback(target => {
+    if (target) {
+      if (String(target.order_id) !== String(orderId)) return
+      clearStoredIntent(intentKey, target)
+      const next = readActiveStoredIntent(intentKey)
+      pendingIntentRef.current = next
+      if (mounted.current) {
+        setPendingIntent(next)
+        if (!next) setRecoveryMessage('')
+      }
+      return
+    }
     pendingIntentRef.current = null
-    clearStoredIntent(intentKey)
+    clearAllStoredIntents(intentKey)
     if (mounted.current) {
       setPendingIntent(null)
       setRecoveryMessage('')
     }
-  }, [intentKey])
+  }, [intentKey, orderId])
 
   const persistPendingIntent = useCallback(intent => {
     pendingIntentRef.current = intent
@@ -428,7 +550,7 @@ export default function OrderPayment({
       clearPendingIntent()
       return
     }
-    const stored = readStoredIntent(intentKey)
+    const stored = readActiveStoredIntent(intentKey)
     if (
       stored
       && order.payment?.attempt_id
@@ -449,8 +571,14 @@ export default function OrderPayment({
 
   useEffect(() => {
     function handleStorage(event) {
-      if (event.key !== intentKey) return
-      const stored = readStoredIntent(intentKey)
+      if (
+        event.key !== null
+        && event.key !== intentKey
+        && !event.key?.startsWith(`${intentKey}${PENDING_INTENT_JOURNAL_SEPARATOR}`)
+      ) {
+        return
+      }
+      const stored = readActiveStoredIntent(intentKey)
       pendingIntentRef.current = stored
       if (!stored) setRecoveryMessage('')
       if (mounted.current) setPendingIntent(stored)
@@ -490,85 +618,128 @@ export default function OrderPayment({
 
   async function recoverPendingIntent() {
     if (recoveryChecking) return
-    const current = pendingIntentRef.current || readStoredIntent(intentKey)
+    const current = readActiveStoredIntent(intentKey) || pendingIntentRef.current
     if (!current) {
       onOrderRefresh?.()
       return
     }
     pendingIntentRef.current = current
+    setPendingIntent(current)
     setRecoveryChecking(true)
     setRecoveryMessage('')
     try {
-      let result
-      try {
-        result = await recoverPaymentOperation(
-          orderId,
-          current.operation_id,
-        )
-      } catch {
-        result = { kind: 'network', status: 0 }
-      }
-      if (!mounted.current) return
-      if (result.kind !== 'ok') {
-        setRecoveryMessage(
-          result.kind === 'not_found'
-            ? 'Não foi possível localizar esta operação neste pedido. Não gere outra cobrança; atualize o pedido antes de tentar novamente.'
-            : result.kind === 'rate_limited'
-              ? paymentErrorMessage(result)
-              : 'Não foi possível confirmar o estado da operação agora. Não gere outra cobrança; use "Verificar situação" novamente. Se persistir, será necessária revisão financeira.',
-        )
-        return
-      }
-      const { recovery } = result
-      if (
-        recovery.operation_id !== current.operation_id
-        || recovery.order_id !== orderId
-      ) {
-        setRecoveryMessage(
-          'Não foi possível confirmar a operação original. Não gere outra cobrança; consulte novamente.',
-        )
-        return
-      }
-      if (recovery.state === 'absence_confirmed') {
-        clearPendingIntent()
-        setActionError('')
-        setNotice(
-          'A operação anterior foi encerrada sem cobrança registrada. Você pode tentar novamente.',
-        )
-        onOrderRefresh?.()
-        return
-      }
-      if (recovery.state === 'order_not_payable') {
-        clearPendingIntent()
-        setActionError('')
-        onOrderRefresh?.()
-        return
-      }
-      if (recovery.attempt) {
-        const found = {
-          ...recovery.attempt,
-          pix: null,
-          three_ds: null,
-          sync_error: '',
-        }
-        clearPendingIntent()
-        setActionError('')
-        setAttempt(found)
-        const detailAttempt = await requestAttemptDetail(
-          recovery.attempt.attempt_id,
-        )
+      const stored = readStoredIntents(intentKey)
+      const targets = [
+        current,
+        ...stored.filter(
+          item => item.operation_id !== current.operation_id,
+        ),
+      ]
+      for (const target of targets) {
         if (!mounted.current) return
-        if (detailAttempt === null) {
-          setAttempt(found)
+        const activeBefore = (
+          readActiveStoredIntent(intentKey) || pendingIntentRef.current
+        )
+        if (
+          !activeBefore
+          || activeBefore.operation_id !== target.operation_id
+          || activeBefore.order_id !== orderId
+        ) {
+          if (target.operation_id === current.operation_id) return
+          continue
         }
+        let result
+        try {
+          result = await recoverPaymentOperation(
+            orderId,
+            target.operation_id,
+          )
+        } catch {
+          result = { kind: 'network', status: 0 }
+        }
+        if (!mounted.current) return
+        const activeAfter = (
+          readActiveStoredIntent(intentKey) || pendingIntentRef.current
+        )
+        if (
+          !activeAfter
+          || activeAfter.operation_id !== target.operation_id
+          || activeAfter.order_id !== orderId
+        ) {
+          // Discard a response for an operation that is no longer active;
+          // it must never clear another tab's persisted intent.
+          return
+        }
+        if (result.kind !== 'ok') {
+          setRecoveryMessage(
+            result.kind === 'not_found'
+              ? 'Não foi possível localizar esta operação neste pedido. Não gere outra cobrança; atualize o pedido antes de tentar novamente.'
+              : result.kind === 'rate_limited'
+                ? paymentErrorMessage(result)
+                : 'Não foi possível confirmar o estado da operação agora. Não gere outra cobrança; use "Verificar situação" novamente. Se persistir, será necessária revisão financeira.',
+          )
+          return
+        }
+        const { recovery } = result
+        if (
+          recovery.operation_id !== target.operation_id
+          || recovery.order_id !== orderId
+        ) {
+          setRecoveryMessage(
+            'Não foi possível confirmar a operação original. Não gere outra cobrança; consulte novamente.',
+          )
+          return
+        }
+        if (recovery.state === 'absence_confirmed') {
+          clearPendingIntent(target)
+          if (readActiveStoredIntent(intentKey)) {
+            const next = readActiveStoredIntent(intentKey)
+            pendingIntentRef.current = next
+            if (mounted.current) setPendingIntent(next)
+            setRecoveryMessage('')
+            return
+          }
+          setActionError('')
+          setNotice(
+            'A operação anterior foi encerrada sem cobrança registrada. Você pode tentar novamente.',
+          )
+          onOrderRefresh?.()
+          return
+        }
+        if (recovery.state === 'order_not_payable') {
+          clearPendingIntent(target)
+          setActionError('')
+          onOrderRefresh?.()
+          if (!readActiveStoredIntent(intentKey)) return
+          continue
+        }
+        if (recovery.attempt) {
+          const found = {
+            ...recovery.attempt,
+            pix: null,
+            three_ds: null,
+            sync_error: '',
+          }
+          clearPendingIntent(target)
+          setActionError('')
+          setAttempt(found)
+          const detailAttempt = await requestAttemptDetail(
+            recovery.attempt.attempt_id,
+          )
+          if (!mounted.current) return
+          if (detailAttempt === null) {
+            setAttempt(found)
+          }
+          onOrderRefresh?.()
+          return
+        }
+        setActionError('')
+        setRecoveryMessage(
+          'Não foi possível confirmar se a operação anterior foi recebida. Não gere outra cobrança; aguarde e use "Verificar situação" novamente. Se persistir, será necessária revisão financeira.',
+        )
         onOrderRefresh?.()
         return
       }
-      setActionError('')
-      setRecoveryMessage(
-        'Não foi possível confirmar se a operação anterior foi recebida. Não gere outra cobrança; aguarde e use "Verificar situação" novamente. Se persistir, será necessária revisão financeira.',
-      )
-      onOrderRefresh?.()
     } finally {
       if (mounted.current) setRecoveryChecking(false)
     }
@@ -793,7 +964,7 @@ export default function OrderPayment({
   }
 
   function guardExistingIntent() {
-    const existing = pendingIntentRef.current || readStoredIntent(intentKey)
+    const existing = readActiveStoredIntent(intentKey) || pendingIntentRef.current
     if (!existing) return false
     pendingIntentRef.current = existing
     setPendingIntent(existing)
@@ -811,16 +982,30 @@ export default function OrderPayment({
     setSubmitting(true)
     setActionError('')
     setNotice('')
-    const intent = {
-      order_id: orderId,
-      operation_id: newPaymentOperationId(),
-      method: 'pix',
-      installments: 1,
-      settings_version: optionsState.options.settings_version,
-      base_attempt_id: order.payment?.attempt_id ?? '',
-      created_at: Date.now(),
+    let intent = null
+    const claimed = await withPaymentClaimLock(
+      `amante:payment-claim:${intentKey}`,
+      () => {
+        if (guardExistingIntent()) return false
+        intent = {
+          order_id: orderId,
+          operation_id: newPaymentOperationId(),
+          method: 'pix',
+          installments: 1,
+          settings_version: optionsState.options.settings_version,
+          base_attempt_id: order.payment?.attempt_id ?? '',
+          created_at: Date.now(),
+        }
+        persistPendingIntent(intent)
+        return true
+      },
+    )
+    if (!mounted.current) return
+    if (!claimed || !intent) {
+      submitLockRef.current = false
+      setSubmitting(false)
+      return
     }
-    persistPendingIntent(intent)
     let result
     try {
       result = await createPaymentAttempt(orderId, {
@@ -839,7 +1024,7 @@ export default function OrderPayment({
       onOrderRefresh?.()
       return
     }
-    clearPendingIntent()
+    clearPendingIntent(intent)
     const fallback = result.kind === 'ok'
       ? { ...result.attempt, pix: null, three_ds: null, sync_error: '' }
       : null
@@ -877,16 +1062,30 @@ export default function OrderPayment({
     setSubmitting(true)
     setActionError('')
     setNotice('')
-    const intent = {
-      order_id: orderId,
-      operation_id: newPaymentOperationId(),
-      method: 'card',
-      installments: plan.installments,
-      settings_version: optionsState.options.settings_version,
-      base_attempt_id: order.payment?.attempt_id ?? '',
-      created_at: Date.now(),
+    let intent = null
+    const claimed = await withPaymentClaimLock(
+      `amante:payment-claim:${intentKey}`,
+      () => {
+        if (guardExistingIntent()) return false
+        intent = {
+          order_id: orderId,
+          operation_id: newPaymentOperationId(),
+          method: 'card',
+          installments: plan.installments,
+          settings_version: optionsState.options.settings_version,
+          base_attempt_id: order.payment?.attempt_id ?? '',
+          created_at: Date.now(),
+        }
+        persistPendingIntent(intent)
+        return true
+      },
+    )
+    if (!mounted.current) return
+    if (!claimed || !intent) {
+      submitLockRef.current = false
+      setSubmitting(false)
+      return
     }
-    persistPendingIntent(intent)
     let result
     try {
       result = await createPaymentAttempt(orderId, {
@@ -909,7 +1108,7 @@ export default function OrderPayment({
       onOrderRefresh?.()
       return
     }
-    clearPendingIntent()
+    clearPendingIntent(intent)
     const fallback = result.kind === 'ok'
       ? { ...result.attempt, pix: null, three_ds: null, sync_error: '' }
       : null
