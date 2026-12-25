@@ -80,9 +80,11 @@ function OrderContent({
         </AuthAlert>
       )}
       {order.status === 'paid' && (
-        <AuthAlert tone="success">
-          <strong>Pagamento confirmado.</strong> Este pedido foi pago.
-        </AuthAlert>
+        <div className="payment-outcome payment-outcome--success" role="status">
+          <span className="payment-outcome-icon" aria-hidden="true">✓</span>
+          <h3>Pagamento confirmado.</h3>
+          <p>Este pedido foi pago.</p>
+        </div>
       )}
       {order.status === 'expired' && (
         <AuthAlert tone="error">
@@ -103,6 +105,15 @@ function OrderContent({
         </p>
         <p><span>Total</span><strong>{formatBRL(order.total)}</strong></p>
       </section>
+
+      {order.status === 'awaiting_payment' && (
+        <OrderPayment
+          order={order}
+          user={user}
+          onOrderRefresh={onOrderRefresh}
+          onAvailabilityChange={onPaymentAvailabilityChange}
+        />
+      )}
 
       <section className="order-detail-section" aria-labelledby="order-items-title">
         <h3 id="order-items-title">Itens</h3>
@@ -168,15 +179,6 @@ function OrderContent({
           {order.service.custom_delivery_time} dia(s)
         </p>
       </section>
-
-      {order.status === 'awaiting_payment' && (
-        <OrderPayment
-          order={order}
-          user={user}
-          onOrderRefresh={onOrderRefresh}
-          onAvailabilityChange={onPaymentAvailabilityChange}
-        />
-      )}
 
       <section className="order-detail-section" aria-labelledby="order-history-title">
         <h3 id="order-history-title">Histórico</h3>

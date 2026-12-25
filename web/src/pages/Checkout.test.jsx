@@ -642,6 +642,18 @@ describe('Checkout review', () => {
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Dados revisados' })).toHaveFocus())
   })
 
+  it('shows the product thumbnail in the order summary', async () => {
+    cart = makeCart({ [PRODUCT.slug]: 2 }, {
+      listingLines: [singleLine({ quantity: 2, image: '/api/listings/faca-teste/image/' })],
+    })
+    await prepareReview(userEvent.setup())
+
+    const summary = screen.getByRole('complementary', { name: 'Resumo do pedido' })
+    expect(summary.querySelector('img')).toHaveAttribute(
+      'src', '/api/listings/faca-teste/image/',
+    )
+  })
+
   it('invalidates a ready review when the cart quantity changes', async () => {
     const user = userEvent.setup()
     fetchAddresses.mockResolvedValue(listResponse([HOME]))

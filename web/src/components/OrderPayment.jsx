@@ -17,6 +17,21 @@ const ACTIVE_ATTEMPT_STATUSES = new Set([
   'action_required',
   'uncertain',
 ])
+const PAYMENT_ICON_PATHS = {
+  pix: 'M12 3 8 7l4 4 4-4-4-4ZM3 12l4-4 4 4-4 4-4-4ZM21 12l-4-4-4 4 4 4 4-4ZM12 21l-4-4 4-4 4 4-4 4Z',
+  card: 'M3 6h18v12H3zM3 10h18M7 15h4',
+  check: 'M4 12l5 5L20 6',
+  error: 'M12 8v5M12 17h.01M12 3 2 21h20L12 3Z',
+  bag: 'M4 8h16l-1 13H5L4 8ZM9 9V6a3 3 0 0 1 6 0v3',
+}
+
+function PaymentIcon({ name }) {
+  return (
+    <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+      <path d={PAYMENT_ICON_PATHS[name]} />
+    </svg>
+  )
+}
 const BLOCKED_MESSAGES = {
   seller_installment_interest_unverified:
     'Parcelas com juros do Mercado Pago não estão liberadas até a loja confirmar que absorve o financiamento.',
@@ -320,30 +335,6 @@ function PaymentStatusAlert({ attempt }) {
       </AuthAlert>
     )
   }
-  if (attempt.status === 'approved') {
-    return (
-      <AuthAlert tone="info">
-        <strong>Pagamento identificado.</strong> O pedido aguarda revisão financeira
-        antes de ser marcado como pago.
-      </AuthAlert>
-    )
-  }
-  if (attempt.status === 'declined') {
-    return (
-      <AuthAlert tone="error">
-        <strong>Pagamento recusado.</strong>{' '}
-        Nenhum valor foi confirmado neste pedido. Você pode tentar novamente.
-      </AuthAlert>
-    )
-  }
-  if (attempt.status === 'expired' || attempt.status === 'cancelled') {
-    return (
-      <AuthAlert tone="error">
-        <strong>Cobrança encerrada.</strong>{' '}
-        Gere uma nova cobrança para tentar novamente.
-      </AuthAlert>
-    )
-  }
   if (attempt.status === 'uncertain' || attempt.status === 'preparing') {
     return (
       <AuthAlert tone="info">
@@ -503,6 +494,7 @@ export default function OrderPayment({
   const [attempt, setAttempt] = useState(null)
   const [attemptLoading, setAttemptLoading] = useState(false)
   const [submitting, setSubmitting] = useState(false)
+  const [dismissedResultId, setDismissedResultId] = useState(null)
   const [actionError, setActionError] = useState('')
   const [notice, setNotice] = useState('')
   const [syncing, setSyncing] = useState(false)
@@ -1234,8 +1226,8 @@ export default function OrderPayment({
     }
     if (!mounted.current) return
     submitLockRef.current = false
-    setSubmitting(false)
     if (isAmbiguousCreateResult(result)) {
+      setSubmitting(false)
       setActionError(paymentErrorMessage({ kind: 'network', status: 0 }))
       onOrderRefresh?.()
       return
@@ -1245,6 +1237,7 @@ export default function OrderPayment({
       ? { ...result.attempt, pix: null, three_ds: null, sync_error: '' }
       : null
     await applyAttemptResult(result, fallback)
+    if (mounted.current) setSubmitting(false)
   }
 
   async function submitCard(formData) {
@@ -1317,8 +1310,8 @@ export default function OrderPayment({
     }
     if (!mounted.current) return
     submitLockRef.current = false
-    setSubmitting(false)
     if (isAmbiguousCreateResult(result)) {
+      setSubmitting(false)
       setActionError(paymentErrorMessage({ kind: 'network', status: 0 }))
       setBrickEpoch(value => value + 1)
       onOrderRefresh?.()
@@ -1329,6 +1322,7 @@ export default function OrderPayment({
       ? { ...result.attempt, pix: null, three_ds: null, sync_error: '' }
       : null
     await applyAttemptResult(result, fallback)
+    if (mounted.current) setSubmitting(false)
     if (result.kind !== 'ok' || result.attempt?.status === 'declined') {
       setBrickEpoch(value => value + 1)
     }
@@ -1465,9 +1459,9 @@ export default function OrderPayment({
 
   if (optionsState.phase === 'loading' || attemptLoading) {
     return (
-      <section className="order-detail-section" aria-labelledby="payment-title">
-        <h3 id="payment-title">Pagamento</h3>
-        <p className="account-pending" role="status">Carregando meios de pagamento…</p>
+      <section className="order-detail-section payment-section" aria-labelledby="payment-title">
+        <h3 id="payment-title" className="payment-heading"><PaymentIcon name="card" />Pagamento</h3>
+        <p className="payment-loading" role="status"><span className="payment-spinner" />Carregando meios de pagamento…</p>
       </section>
     )
   }
@@ -1509,6 +1503,8 @@ export default function OrderPayment({
   const pixEnabled = options.pix.enabled
   const cardEnabled = card.enabled
   const anyMethod = pixEnabled || cardEnabled
+  const failedAttempt = attempt && ['declined', 'expired', 'cancelled'].includes(attempt.status)
+  const showFailure = failedAttempt && dismissedResultId !== attempt.attempt_id
 
   if (!anyMethod && !attempt && !pendingIntent) {
     return null
@@ -1516,7 +1512,33 @@ export default function OrderPayment({
 
   return (
     <section className="order-detail-section payment-section" aria-labelledby="payment-title">
-      <h3 id="payment-title">Pagamento</h3>
+      <h3 id="payment-title" className="payment-heading"><PaymentIcon name="card" />Pagamento</h3>
+      <p className="payment-intro">Escolha como pagar e confira os itens deste pedido.</p>
+      {order.items?.length > 0 && (
+        <div className="payment-order-preview" role="group" aria-label="Itens deste pagamento">
+          <ul>
+            {order.items.map(item => (
+              <li key={item.id}>
+                <span className="payment-item-thumb" aria-hidden="true">
+                  {item.image?.url
+                    ? <img src={item.image.url} alt="" loading="lazy" />
+                    : <PaymentIcon name="bag" />}
+                </span>
+                <span className="payment-item-name"><strong>{item.name}</strong><small>{item.quantity} un.</small></span>
+                <strong>{formatBRL(item.total_price)}</strong>
+              </li>
+            ))}
+          </ul>
+          <p>Total do pedido <strong>{formatBRL(order.total)}</strong></p>
+        </div>
+      )}
+      {submitting && (
+        <div className="payment-processing" role="status" aria-live="polite">
+          <span className="payment-spinner" />
+          <strong>Processando pagamento…</strong>
+          <span>Aguarde enquanto verificamos a cobrança.</span>
+        </div>
+      )}
       {order.payment_review_required && (
         <AuthAlert tone="info">
           <strong>Pagamento em revisão.</strong>{' '}
@@ -1528,6 +1550,29 @@ export default function OrderPayment({
       {notice && <AuthAlert tone="info">{notice}</AuthAlert>}
       {brickError && <AuthAlert tone="error">{brickError}</AuthAlert>}
       <PaymentStatusAlert attempt={attempt} />
+
+      {attempt?.status === 'approved' && (
+        <div className="payment-outcome payment-outcome--success" role="status">
+          <span className="payment-outcome-icon"><PaymentIcon name="check" /></span>
+          <h4>Pagamento identificado.</h4>
+          <p>O pedido aguarda revisão financeira antes de ser marcado como pago.</p>
+          <button className="account-secondary" type="button" onClick={onOrderRefresh}>Verificar pedido</button>
+        </div>
+      )}
+      {showFailure && (
+        <div className="payment-outcome payment-outcome--error" role="alert">
+          <span className="payment-outcome-icon"><PaymentIcon name="error" /></span>
+          <h4>{attempt.status === 'declined' ? 'Pagamento recusado.' : 'Cobrança encerrada.'}</h4>
+          <p>{attempt.status === 'declined'
+            ? 'Nenhum valor foi confirmado neste pedido. Você pode tentar novamente.'
+            : 'Gere uma nova cobrança para tentar novamente.'}</p>
+          {anyMethod && (
+            <button className="account-secondary" type="button" onClick={() => setDismissedResultId(attempt.attempt_id)}>
+              Tentar novamente
+            </button>
+          )}
+        </div>
+      )}
 
       {attempt && ACTIVE_ATTEMPT_STATUSES.has(attempt.status) && (
         <div className="payment-active">
@@ -1559,7 +1604,7 @@ export default function OrderPayment({
               className="account-secondary"
               type="button"
               onClick={() => refreshAttempt()}
-              disabled={syncing}
+              disabled={syncing || submitting}
             >
               {syncing ? 'Verificando…' : 'Verificar pagamento'}
             </button>
@@ -1567,7 +1612,7 @@ export default function OrderPayment({
         </div>
       )}
 
-      {!hasServerBlockingAttempt && anyMethod && effectiveAttemptStatus !== 'approved' && (
+      {!hasServerBlockingAttempt && anyMethod && effectiveAttemptStatus !== 'approved' && !showFailure && (
         <div className="payment-methods">
           {order.payment_review_required && (
             <p className="account-pending">
@@ -1581,28 +1626,34 @@ export default function OrderPayment({
                   <button
                     type="button"
                     role="tab"
+                    aria-label="Pix"
                     aria-selected={method === 'pix'}
-                    className={method === 'pix' ? 'account-submit' : 'account-secondary'}
+                    disabled={submitting}
+                    className={`payment-method-tab ${method === 'pix' ? 'account-submit' : 'account-secondary'}`}
                     onClick={() => {
                       setMethod('pix')
                       setActionError('')
                     }}
                   >
-                    Pix
+                    <PaymentIcon name="pix" />
+                    <span>Pix <small>QR Code ou copia e cola</small></span>
                   </button>
                 )}
                 {cardEnabled && (
                   <button
                     type="button"
                     role="tab"
+                    aria-label="Cartão de crédito"
                     aria-selected={method === 'card'}
-                    className={method === 'card' ? 'account-submit' : 'account-secondary'}
+                    disabled={submitting}
+                    className={`payment-method-tab ${method === 'card' ? 'account-submit' : 'account-secondary'}`}
                     onClick={() => {
                       setMethod('card')
                       setActionError('')
                     }}
                   >
-                    Cartão de crédito
+                    <PaymentIcon name="card" />
+                    <span>Cartão de crédito <small>Escolha as parcelas</small></span>
                   </button>
                 )}
               </div>

@@ -11,7 +11,7 @@ from django.utils import timezone
 from clients.services import update_address
 from listings.models import Listing, ListingVariant
 from listings.services import pause_listing
-from products.models import StockMovement, Variant
+from products.models import ImageAsset, StockMovement, Variant
 from products.services import update_variant
 from shipping.models import DispatchBox, ShippingQuote, ShippingQuoteOption
 from shipping.services import update_shipping_settings
@@ -838,6 +838,51 @@ class OrderReadCancelAndAdminTests(OrderAPITestBase):
         quote = self.create_quote([self.single_item(listing, variant)])
         order = self.create_order(quote)
         return listing, variant, quote, order
+
+    def test_order_detail_includes_current_product_thumbnail(self):
+        listing, variant, _quote, order = self.make_order()
+        asset = ImageAsset.objects.create(
+            operation_id=uuid.uuid4(),
+            variant=variant,
+            storage_key="orders/test-thumb.png",
+            content_type="image/png",
+            byte_size=32,
+            width=80,
+            height=80,
+            sha256="a" * 64,
+        )
+        variant.image = asset
+        variant.save(update_fields=["image"])
+
+        detail = self.client.get(order_url(order["order_id"])).json()["order"]
+        self.assertEqual(
+            detail["items"][0]["image"],
+            {
+                "url": f"/api/listings/{listing.slug}/variants/{variant.pk}/image/?v={asset.pk}",
+                "width": 80,
+                "height": 80,
+            },
+        )
+
+        product_asset = ImageAsset.objects.create(
+            operation_id=uuid.uuid4(),
+            product=listing.product,
+            storage_key="orders/test-product-thumb.png",
+            content_type="image/png",
+            byte_size=32,
+            width=90,
+            height=90,
+            sha256="b" * 64,
+        )
+        variant.image = None
+        variant.save(update_fields=["image"])
+        listing.product.image = product_asset
+        listing.product.save(update_fields=["image"])
+        detail = self.client.get(order_url(order["order_id"])).json()["order"]
+        self.assertEqual(
+            detail["items"][0]["image"]["url"],
+            f"/api/listings/{listing.slug}/image/?v={product_asset.pk}",
+        )
 
     def test_owner_list_and_detail_are_isolated_and_list_has_no_snapshots(self):
         listing, variant, quote, order = self.make_order()

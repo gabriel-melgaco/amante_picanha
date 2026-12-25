@@ -14,7 +14,7 @@ def _detail_queryset(queryset):
     )
     items = Prefetch(
         "items",
-        queryset=OrderItem.objects.prefetch_related(components).order_by(
+        queryset=OrderItem.objects.select_related("variant__image").prefetch_related(components).order_by(
             "sort_order", "pk"
         ),
     )

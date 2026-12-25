@@ -105,6 +105,7 @@ const ITEM_KEYS = [
   'listing_id',
   'variant_id',
   'name',
+  'image',
   'sku',
   'variant_label',
   'quantity',
@@ -371,6 +372,18 @@ function validItem(item) {
     || !Number.isSafeInteger(item.listing_id)
     || item.listing_id < 1
     || !validName(item.name)
+    || !(
+      item.image === null
+      || (
+        hasExactKeys(item.image, ['url', 'width', 'height'])
+        && typeof item.image.url === 'string'
+        && item.image.url.startsWith('/api/listings/')
+        && Number.isSafeInteger(item.image.width)
+        && item.image.width > 0
+        && Number.isSafeInteger(item.image.height)
+        && item.image.height > 0
+      )
+    )
     || typeof item.sku !== 'string'
     || item.sku.length > 64
     || typeof item.variant_label !== 'string'

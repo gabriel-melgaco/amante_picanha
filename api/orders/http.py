@@ -3,8 +3,10 @@ import json
 from django.conf import settings
 from django.core.exceptions import RequestDataTooBig
 from django.http import JsonResponse
+from django.urls import reverse
 
 from accounts.views import private_json
+from listings.models import Listing
 
 from .models import Order
 
@@ -217,8 +219,33 @@ def serialize_order_detail(order, *, now=None):
         if status == Order.Status.EXPIRED
         else order.expired_at
     )
+    order_items = list(order.items.all())
+    # shortcut: thumbnails follow current public images, snapshot them if history needs permanence.
+    listings = Listing.objects.select_related("product__image", "image").in_bulk(
+        item.listing_id for item in order_items
+    )
     items = []
-    for item in order.items.all():
+    for item in order_items:
+        listing = listings.get(item.listing_id)
+        image = None
+        if listing is not None:
+            if item.kind == "single" and item.variant_id and item.variant.image_id:
+                asset = item.variant.image
+                path = reverse(
+                    "listings:variant_image", args=[listing.slug, item.variant_id]
+                )
+            else:
+                asset = (
+                    listing.image if item.kind == "kit"
+                    else listing.product.image if listing.product_id else None
+                )
+                path = reverse("listings:product_image", args=[listing.slug])
+            if asset is not None:
+                image = {
+                    "url": f"{path}?v={asset.pk}",
+                    "width": asset.width,
+                    "height": asset.height,
+                }
         components = list(item.components.all())
         items.append(
             {
@@ -227,6 +254,7 @@ def serialize_order_detail(order, *, now=None):
                 "listing_id": item.listing_id,
                 "variant_id": item.variant_id,
                 "name": item.name,
+                "image": image,
                 "sku": item.sku,
                 "variant_label": item.variant_label,
                 "quantity": item.quantity,

@@ -282,7 +282,10 @@ function ReviewedData({
                 const optionLabels = Array.isArray(line.optionLabels) ? line.optionLabels : []
                 return (
                   <li key={line.key}>
-                    <span>
+                    <span className="checkout-item-thumb" aria-hidden="true">
+                      {line.image ? <img src={line.image} alt="" loading="lazy" /> : <CheckoutIcon name="bag" />}
+                    </span>
+                    <span className="checkout-item-name">
                       {line.name}{line.detail ? ` — ${line.detail}` : ''}
                       {optionLabels.length > 0 && (
                         <small className="checkout-item-options">
@@ -290,7 +293,7 @@ function ReviewedData({
                         </small>
                       )}
                     </span>
-                    <span>{line.quantity} un.</span>
+                    <span className="checkout-item-quantity">{line.quantity} un.</span>
                   </li>
                 )
               })}

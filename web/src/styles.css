@@ -298,9 +298,11 @@ html:has(#account-panel[open]){overflow:hidden}
 .checkout-review-address p{margin-top:.35rem;color:var(--mut);line-height:1.55}
 .checkout-review-address p:first-of-type{color:var(--fg)}
 .checkout-review-items ul{display:grid;gap:.65rem;margin:1rem 0 0;padding:0;list-style:none}
-.checkout-review-items li{display:flex;justify-content:space-between;gap:.75rem;border-bottom:1px solid rgba(134,189,232,.16);padding-bottom:.65rem;color:var(--mut);font-size:.88rem}
-.checkout-review-items li span:first-child{min-width:0;color:var(--fg);overflow-wrap:anywhere}
-.checkout-review-items li span:last-child{flex:none;white-space:nowrap}
+.checkout-review-items li{display:grid;grid-template-columns:3.25rem minmax(0,1fr) auto;align-items:start;gap:.75rem;border-bottom:1px solid rgba(134,189,232,.16);padding-bottom:.65rem;color:var(--mut);font-size:.88rem}
+.checkout-item-thumb,.payment-item-thumb{display:grid;place-items:center;flex:none;width:3.25rem;height:3.25rem;overflow:hidden;border:1px solid var(--line);border-radius:.5rem;background:var(--bg);color:var(--accent)}
+.checkout-item-thumb img,.payment-item-thumb img{display:block;width:100%;height:100%;object-fit:contain}
+.checkout-review-items .checkout-item-name{min-width:0;color:var(--fg);overflow-wrap:anywhere}
+.checkout-review-items .checkout-item-quantity{white-space:nowrap}
 .checkout-review-items .checkout-quote-summary{margin-top:.85rem}
 .checkout-quote-summary .checkout-total{margin-top:.4rem;padding-top:.75rem;border-top:1px solid var(--line);color:var(--fg);font-weight:700}
 .checkout-quote-summary .checkout-total strong{color:var(--accent);font-size:1.08rem}
@@ -1019,15 +1021,55 @@ body.dialog-open{overflow:hidden}
 
 /* Payment (Mercado Pago Orders API) */
 .order-status--paid{border-color:rgba(134,222,170,.6);color:#c9f2d9}
-.payment-section{display:grid;gap:.75rem}
+.payment-section{display:grid;gap:1rem;padding:1.25rem;border:1px solid var(--accent);border-radius:.7rem;background:linear-gradient(155deg,rgba(34,53,68,.9),rgba(21,34,46,.96));box-shadow:0 12px 32px rgba(0,0,0,.16)}
+.payment-section .payment-heading{display:flex;align-items:center;gap:.6rem;font:700 1.45rem/1.2 var(--font-display)}
+.payment-heading svg{color:var(--accent)}
+.payment-intro{margin-top:-.5rem;color:var(--mut);font-size:.88rem;line-height:1.5}
+.payment-order-preview{padding:.85rem;border:1px solid var(--line);border-radius:.55rem;background:rgba(21,34,46,.55)}
+.payment-order-preview ul{display:grid;gap:.65rem;margin:0;padding:0;list-style:none}
+.payment-order-preview li{display:grid;grid-template-columns:3.25rem minmax(0,1fr) auto;align-items:center;gap:.75rem;font-size:.86rem}
+.payment-order-preview li>strong{white-space:nowrap}
+.payment-item-name{display:grid;gap:.2rem;min-width:0;overflow-wrap:anywhere}
+.payment-item-name small{color:var(--mut)}
+.payment-order-preview>p{display:flex;justify-content:space-between;gap:.75rem;margin-top:.8rem;padding-top:.75rem;border-top:1px solid var(--line);color:var(--mut)}
+.payment-order-preview>p strong{color:var(--fg)}
+.payment-loading{display:flex;align-items:center;gap:.65rem;color:var(--mut)}
+.payment-spinner{display:block;flex:none;width:2rem;height:2rem;border:3px solid rgba(134,189,232,.25);border-top-color:var(--accent);border-radius:50%;animation:payment-spin .8s linear infinite}
+.payment-processing{position:fixed;inset:0;z-index:20;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:.85rem;padding:2rem;background:rgba(15,27,37,.96);color:var(--fg);text-align:center;backdrop-filter:blur(8px)}
+.payment-processing .payment-spinner{width:3.5rem;height:3.5rem;border-width:4px}
+.payment-processing strong{font:700 1.5rem var(--font-display)}
+.payment-processing span:last-child{color:var(--mut)}
+.payment-outcome{display:grid;justify-items:center;gap:.65rem;padding:1.6rem;border:1px solid var(--line);border-radius:.65rem;background:var(--surface);text-align:center}
+.payment-outcome--success{border-color:rgba(134,222,170,.6)}
+.payment-outcome--error{border-color:rgba(227,154,154,.6)}
+.payment-outcome-icon{display:grid;place-items:center;width:3.75rem;height:3.75rem;border-radius:50%;background:rgba(134,222,170,.14);color:#c9f2d9;font-size:2rem}
+.payment-outcome--error .payment-outcome-icon{background:rgba(227,154,154,.15);color:#f6d2d2}
+.payment-outcome-icon svg{width:2rem;height:2rem}
+.payment-outcome h3,.payment-outcome h4{font:700 1.25rem var(--font-display)}
+.payment-outcome p{max-width:34rem;color:var(--mut);line-height:1.5}
+.payment-outcome .account-secondary{margin-top:.4rem}
+@keyframes payment-spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:no-preference){
+  .payment-methods,.payment-active{animation:payment-stage-in .3s ease-out}
+  .payment-outcome--success{animation:payment-stage-in .35s ease-out,payment-success-pop .45s ease-out}
+  .payment-outcome--error{animation:payment-stage-in .3s ease-out,payment-failure-shift .35s ease-out}
+}
+@media(prefers-reduced-motion:reduce){.payment-spinner{animation:none}}
+@keyframes payment-stage-in{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:translateY(0)}}
+@keyframes payment-success-pop{50%{box-shadow:0 0 0 8px rgba(134,222,170,.12)}}
+@keyframes payment-failure-shift{40%{translate:-4px 0}75%{translate:4px 0}}
 .payment-summary{margin:0;color:var(--mut);line-height:1.55}
 .payment-summary strong{color:var(--fg)}
-.payment-method-tabs{display:flex;flex-wrap:wrap;gap:.6rem}
+.payment-method-tabs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.6rem}
+.payment-method-tab{display:flex;justify-content:flex-start;gap:.7rem;min-width:0;min-height:4.4rem;padding:.7rem .9rem;text-align:left}
+.payment-method-tab svg{flex:none}
+.payment-method-tab span{display:grid;gap:.15rem}
+.payment-method-tab small{font-size:.73rem;font-weight:400;opacity:.8}
 .payment-active{display:grid;gap:.75rem}
 .payment-pix{display:grid;gap:.7rem;justify-items:start}
 .payment-pix-qr{width:min(240px,100%);height:auto;border:1px solid var(--line);border-radius:.5rem;background:#fff;padding:.5rem}
 .payment-pix-code{display:grid;gap:.3rem;width:100%;font-size:.82rem;color:var(--mut)}
-.payment-pix-code textarea{width:100%;min-height:76px;padding:.55rem;border:1px solid var(--line);border-radius:.45rem;background:#fff;color:var(--fg);font:inherit;overflow-wrap:anywhere}
+.payment-pix-code textarea{width:100%;min-height:76px;padding:.55rem;border:1px solid var(--line);border-radius:.45rem;background:#fff;color:var(--bg);font:inherit;overflow-wrap:anywhere}
 .payment-challenge{display:grid;gap:.7rem}
 .payment-challenge-frame{width:100%;min-height:420px;border:1px solid var(--line);border-radius:.5rem;background:#fff}
 .payment-pix-start,.payment-card{display:grid;gap:.75rem}
@@ -1040,6 +1082,12 @@ body.dialog-open{overflow:hidden}
 .payment-ack{display:flex;align-items:flex-start;gap:.65rem;padding:.7rem .75rem;border:1px solid var(--line);border-radius:.5rem;background:var(--surface);line-height:1.5}
 .payment-ack input{margin-top:.25rem;accent-color:var(--accent)}
 .payment-card-brick{min-height:180px}
+@media(max-width:560px){
+  .payment-section{padding:1rem}
+  .payment-method-tabs{grid-template-columns:1fr}
+  .payment-order-preview li{grid-template-columns:3.25rem minmax(0,1fr)}
+  .payment-order-preview li>strong{grid-column:2}
+}
 .payment-settings-form{display:grid;gap:.85rem;max-width:44rem}
 .payment-toggle{display:flex;align-items:flex-start;gap:.65rem;line-height:1.5}
 .payment-toggle input{margin-top:.25rem;accent-color:var(--accent)}

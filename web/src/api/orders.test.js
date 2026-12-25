@@ -84,6 +84,7 @@ const DETAIL = {
     listing_id: 10,
     variant_id: 3,
     name: 'Faca',
+    image: null,
     sku: 'FACA-1',
     variant_label: '9 polegadas',
     quantity: 1,
@@ -194,6 +195,14 @@ describe('orders API contracts', () => {
     expect(validOrderSummary({ ...SUMMARY, item_count: -1 })).toBe(false)
 
     expect(validOrderDetail(DETAIL)).toBe(true)
+    expect(validOrderDetail({
+      ...DETAIL,
+      items: [{ ...DETAIL.items[0], image: { url: '/api/listings/faca/image/?v=1', width: 80, height: 80 } }],
+    })).toBe(true)
+    expect(validOrderDetail({
+      ...DETAIL,
+      items: [{ ...DETAIL.items[0], image: { url: 'https://example.com/image.png', width: 80, height: 80 } }],
+    })).toBe(false)
     expect(validOrderDetail({ ...DETAIL, extra: true })).toBe(false)
     expect(validOrderDetail({ ...DETAIL, delivery_address: null })).toBe(false)
     expect(validOrderDetail({ ...DETAIL, buyer: { ...DETAIL.buyer, document: 1 } })).toBe(false)

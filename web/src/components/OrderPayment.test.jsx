@@ -203,6 +203,41 @@ afterEach(() => {
 })
 
 describe('OrderPayment idempotency and recovery', () => {
+  it('shows the item thumbnail and a processing screen until the payment request finishes', async () => {
+    const pending = deferred()
+    createPaymentAttempt.mockReturnValue(pending.promise)
+    renderPayment({
+      order: baseOrder({
+        total: '120.00',
+        items: [{ id: 1, name: 'Faca Teste', quantity: 1, total_price: '120.00', image: { url: '/api/listings/faca/image/' } }],
+      }),
+    })
+
+    const button = await screen.findByRole('button', { name: 'Gerar QR Code Pix' })
+    expect(screen.getByText('Faca Teste')).toBeInTheDocument()
+    expect(document.querySelector('.payment-item-thumb img')).toHaveAttribute('src', '/api/listings/faca/image/')
+    await userEvent.click(button)
+    expect(await screen.findByText('Processando pagamento…')).toBeInTheDocument()
+
+    pending.resolve({ kind: 'not_sent', status: 0 })
+    await waitFor(() => expect(screen.queryByText('Processando pagamento…')).not.toBeInTheDocument())
+  })
+
+  it('shows a success transition only as identified while the order is still awaiting payment', async () => {
+    createPaymentAttempt.mockResolvedValue({
+      kind: 'ok', status: 201, attempt: summary({ status: 'approved' }),
+    })
+    fetchPaymentAttempt.mockResolvedValue({
+      kind: 'ok', status: 200, attempt: detail({ status: 'approved' }),
+    })
+    renderPayment()
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Gerar QR Code Pix' }))
+    expect(await screen.findByRole('heading', { name: 'Pagamento identificado.' })).toBeInTheDocument()
+    expect(screen.getByText(/aguarda revisão financeira/)).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Pagamento confirmado.' })).not.toBeInTheDocument()
+  })
+
   it('blocks double click, keeps one stable operation after a lost response and recovers on reload', async () => {
     const pending = deferred()
     createPaymentAttempt.mockImplementationOnce(() => pending.promise)
@@ -428,6 +463,7 @@ describe('OrderPayment idempotency and recovery', () => {
     expect(window.localStorage.getItem(storageKey())).toBeNull()
     expect(createPaymentAttempt.mock.calls[0][1].operation_id).toBe(OP_1)
 
+    await userEvent.click(screen.getByRole('button', { name: 'Tentar novamente' }))
     await userEvent.click(screen.getByRole('button', { name: 'Gerar QR Code Pix' }))
     await waitFor(() => expect(createPaymentAttempt).toHaveBeenCalledTimes(2))
     expect(createPaymentAttempt.mock.calls[1][1].operation_id).toBe(OP_2)
@@ -678,6 +714,7 @@ describe('OrderPayment idempotency and recovery', () => {
     expect(window.localStorage.getItem(storageKey())).toBeNull()
     expect(createPaymentAttempt).toHaveBeenCalledTimes(1)
 
+    await userEvent.click(screen.getByRole('button', { name: 'Tentar novamente' }))
     await userEvent.click(
       screen.getByRole('button', { name: 'Gerar QR Code Pix' }),
     )
@@ -763,7 +800,7 @@ describe('OrderPayment idempotency and recovery', () => {
         JSON.parse(window.localStorage.getItem(storageKey())).operation_id,
       ).toBe(OP_1)
       expect(
-        within(second.container).getByRole('button', { name: 'Gerar QR Code Pix' }),
+        within(second.container).getByRole('button', { name: /Gerar QR Code Pix|Gerando Pix/ }),
       ).toBeDisabled()
       expect(
         await within(second.container).findByText(
