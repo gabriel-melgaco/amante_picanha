@@ -1007,7 +1007,7 @@ body.dialog-open{overflow:hidden}
 .order-admin-filters{display:flex;flex-wrap:wrap;align-items:flex-end;gap:.75rem;margin-top:1rem;padding:.9rem;border:1px solid var(--line);border-radius:.55rem;background:var(--surface)}
 .order-admin-filters>div{display:grid;gap:.3rem;min-width:0}
 .order-admin-filters label{font-size:.8rem;color:var(--mut)}
-.order-admin-filters input,.order-admin-filters select{min-height:44px;padding:.5rem .65rem;border:1px solid var(--line);border-radius:.45rem;background:#fff;color:var(--fg);font:inherit}
+.order-admin-filters input,.order-admin-filters select{min-height:44px;padding:.5rem .65rem;border:1px solid var(--line);border-radius:.45rem;background:#fff;color:#16242f;color-scheme:light;font:inherit}
 .order-admin-filters .account-actions{margin-top:0}
 .order-admin-detail{display:grid;gap:1rem;margin-top:1rem;min-width:0}
 .order-admin-snapshots{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:.75rem}
@@ -1092,7 +1092,7 @@ body.dialog-open{overflow:hidden}
 .payment-toggle{display:flex;align-items:flex-start;gap:.65rem;line-height:1.5}
 .payment-toggle input{margin-top:.25rem;accent-color:var(--accent)}
 .payment-field{display:grid;gap:.3rem;max-width:16rem}
-.payment-field input,.payment-rate-row input{min-height:44px;padding:.5rem .65rem;border:1px solid var(--line);border-radius:.45rem;background:#fff;color:var(--fg);font:inherit}
+.payment-field input,.payment-rate-row input{min-height:44px;padding:.5rem .65rem;border:1px solid var(--line);border-radius:.45rem;background:#fff;color:#16242f;color-scheme:light;font:inherit}
 .payment-rates{border:0;margin:0;padding:0;display:grid;gap:.5rem;min-width:0}
 .payment-rates legend{padding:0;color:var(--mut);font-size:.8rem}
 .payment-rate-row{display:grid;grid-template-columns:2.5rem minmax(0,10rem) 1.2rem;align-items:center;gap:.5rem}
