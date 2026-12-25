@@ -1,3 +1,4 @@
+import uuid
 from unittest.mock import call, patch
 
 from django.core import mail
@@ -15,6 +16,7 @@ from orders.notifications import (
     enqueue_order_email,
     queue_order_email,
 )
+from orders.services import create_order
 from orders.tests.utils import OrderAPITestBase
 
 ORDER_ID = "11111111-1111-4111-8111-111111111111"
@@ -106,7 +108,9 @@ class OrderEmailDeliveryTests(OrderAPITestBase):
         self.assertEqual(
             response.status_code, 201, response.content.decode()
         )
-        return Order.objects.get(pk=response.json()["order"]["order_id"])
+        order = Order.objects.get(pk=response.json()["order"]["order_id"])
+        order.email_notifications.all().delete()
+        return order
 
     def test_queue_creates_one_notification_and_schedules_once(self):
         order = self.make_stored_order()
@@ -269,3 +273,118 @@ class OrderEmailDeliveryTests(OrderAPITestBase):
             len(logs.records), MAX_DELIVERY_ATTEMPTS
         )
         self.assertEqual(len(mail.outbox), 0)
+
+
+@override_settings(
+    EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
+    ACCOUNTS_FRONTEND_BASE_URL="https://app.example.test",
+)
+class OrderEmailCreationTriggerTests(OrderAPITestBase):
+    def setUp(self):
+        super().setUp()
+        mail.outbox.clear()
+
+    def make_quote_for_order(self):
+        listing, variant = self.make_single()
+        self.use_priced_provider(custom_price="20.00")
+        return self.create_quote([self.single_item(listing, variant)])
+
+    def test_new_order_queues_and_sends_created_email_after_commit(self):
+        quote = self.make_quote_for_order()
+        payload = self.order_payload(quote)
+        with patch(
+            "orders.tasks.send_order_email.delay",
+            side_effect=deliver_order_email,
+        ) as delay:
+            with self.captureOnCommitCallbacks(execute=True):
+                response = self.post_order(payload)
+
+        self.assertEqual(
+            response.status_code, 201, response.content.decode()
+        )
+        order_id = response.json()["order"]["order_id"]
+        notification = OrderEmailNotification.objects.get(
+            order_id=order_id,
+            kind=OrderEmailNotification.Kind.CREATED,
+        )
+        self.assertEqual(
+            notification.status, OrderEmailNotification.Status.SENT
+        )
+        self.assertEqual(len(mail.outbox), 1)
+        message = mail.outbox[0]
+        self.assertEqual(message.to, [self.user.email])
+        self.assertIn(order_id, message.subject)
+        self.assertIn(
+            f"https://app.example.test/account/orders/{order_id}",
+            message.body,
+        )
+        delay.assert_called_once_with(notification.pk)
+
+    def test_replay_does_not_create_or_send_second_email(self):
+        quote = self.make_quote_for_order()
+        payload = self.order_payload(quote)
+        with patch(
+            "orders.tasks.send_order_email.delay",
+            side_effect=deliver_order_email,
+        ) as delay:
+            with self.captureOnCommitCallbacks(execute=True):
+                first = self.post_order(payload)
+            with self.captureOnCommitCallbacks(execute=True):
+                second = self.post_order(payload)
+
+        self.assertEqual(first.status_code, 201, first.content.decode())
+        self.assertEqual(second.status_code, 200, second.content.decode())
+        self.assertTrue(second.json()["replayed"])
+        self.assertEqual(
+            OrderEmailNotification.objects.filter(
+                kind=OrderEmailNotification.Kind.CREATED
+            ).count(),
+            1,
+        )
+        self.assertEqual(delay.call_count, 1)
+        self.assertEqual(len(mail.outbox), 1)
+
+    def test_creation_survives_email_enqueue_failure(self):
+        quote = self.make_quote_for_order()
+        payload = self.order_payload(quote)
+        with patch(
+            "orders.tasks.send_order_email.delay",
+            side_effect=RuntimeError("broker down"),
+        ) as delay, self.assertLogs(
+            "orders.notifications", level="WARNING"
+        ):
+            with self.captureOnCommitCallbacks(execute=True):
+                response = self.post_order(payload)
+
+        self.assertEqual(
+            response.status_code, 201, response.content.decode()
+        )
+        order_id = response.json()["order"]["order_id"]
+        self.assertTrue(Order.objects.filter(pk=order_id).exists())
+        notification = OrderEmailNotification.objects.get(
+            order_id=order_id,
+            kind=OrderEmailNotification.Kind.CREATED,
+        )
+        self.assertEqual(
+            notification.status, OrderEmailNotification.Status.PENDING
+        )
+        self.assertEqual(mail.outbox, [])
+        delay.assert_called_once_with(notification.pk)
+
+    def test_rolled_back_order_leaves_no_notification(self):
+        quote = self.make_quote_for_order()
+        payload = {
+            "quote_id": quote["quote_id"],
+            "service_id": 10,
+            "operation_id": str(uuid.uuid4()),
+        }
+        with patch("orders.tasks.send_order_email.delay") as delay:
+            with self.assertRaises(RuntimeError):
+                with transaction.atomic():
+                    create_order(self.user, payload)
+                    raise RuntimeError("rollback")
+
+        self.assertEqual(Order.objects.count(), 0)
+        self.assertEqual(OrderEmailNotification.objects.count(), 0)
+        self.assertEqual(mail.outbox, [])
+        delay.assert_not_called()

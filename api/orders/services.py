@@ -54,11 +54,13 @@ from shipping.services import _lock_config, get_shipping_settings
 from .models import (
     CommercialLimitReservation,
     Order,
+    OrderEmailNotification,
     OrderItem,
     OrderItemComponent,
     OrderOperation,
     StockReservation,
 )
+from .notifications import queue_order_email
 
 CREATE_FIELDS = frozenset({"quote_id", "service_id", "operation_id"})
 MAX_MONEY = Decimal("9999999999.99")
@@ -727,6 +729,7 @@ def _commit_order(
                 "updated_at",
             ]
         )
+        queue_order_email(order, OrderEmailNotification.Kind.CREATED)
     return order
 
 
