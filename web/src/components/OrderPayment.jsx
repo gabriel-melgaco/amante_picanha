@@ -36,6 +36,8 @@ function PaymentIcon({ name }) {
 const BLOCKED_MESSAGES = {
   seller_installment_interest_unverified:
     'Parcelas acima de 1x estão suspensas até a loja validar o custo de financiamento e o valor final cobrado pelo Mercado Pago.',
+  store_surcharge_disabled:
+    'Parcelas acima de 1x estão desabilitadas pela configuração da loja.',
   amount_limit: 'Esta parcela excede o limite de valor permitido.',
 }
 
@@ -300,6 +302,8 @@ function paymentErrorMessage(result) {
       return 'Escolha uma quantidade de parcelas disponível.'
     case 'installment_interest_unverified':
       return 'Parcelas acima de 1x estão suspensas até a loja validar o custo de financiamento e o valor final cobrado pelo Mercado Pago.'
+    case 'store_surcharge_disabled':
+      return 'Parcelas acima de 1x estão desabilitadas pela configuração da loja.'
     case 'operation_conflict':
       return 'Esta operação já foi usada com outra intenção.'
     case 'rate_limited':

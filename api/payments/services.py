@@ -534,6 +534,16 @@ def _settings_card_ready(settings_obj):
     return True, ""
 
 
+def _multi_installment_block_reason(settings_obj, runtime):
+    # Sandbox may exercise configured installments once the store surcharge is
+    # explicit; production waits for proof of MP's final buyer total.
+    if not settings_obj.store_surcharge_enabled:
+        return "store_surcharge_disabled"
+    if runtime.environment != "sandbox":
+        return "seller_installment_interest_unverified"
+    return ""
+
+
 def public_payment_options(order, *, now=None):
     now = now or _now()
     settings_obj = get_payment_settings()
@@ -582,6 +592,7 @@ def public_payment_options(order, *, now=None):
     if not card_ready:
         return options
     rates = _installment_rates(settings_obj)
+    multi_block_reason = _multi_installment_block_reason(settings_obj, runtime)
     for number in range(1, settings_obj.max_installments + 1):
         rate = rates[number]
         plan = compute_plan(base, rate, number)
@@ -594,13 +605,12 @@ def public_payment_options(order, *, now=None):
                 }
             )
             continue
-        # The settings checkbox cannot prove the final amount charged by MP.
-        if number > 1:
+        if number > 1 and multi_block_reason:
             options["card"]["blocked_installments"].append(
                 {
                     "installments": number,
                     "rate_percent": _rate_text(rate),
-                    "reason": "seller_installment_interest_unverified",
+                    "reason": multi_block_reason,
                 }
             )
             continue
@@ -2546,10 +2556,17 @@ def create_payment_attempt(user, order_id, data, *, now=None, gateway=None):
                 "Escolha uma quantidade de parcelas configurada.",
             )
         if installments > 1:
-            raise PaymentConflict(
-                "installment_interest_unverified",
-                "O valor final do parcelamento no Mercado Pago ainda não foi comprovado antes do aceite.",
-            )
+            block_reason = _multi_installment_block_reason(settings_obj, runtime)
+            if block_reason == "store_surcharge_disabled":
+                raise PaymentConflict(
+                    "store_surcharge_disabled",
+                    "Parcelas acima de 1x estão desabilitadas pela configuração da loja.",
+                )
+            if block_reason:
+                raise PaymentConflict(
+                    "installment_interest_unverified",
+                    "Parcelas acima de 1x estão suspensas até a loja validar o custo de financiamento e o valor final cobrado pelo Mercado Pago.",
+                )
         rate_percent = rates[installments]
         plan = compute_plan(order.total, rate_percent, installments)
         if plan["total_amount"] > MAX_MONEY:

@@ -123,6 +123,9 @@ describe('ManagementPayments', () => {
     expect(await screen.findByLabelText('Máximo de parcelas (0 a 36)')).toHaveValue('2')
     expect(screen.getByLabelText('Acréscimo da loja da parcela 1x')).toHaveValue('0.0000')
     expect(screen.getByLabelText('Acréscimo da loja da parcela 2x')).toHaveValue('3.5000')
+    expect(screen.getByText(/não libera parcelas acima de 1x/)).toBeInTheDocument()
+    expect(screen.getByText(/No sandbox, marcar disponibiliza as parcelas acima de 1x/)).toBeInTheDocument()
+    expect(screen.getByText(/Em produção, parcelas acima de 1x continuam bloqueadas/)).toBeInTheDocument()
     expect(await screen.findByText(/Pix · Pedido/)).toBeInTheDocument()
     expect(screen.getByText(/Total/)).toHaveTextContent(/R\$\s*120,00/)
     expect(screen.getByText(/Pedido MP ORD01ADMIN/)).toBeInTheDocument()
@@ -159,6 +162,7 @@ describe('ManagementPayments', () => {
     await user.click(surcharge)
     expect(screen.queryByLabelText('Acréscimo da loja da parcela 1x')).not.toBeInTheDocument()
     expect(screen.getByText(/Acréscimo da loja desativado/)).toBeInTheDocument()
+    expect(screen.getByText(/parcelas acima de 1x ficam bloqueadas/)).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Salvar configurações' }))
     await waitFor(() => {
       expect(updateManagedPaymentSettings).toHaveBeenCalledWith({

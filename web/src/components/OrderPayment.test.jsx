@@ -226,7 +226,72 @@ describe('OrderPayment idempotency and recovery', () => {
     expect(screen.getByRole('checkbox', { name: /Confirmo o total de R\$\s*122,40 em 1x de R\$\s*122,40, com acréscimo da loja de R\$\s*2,40/ })).toBeInTheDocument()
     expect(screen.getByText(/2x: Parcelas acima de 1x estão suspensas/)).toBeInTheDocument()
     expect(screen.queryByText(/2x de/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/sem juros/i)).not.toBeInTheDocument()
   })
+
+  it('explains that installments are disabled by store configuration without asking for absorption', async () => {
+    const options = enabledOptions()
+    options.card.store_surcharge_enabled = false
+    options.card.installments = [{
+      ...options.card.installments[0],
+      rate_percent: '0.0000',
+      surcharge_amount: '0.00',
+      total_amount: '120.00',
+      installment_amount: '120.00',
+    }]
+    options.card.blocked_installments = [{
+      installments: 2,
+      rate_percent: '0.0000',
+      reason: 'store_surcharge_disabled',
+    }]
+    fetchPaymentOptions.mockResolvedValueOnce({ kind: 'ok', status: 200, options })
+    renderPayment()
+
+    await userEvent.setup().click(await screen.findByRole('tab', { name: 'Cartão de crédito' }))
+    const blocked = screen.getByText(/2x: Parcelas acima de 1x estão desabilitadas pela configuração da loja/)
+    expect(blocked).toBeInTheDocument()
+    expect(blocked.textContent).not.toMatch(/absorv|juros do parcelamento/i)
+    expect(screen.queryByText(/2x de/)).not.toBeInTheDocument()
+  })
+
+  it('shows the store-disabled reason when card creation is refused after preview', async () => {
+    let brickSettings = null
+    class FakeMercadoPago {
+      bricks() {
+        return {
+          create: vi.fn(async (brick, container, settings) => {
+            brickSettings = settings
+            settings.callbacks.onReady()
+            return { unmount: vi.fn() }
+          }),
+        }
+      }
+    }
+    window.MercadoPago = FakeMercadoPago
+    createPaymentAttempt.mockResolvedValueOnce({
+      kind: 'store_surcharge_disabled',
+      status: 409,
+      code: 'store_surcharge_disabled',
+      detail: 'disabled',
+    })
+    const user = userEvent.setup()
+    renderPayment()
+
+    await user.click(await screen.findByRole('tab', { name: 'Cartão de crédito' }))
+    await user.click(screen.getByRole('checkbox', { name: /Confirmo o total/ }))
+    await waitFor(() => expect(brickSettings).not.toBeNull())
+    await act(async () => {
+      await brickSettings.callbacks.onSubmit({
+        token: 'a'.repeat(32),
+        payment_method_id: 'visa',
+        installments: 1,
+      })
+    })
+    expect(
+      await screen.findByText(/Parcelas acima de 1x estão desabilitadas pela configuração da loja/),
+    ).toBeInTheDocument()
+  })
+
   it('shows the item thumbnail and a processing screen until the payment request finishes', async () => {
     const pending = deferred()
     createPaymentAttempt.mockReturnValue(pending.promise)

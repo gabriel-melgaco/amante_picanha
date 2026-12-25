@@ -134,6 +134,7 @@ const ERROR_KINDS = {
   payment_method_unavailable: 'method_unavailable',
   installment_unavailable: 'installment_unavailable',
   installment_interest_unverified: 'installment_interest_unverified',
+  store_surcharge_disabled: 'store_surcharge_disabled',
   payment_operation_conflict: 'operation_conflict',
   payment_operation_closed: 'operation_closed',
   payment_rate_limited: 'rate_limited',

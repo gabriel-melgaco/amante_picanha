@@ -504,6 +504,7 @@ describe('Detalhe do pedido', () => {
     expect(screen.getAllByText(/1x de R\$\s*120,00/).length).toBeGreaterThan(0)
     expect(screen.getAllByText(/2x de R\$\s*63,00/).length).toBeGreaterThan(0)
     expect(screen.getByText(/Acréscimo da loja R\$\s*6,00/)).toBeInTheDocument()
+    expect(screen.queryByText(/sem juros/i)).not.toBeInTheDocument()
     await user.click(screen.getByRole('radio', { name: /2x de/ }))
     expect(screen.getByText(/Confirmo o total de/)).toHaveTextContent(/R\$\s*126,00/)
     expect(screen.getByText(/acréscimo da loja de R\$\s*6,00/)).toBeInTheDocument()

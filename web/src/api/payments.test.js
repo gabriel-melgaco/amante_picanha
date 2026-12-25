@@ -358,6 +358,7 @@ describe('payments API contracts', () => {
       [jsonResponse({ code: 'order_expired', detail: 'expired' }, 409), 'order_expired'],
       [jsonResponse({ code: 'order_already_paid', detail: 'paid' }, 409), 'order_paid'],
       [jsonResponse({ code: 'installment_interest_unverified', detail: 'no' }, 409), 'installment_interest_unverified'],
+      [jsonResponse({ code: 'store_surcharge_disabled', detail: 'disabled' }, 409), 'store_surcharge_disabled'],
       [jsonResponse({ code: 'payment_rate_limited' }, 429), 'rate_limited'],
       [jsonResponse({ code: 'payment_provider_unavailable' }, 503), 'provider_unavailable'],
       [jsonResponse({ code: 'payment_not_found' }, 404), 'not_found'],

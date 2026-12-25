@@ -425,9 +425,8 @@ export default function ManagementPayments() {
               />
               <span>
                 Declaração administrativa: a loja pretende absorver o custo de
-                parcelamento do Mercado Pago. Esta marcação não configura a conta
-                nem comprova o preço final. Parcelas acima de 1x permanecem
-                suspensas até validação da conta e do valor cobrado ao comprador.
+                parcelamento do Mercado Pago. Esta marcação não configura a conta,
+                não comprova o preço final e não libera parcelas acima de 1x.
               </span>
             </label>
             <label className="payment-toggle">
@@ -441,7 +440,10 @@ export default function ManagementPayments() {
               />
               <span>
                 Cobrar acréscimo próprio da loja do comprador (não é juros do
-                Mercado Pago). Quando desmarcado, as taxas são salvas como 0%.
+                Mercado Pago). No sandbox, marcar disponibiliza as parcelas acima de
+                1x configuradas; desmarcar bloqueia essas parcelas e salva as taxas
+                como 0%. Em produção, parcelas acima de 1x continuam bloqueadas até
+                comprovação do custo de financiamento e do valor final no Mercado Pago.
               </span>
             </label>
             <div className="payment-field">
@@ -478,8 +480,9 @@ export default function ManagementPayments() {
             )}
             {Number(form.max_installments) > 0 && !form.store_surcharge_enabled && (
               <p className="account-pending">
-                Acréscimo da loja desativado: as taxas serão salvas como 0%.
-                Isso não elimina eventual custo de financiamento do Mercado Pago.
+                Acréscimo da loja desativado: as taxas serão salvas como 0% e as
+                parcelas acima de 1x ficam bloqueadas. Isso não elimina eventual
+                custo de financiamento do Mercado Pago.
               </p>
             )}
             {saveError && <AuthAlert tone="error" autoFocus>{saveError}</AuthAlert>}
