@@ -2047,6 +2047,27 @@ describe('Checkout order confirmation', () => {
     expect(localStorage.getItem(ORDER_INTENT_KEY)).toBeNull()
   })
 
+  it('treats a provider invalid response as definitive and clears the pending intent', async () => {
+    const user = userEvent.setup()
+    createOrder.mockResolvedValueOnce({
+      kind: 'provider_invalid_response',
+      status: 502,
+      code: 'melhor_envio_invalid_response',
+    })
+    await prepareConfirmableCart(user)
+    await user.click(screen.getByRole('button', { name: 'Confirmar pedido' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      /O Melhor Envio retornou uma resposta inválida/,
+    )
+    expect(cart.clearListingCart).not.toHaveBeenCalled()
+    expect(
+      screen.queryByRole('heading', { name: 'Pedido pendente de confirmação' }),
+    ).not.toBeInTheDocument()
+    expect(localStorage.getItem(ORDER_INTENT_KEY)).toBeNull()
+    expect(screen.getByRole('button', { name: 'Confirmar pedido' })).toBeEnabled()
+  })
+
   it('recovers a persisted pending intent after reload using the original operation_id', async () => {
     const user = userEvent.setup()
     const persisted = saveOrderIntent({

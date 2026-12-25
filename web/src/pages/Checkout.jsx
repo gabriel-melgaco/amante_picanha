@@ -154,7 +154,20 @@ function RecentAddress({ address, onSelect }) {
   )
 }
 
+function isProviderInvalidResponse(result) {
+  return (
+    result?.kind === 'provider_invalid_response'
+    || (
+      result?.kind === 'invalid_response'
+      && result?.code === 'melhor_envio_invalid_response'
+    )
+  )
+}
+
 function orderErrorMessage(result) {
+  if (isProviderInvalidResponse(result)) {
+    return 'O Melhor Envio retornou uma resposta inválida. Tente confirmar novamente.'
+  }
   switch (result?.kind) {
     case 'quote_changed':
       return 'Os dados do frete mudaram. Escolha novamente uma opção e confirme o pedido.'
@@ -213,6 +226,7 @@ function orderErrorMessage(result) {
 }
 
 function isUncertainOrderFailure(result) {
+  if (isProviderInvalidResponse(result)) return false
   return [
     'timeout',
     'network',
