@@ -12,7 +12,7 @@ import {
   saveOrderIntent,
 } from '../lib/orderIntent.js'
 import { useCart } from '../lib/CartContext.jsx'
-import { cartLineUnavailableMessage, formatBRL } from '../lib/cart.js'
+import { cartLineUnavailableMessage, formatBRL, formatCents } from '../lib/cart.js'
 import { CLIENTS_CHANGED_EVENT } from '../lib/clientEvents.js'
 import {
   clearCheckoutIntent,
@@ -36,6 +36,26 @@ const TYPE_LABELS = {
 }
 
 const STEPS = ['Carrinho', 'Identificação', 'Dados', 'Endereço', 'Revisão']
+const STEP_ICONS = ['cart', 'user', 'document', 'pin', 'check']
+
+const ICON_PATHS = {
+  cart: 'M3 4h2l2 11h12l2-8H6M9 20h.01M18 20h.01',
+  user: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM4 21v-2a8 8 0 0 1 16 0v2',
+  document: 'M6 3h9l4 4v14H6zM15 3v5h4M9 12h7M9 16h7',
+  pin: 'M20 10c0 5-8 11-8 11S4 15 4 10a8 8 0 1 1 16 0ZM12 10h.01',
+  check: 'M4 12l5 5L20 6',
+  bag: 'M4 8h16l-1 13H5L4 8ZM9 9V6a3 3 0 0 1 6 0v3',
+  truck: 'M3 6h11v10H3zM14 9h4l3 3v4h-7zM8 19h.01M18 19h.01',
+  card: 'M3 6h18v12H3zM3 10h18M7 15h4',
+}
+
+function CheckoutIcon({ name }) {
+  return (
+    <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+      <path d={ICON_PATHS[name]} />
+    </svg>
+  )
+}
 
 function Steps({ current, onNavigate }) {
   const currentIndex = STEPS.indexOf(current)
@@ -52,10 +72,14 @@ function Steps({ current, onNavigate }) {
                 className="checkout-step-button"
                 onClick={() => onNavigate(step)}
               >
-                {step}
+                <span className="checkout-step-icon"><CheckoutIcon name={STEP_ICONS[index]} /></span>
+                <span>{step}</span>
               </button>
             ) : (
-              <span>{step}</span>
+              <span className="checkout-step-label">
+                <span className="checkout-step-icon"><CheckoutIcon name={STEP_ICONS[index]} /></span>
+                <span>{step}</span>
+              </span>
             )}
           </li>
         )
@@ -75,7 +99,7 @@ function ProfileSummary({ profile, onEdit }) {
   return (
     <section className="account-section" aria-labelledby="checkout-profile-title">
       <div className="account-toolbar">
-        <h2 id="checkout-profile-title">Dados do comprador</h2>
+        <h2 id="checkout-profile-title" className="checkout-icon-heading"><CheckoutIcon name="user" />Dados do comprador</h2>
         <button className="account-secondary" type="button" onClick={onEdit}>
           Editar dados
         </button>
@@ -112,7 +136,7 @@ function RecentAddress({ address, onSelect }) {
   return (
     <section className="account-section" aria-labelledby="checkout-recent-title">
       <div className="account-toolbar">
-        <h2 id="checkout-recent-title">Adicionado agora</h2>
+        <h2 id="checkout-recent-title" className="checkout-icon-heading"><CheckoutIcon name="pin" />Adicionado agora</h2>
         <button
           className="account-secondary"
           type="button"
@@ -242,211 +266,209 @@ function ReviewedData({
       className="checkout-review-card"
       aria-labelledby="checkout-reviewed-title"
     >
-      <h2 id="checkout-reviewed-title" tabIndex={-1}>Dados revisados</h2>
-      <p className="account-pending">
-        <strong>A compra ainda não foi paga.</strong>{' '}
-        Confira os dados, calcule o frete e confirme o pedido. O pagamento
-        ainda não está disponível.
+      <h2 id="checkout-reviewed-title" tabIndex={-1} className="checkout-icon-heading">
+        <CheckoutIcon name="check" />Dados revisados
+      </h2>
+      <p className="checkout-review-intro">
+        Confira o pedido e escolha o frete. Após confirmar, o pedido fica aguardando pagamento.
       </p>
 
-      <div className="customer-identity">
-        <p>
-          <span className="identity-label">Tipo de pessoa</span>
-          <strong>{TYPE_LABELS[profile.person_type]}</strong>
-        </p>
-        {names.map(([label, value]) => value ? (
-          <p key={label}>
-            <span className="identity-label">{label}</span>
-            <strong>{value}</strong>
-          </p>
-        ) : null)}
-        <p>
-          <span className="identity-label">Documento</span>
-          <strong>{profile.document_masked}</strong>
-        </p>
-        <p>
-          <span className="identity-label">Telefone</span>
-          <strong>{profile.phone}</strong>
-        </p>
-      </div>
-
-      <div className="checkout-review-address">
-        <h3>Endereço escolhido</h3>
-        <AddressLines address={address} />
-      </div>
-
-      <div className="checkout-review-items">
-        <h3>Itens no carrinho</h3>
-        <ul>
-          {lines.map(line => {
-            const optionLabels = Array.isArray(line.optionLabels) ? line.optionLabels : []
-            return (
-              <li key={line.key}>
-                <span>
-                  {line.name}{line.detail ? ` — ${line.detail}` : ''}
-                  {optionLabels.length > 0 && (
-                    <small className="checkout-item-options">
-                      {optionLabels.join(' · ')}
-                    </small>
-                  )}
-                </span>
-                <span>{line.quantity} un.</span>
-              </li>
-            )
-          })}
-        </ul>
-      </div>
-
-      <section className="checkout-freight" aria-labelledby="checkout-freight-title">
-        <h3 id="checkout-freight-title">Frete</h3>
-        {quote.phase === 'idle' && (
-          <>
-            <p>Calcule o frete para ver as opções disponíveis para este endereço.</p>
-            <div className="account-actions">
-              <button
-                className="account-submit"
-                type="button"
-                onClick={onCalculateQuote}
-              >
-                Calcular frete
-              </button>
-            </div>
-          </>
-        )}
-        {quote.phase === 'loading' && (
-          <>
-            <p className="account-pending" role="status">Calculando frete…</p>
-            <div className="account-actions">
-              <button className="account-submit" type="button" disabled>
-                Calculando…
-              </button>
-            </div>
-          </>
-        )}
-        {quote.phase === 'expired' && (
-          <>
-            <p className="field-error" role="alert">
-              {quote.message || 'A cotação expirou. Calcule o frete novamente.'}
-            </p>
-            <div className="account-actions">
-              <button
-                className="account-submit"
-                type="button"
-                onClick={onCalculateQuote}
-              >
-                Calcular frete novamente
-              </button>
-            </div>
-          </>
-        )}
-        {quote.phase === 'error' && (
-          <>
-            <p className="field-error" role="alert">{quote.message}</p>
-            <div className="account-actions">
-              <button
-                className="account-secondary"
-                type="button"
-                onClick={onCalculateQuote}
-              >
-                Tentar calcular novamente
-              </button>
-            </div>
-          </>
-        )}
-        {quote.phase === 'ready' && quote.quote && (
-          <div className="checkout-quote">
-            <p className="checkout-quote-subtotal">
-              Subtotal <strong>{formatBRL(quote.quote.subtotal)}</strong>
-            </p>
-            <fieldset className="checkout-quote-options">
-              <legend>Escolha o serviço de frete</legend>
-              {quote.quote.options.map(option => {
-                const checked = selectedServiceId === option.service_id
+      <div className="checkout-review-grid">
+        <aside className="checkout-review-aside" aria-label="Resumo do pedido">
+          <div className="checkout-review-items">
+            <h3 className="checkout-icon-heading"><CheckoutIcon name="bag" />Resumo do pedido</h3>
+            <ul>
+              {lines.map(line => {
+                const optionLabels = Array.isArray(line.optionLabels) ? line.optionLabels : []
                 return (
-                  <label
-                    key={option.service_id}
-                    className={`checkout-quote-option${checked ? ' is-selected' : ''}`}
-                  >
-                    <input
-                      type="radio"
-                      name="shipping-quote-option"
-                      value={option.service_id}
-                      checked={checked}
-                      disabled={orderSubmission.phase === 'submitting'}
-                      onChange={() => onSelectService(option.service_id)}
-                    />
-                    <span className="checkout-quote-option-body">
-                      <strong>{option.company_name} — {option.service_name}</strong>
-                      <span>
-                        {formatBRL(option.custom_price)} · Prazo estimado:{' '}
-                        {option.custom_delivery_time} dia(s)
-                      </span>
+                  <li key={line.key}>
+                    <span>
+                      {line.name}{line.detail ? ` — ${line.detail}` : ''}
+                      {optionLabels.length > 0 && (
+                        <small className="checkout-item-options">
+                          {optionLabels.join(' · ')}
+                        </small>
+                      )}
                     </span>
-                  </label>
+                    <span>{line.quantity} un.</span>
+                  </li>
                 )
               })}
-            </fieldset>
-            {selectedOption ? (
-              <div className="checkout-quote-summary" aria-live="polite">
-                <p>
-                  <span>Subtotal</span>{' '}
-                  <strong>{formatBRL(quote.quote.subtotal)}</strong>
-                </p>
-                <p>
-                  <span>
-                    Frete ({selectedOption.company_name} — {selectedOption.service_name})
-                  </span>{' '}
-                  <strong>{formatBRL(selectedOption.custom_price)}</strong>
-                </p>
-                <p>
-                  <span>Total estimado</span>{' '}
-                  <strong>{formatBRL(selectedOption.total_estimated)}</strong>
-                </p>
-                <p className="account-pending">
-                  O frete será recotado ao confirmar. O pedido será criado
-                  como Aguardando pagamento, ainda não pago.
-                </p>
-              </div>
-            ) : (
-              <p className="account-pending">
-                Selecione um serviço de frete para ver o total estimado.
+            </ul>
+            <div className="checkout-quote-summary" aria-live="polite">
+              <p>
+                <span>Subtotal</span>
+                <strong>{quote.phase === 'ready' && quote.quote
+                  ? formatBRL(quote.quote.subtotal)
+                  : formatCents(lines.reduce((total, line) => total + line.unitTotalCents, 0))}</strong>
               </p>
-            )}
-            <p className="field-hint">
-              O total é recotado antes de confirmar. O pedido será criado
-              como Aguardando pagamento, ainda não pago.
+              <p>
+                <span>Frete</span>
+                <strong>{selectedOption ? formatBRL(selectedOption.custom_price) : 'A calcular'}</strong>
+              </p>
+              <p className="checkout-total">
+                <span>Total estimado</span>
+                <strong>{selectedOption ? formatBRL(selectedOption.total_estimated) : 'Após escolher o frete'}</strong>
+              </p>
+            </div>
+          </div>
+        </aside>
+
+        <div className="checkout-review-main">
+          <h3 className="checkout-review-buyer-title checkout-icon-heading"><CheckoutIcon name="user" />Dados do comprador</h3>
+          <div className="customer-identity">
+            <p>
+              <span className="identity-label">Tipo de pessoa</span>
+              <strong>{TYPE_LABELS[profile.person_type]}</strong>
+            </p>
+            {names.map(([label, value]) => value ? (
+              <p key={label}>
+                <span className="identity-label">{label}</span>
+                <strong>{value}</strong>
+              </p>
+            ) : null)}
+            <p>
+              <span className="identity-label">Documento</span>
+              <strong>{profile.document_masked}</strong>
+            </p>
+            <p>
+              <span className="identity-label">Telefone</span>
+              <strong>{profile.phone}</strong>
             </p>
           </div>
-        )}
-      </section>
 
-      <div className="checkout-placeholder">
-        <h3>Pagamento</h3>
-        <p>O pagamento será escolhido e confirmado na tela do pedido, pelo Mercado Pago.</p>
-      </div>
+          <div className="checkout-review-address">
+            <h3 className="checkout-icon-heading"><CheckoutIcon name="pin" />Endereço escolhido</h3>
+            <AddressLines address={address} />
+          </div>
 
-      <div className="checkout-finalize">
-        {(orderSubmission.phase === 'error' || orderSubmission.phase === 'uncertain') && orderSubmission.message && (
-          <p className="field-error" role="alert">{orderSubmission.message}</p>
-        )}
-        <button
-          className="account-submit"
-          type="button"
-          disabled={!canConfirmOrder}
-          onClick={onConfirmOrder}
-          aria-describedby={canConfirmOrder ? undefined : 'checkout-finalize-note'}
-        >
-          {orderSubmission.phase === 'submitting'
-            ? 'Confirmando pedido…'
-            : orderSubmission.phase === 'uncertain'
-              ? 'Tentar confirmar novamente'
-              : 'Confirmar pedido'}
-        </button>
-        {!canConfirmOrder && (
-          <p id="checkout-finalize-note" className="account-pending">
-            Calcule o frete e escolha um serviço para confirmar o pedido. O meio de pagamento é escolhido na tela do pedido.
-          </p>
-        )}
+          <section className="checkout-freight" aria-labelledby="checkout-freight-title">
+            <h3 id="checkout-freight-title" className="checkout-icon-heading"><CheckoutIcon name="truck" />Frete</h3>
+            {quote.phase === 'idle' && (
+              <>
+                <p>Calcule o frete para ver as opções disponíveis para este endereço.</p>
+                <div className="account-actions">
+                  <button
+                    className="account-submit"
+                    type="button"
+                    onClick={onCalculateQuote}
+                  >
+                    Calcular frete
+                  </button>
+                </div>
+              </>
+            )}
+            {quote.phase === 'loading' && (
+              <>
+                <p className="account-pending" role="status">Calculando frete…</p>
+                <div className="account-actions">
+                  <button className="account-submit" type="button" disabled>
+                    Calculando…
+                  </button>
+                </div>
+              </>
+            )}
+            {quote.phase === 'expired' && (
+              <>
+                <p className="field-error" role="alert">
+                  {quote.message || 'A cotação expirou. Calcule o frete novamente.'}
+                </p>
+                <div className="account-actions">
+                  <button
+                    className="account-submit"
+                    type="button"
+                    onClick={onCalculateQuote}
+                  >
+                    Calcular frete novamente
+                  </button>
+                </div>
+              </>
+            )}
+            {quote.phase === 'error' && (
+              <>
+                <p className="field-error" role="alert">{quote.message}</p>
+                <div className="account-actions">
+                  <button
+                    className="account-secondary"
+                    type="button"
+                    onClick={onCalculateQuote}
+                  >
+                    Tentar calcular novamente
+                  </button>
+                </div>
+              </>
+            )}
+            {quote.phase === 'ready' && quote.quote && (
+              <div className="checkout-quote">
+                <fieldset className="checkout-quote-options">
+                  <legend>Escolha o serviço de frete</legend>
+                  {quote.quote.options.map(option => {
+                    const checked = selectedServiceId === option.service_id
+                    return (
+                      <label
+                        key={option.service_id}
+                        className={`checkout-quote-option${checked ? ' is-selected' : ''}`}
+                      >
+                        <input
+                          type="radio"
+                          name="shipping-quote-option"
+                          value={option.service_id}
+                          checked={checked}
+                          disabled={orderSubmission.phase === 'submitting'}
+                          onChange={() => onSelectService(option.service_id)}
+                        />
+                        <span className="checkout-quote-option-body">
+                          <strong>{option.company_name} — {option.service_name}</strong>
+                          <span>
+                            {formatBRL(option.custom_price)} · Prazo estimado:{' '}
+                            {option.custom_delivery_time} dia(s)
+                          </span>
+                        </span>
+                      </label>
+                    )
+                  })}
+                </fieldset>
+                {!selectedOption && (
+                  <p className="account-pending">
+                    Selecione um serviço de frete para ver o total estimado.
+                  </p>
+                )}
+                <p className="field-hint">
+                  O frete será recalculado ao confirmar o pedido.
+                </p>
+              </div>
+            )}
+          </section>
+
+          <div className="checkout-placeholder">
+            <h3 className="checkout-icon-heading"><CheckoutIcon name="card" />Pagamento</h3>
+            <p>Após confirmar o pedido, escolha Pix ou cartão na tela do pedido.</p>
+          </div>
+
+          <div className="checkout-finalize">
+            {(orderSubmission.phase === 'error' || orderSubmission.phase === 'uncertain') && orderSubmission.message && (
+              <p className="field-error" role="alert">{orderSubmission.message}</p>
+            )}
+            <button
+              className="account-submit"
+              type="button"
+              disabled={!canConfirmOrder}
+              onClick={onConfirmOrder}
+              aria-describedby={canConfirmOrder ? undefined : 'checkout-finalize-note'}
+            >
+              {orderSubmission.phase === 'submitting'
+                ? 'Confirmando pedido…'
+                : orderSubmission.phase === 'uncertain'
+                  ? 'Tentar confirmar novamente'
+                  : 'Confirmar pedido'}
+            </button>
+            {!canConfirmOrder && (
+              <p id="checkout-finalize-note" className="account-pending">
+                Calcule o frete e escolha um serviço para continuar.
+              </p>
+            )}
+          </div>
+        </div>
       </div>
     </section>
   )
@@ -1396,7 +1418,7 @@ export default function Checkout({ catalogStatus, onRetryCatalog }) {
             {editingProfile ? (
               <section className="account-section" aria-labelledby="checkout-edit-title">
                 <div className="account-toolbar">
-                  <h2 id="checkout-edit-title">Editar dados</h2>
+                  <h2 id="checkout-edit-title" className="checkout-icon-heading"><CheckoutIcon name="user" />Editar dados</h2>
                   <button
                     className="account-secondary"
                     type="button"
@@ -1454,7 +1476,7 @@ export default function Checkout({ catalogStatus, onRetryCatalog }) {
             )}
 
             <section className="account-section" aria-labelledby="checkout-review-title">
-              <h2 id="checkout-review-title">Revisão</h2>
+              <h2 id="checkout-review-title" className="checkout-icon-heading"><CheckoutIcon name="check" />Revisão</h2>
               <p className="account-pending">
                 Confira os dados do comprador e o endereço escolhido antes de continuar.
               </p>
@@ -1516,7 +1538,7 @@ export default function Checkout({ catalogStatus, onRetryCatalog }) {
   return (
     <ClientPageLayout
       title="Checkout"
-      intro="Confira os dados, os itens e calcule o frete. A confirmação cria um pedido local Aguardando pagamento; escolha Pix ou cartão na tela do pedido."
+      intro="Confirme seus dados e endereço, escolha o frete e revise o pedido. O pagamento é feito na próxima etapa."
       view={view}
       error={client.error}
       onRetry={client.retry}

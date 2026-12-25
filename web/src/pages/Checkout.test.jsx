@@ -627,7 +627,10 @@ describe('Checkout review', () => {
     expect(screen.getByText(/Avenida Exemplo/)).toBeInTheDocument()
     expect(screen.getByText(/Faca Teste/)).toBeInTheDocument()
     expect(screen.getByText('2 un.')).toBeInTheDocument()
-    expect(screen.getByText('A compra ainda não foi paga.')).toBeInTheDocument()
+    expect(screen.getByText(/o pedido fica aguardando pagamento/i)).toBeInTheDocument()
+    const orderSummary = screen.getByRole('complementary', { name: 'Resumo do pedido' })
+    expect(within(orderSummary).getByText('Subtotal').parentElement).toHaveTextContent('R$ 200,00')
+    expect(within(orderSummary).getByText('Total estimado').parentElement).toHaveTextContent('Após escolher o frete')
     expect(screen.getByRole('heading', { name: 'Frete' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Calcular frete' })).toBeEnabled()
     expect(screen.queryByRole('button', { name: 'Editar dados' })).not.toBeInTheDocument()
@@ -1096,14 +1099,14 @@ describe('Checkout review', () => {
     ).toBeEnabled()
     expect(screen.getByRole('heading', { name: 'Pagamento' })).toBeInTheDocument()
     expect(
-      screen.getByText('O pagamento será escolhido e confirmado na tela do pedido, pelo Mercado Pago.'),
+      screen.getByText('Após confirmar o pedido, escolha Pix ou cartão na tela do pedido.'),
     ).toBeInTheDocument()
 
     const finalize = screen.getByRole('button', { name: 'Confirmar pedido' })
     expect(finalize).toBeDisabled()
     expect(finalize).toHaveAttribute('aria-describedby', 'checkout-finalize-note')
     expect(document.getElementById('checkout-finalize-note')).toHaveTextContent(
-      'Calcule o frete e escolha um serviço para confirmar o pedido. O meio de pagamento é escolhido na tela do pedido.',
+      'Calcule o frete e escolha um serviço para continuar.',
     )
 
     const requests = [
@@ -1670,15 +1673,16 @@ describe('Checkout shipping quote', () => {
     expect(screen.getByText(/Correios — PAC/)).toBeInTheDocument()
     expect(screen.getByText(/R\$\s*20,00 · Prazo estimado: 4 dia\(s\)/)).toBeInTheDocument()
     expect(screen.getByText(/Jadlog — \.Package/)).toBeInTheDocument()
-    expect(screen.queryByText('Total estimado')).not.toBeInTheDocument()
+    expect(screen.getByText('Total estimado').parentElement).toHaveTextContent('Após escolher o frete')
     expect(screen.getByText(/Selecione um serviço de frete/)).toBeInTheDocument()
 
     await user.click(radios[0])
     expect(radios[0]).toBeChecked()
     expect(radios[1]).not.toBeChecked()
     expect(screen.getByText('Total estimado').parentElement).toHaveTextContent('R$ 220,00')
-    expect(screen.getByText(/Frete \(Correios — PAC\)/).parentElement).toHaveTextContent('R$ 20,00')
-    expect(screen.getByText(/O frete será recotado ao confirmar/)).toBeInTheDocument()
+    const orderSummary = screen.getByRole('complementary', { name: 'Resumo do pedido' })
+    expect(within(orderSummary).getByText('Frete').parentElement).toHaveTextContent('R$ 20,00')
+    expect(screen.getByText(/O frete será recalculado ao confirmar/)).toBeInTheDocument()
 
     const finalize = screen.getByRole('button', { name: 'Confirmar pedido' })
     expect(finalize).toBeEnabled()

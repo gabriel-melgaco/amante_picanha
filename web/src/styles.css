@@ -268,32 +268,57 @@ html:has(#account-panel[open]){overflow:hidden}
 .account-card{width:min(28rem,100%);padding:clamp(1.5rem,4vw,2.5rem);border:1px solid var(--line);border-radius:.75rem;background:linear-gradient(160deg,rgba(34,53,68,.96),rgba(21,34,46,.98));box-shadow:0 18px 50px rgba(0,0,0,.28)}
 .account-card--wide{width:min(52rem,100%)}
 .cart-actions{display:flex;justify-content:flex-end;margin-top:1rem}
-.checkout-steps{display:flex;flex-wrap:wrap;gap:.4rem .8rem;margin:1.4rem 0 0;padding:0;list-style:none;color:var(--mut);font-size:.75rem;letter-spacing:.06em;text-transform:uppercase}
-.checkout-steps li{display:flex;align-items:center;gap:.4rem}
-.checkout-steps li+li::before{content:"·";color:var(--line)}
-.checkout-step-button{display:inline-flex;align-items:center;min-height:44px;padding:0 .15rem;border:0;border-radius:.25rem;background:none;color:var(--accent);font:inherit;letter-spacing:inherit;text-transform:inherit;text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:.25em;cursor:pointer}
-.checkout-step-button:hover,.checkout-step-button:focus-visible{color:var(--fg)}
+.account-card--wide:has(.checkout-steps){width:min(72rem,100%)}
+.checkout-steps{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:.5rem;margin:1.8rem 0 .2rem;padding:0;list-style:none;color:var(--mut);font-size:.76rem}
+.checkout-steps li{min-width:0}
+.checkout-step-button,.checkout-step-label{display:flex;align-items:center;gap:.55rem;width:100%;min-height:48px;padding:.35rem .55rem;border:1px solid var(--line);border-radius:.45rem;background:rgba(21,34,46,.55);color:var(--mut);font:inherit;text-align:left}
+.checkout-step-button{color:var(--fg);cursor:pointer}
+.checkout-step-button:hover,.checkout-step-button:focus-visible{border-color:var(--accent);color:var(--accent)}
 .checkout-step-button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-.checkout-steps [aria-current='step']{color:var(--accent)}
+.checkout-step-icon{display:grid;place-items:center;flex:none;width:2rem;height:2rem;border-radius:.35rem;background:rgba(134,189,232,.1);color:var(--accent)}
+.checkout-steps [aria-current='step'] .checkout-step-label{border-color:var(--accent);background:rgba(134,189,232,.13);color:var(--fg)}
+.checkout-steps [aria-current='step'] .checkout-step-icon{background:var(--accent);color:var(--bg)}
+.checkout-icon-heading{display:flex;align-items:center;gap:.55rem}
+.checkout-icon-heading svg{flex:none;color:var(--accent)}
 .checkout-selected{margin-top:1rem;color:var(--mut);line-height:1.5}
 .address-card-actions{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem}
 .checkout-review-card{margin-top:1.8rem;padding-top:1.5rem;border-top:1px solid var(--line)}
 .checkout-review-card h2{font:700 1.6rem/1.2 var(--font-display)}
 .checkout-review-card h2:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
-.checkout-review-card h3{margin-top:1.2rem;font:700 1.1rem/1.3 var(--font-display);color:var(--fg)}
+.checkout-review-card h3{margin-top:0;font:700 1.1rem/1.3 var(--font-display);color:var(--fg)}
+.checkout-review-intro{margin-top:.5rem;color:var(--mut);line-height:1.55}
+.checkout-review-grid{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(18rem,.85fr);gap:1.25rem;align-items:start;margin-top:1.3rem}
+.checkout-review-main{grid-column:1;grid-row:1;min-width:0}
+.checkout-review-aside{grid-column:2;grid-row:1;position:sticky;top:1rem;min-width:0}
+.checkout-review-card .checkout-review-buyer-title{margin-bottom:.65rem}
+.checkout-review-main .customer-identity{margin-top:0}
+.checkout-review-main .checkout-review-address,.checkout-review-main .checkout-freight,.checkout-review-main .checkout-placeholder{margin-top:.85rem}
 .checkout-review-address,.checkout-review-items{margin-top:1.2rem;padding:1rem;border:1px solid var(--line);border-radius:.5rem;background:var(--surface)}
+.checkout-review-items{margin-top:0}
 .checkout-review-address p{margin-top:.35rem;color:var(--mut);line-height:1.55}
 .checkout-review-address p:first-of-type{color:var(--fg)}
-.checkout-review-items ul{display:grid;gap:.5rem;margin:1rem 0 0;padding:0;list-style:none}
-.checkout-review-items li{display:flex;flex-wrap:wrap;justify-content:space-between;gap:.5rem;border-bottom:1px solid rgba(134,189,232,.16);padding-bottom:.5rem;color:var(--mut)}
-.checkout-review-items li span:first-child{color:var(--fg)}
+.checkout-review-items ul{display:grid;gap:.65rem;margin:1rem 0 0;padding:0;list-style:none}
+.checkout-review-items li{display:flex;justify-content:space-between;gap:.75rem;border-bottom:1px solid rgba(134,189,232,.16);padding-bottom:.65rem;color:var(--mut);font-size:.88rem}
+.checkout-review-items li span:first-child{min-width:0;color:var(--fg);overflow-wrap:anywhere}
+.checkout-review-items li span:last-child{flex:none;white-space:nowrap}
+.checkout-review-items .checkout-quote-summary{margin-top:.85rem}
+.checkout-quote-summary .checkout-total{margin-top:.4rem;padding-top:.75rem;border-top:1px solid var(--line);color:var(--fg);font-weight:700}
+.checkout-quote-summary .checkout-total strong{color:var(--accent);font-size:1.08rem}
 .checkout-placeholder{margin-top:1.2rem;padding:1rem;border:1px solid var(--line);border-radius:.5rem;background:var(--surface)}
 .checkout-placeholder h3{margin-top:0}
 .checkout-placeholder p{margin-top:.35rem;color:var(--mut);line-height:1.55}
 .checkout-finalize{display:grid;gap:.6rem;justify-items:start;margin-top:1.4rem}
+.checkout-finalize .account-submit{width:100%;font-weight:700}
 .checkout-finalize .account-submit:disabled{cursor:not-allowed}
 .checkout-unavailable-list{display:grid;gap:.5rem;margin:1rem 0;padding:0;list-style:none}
 .checkout-unavailable-list li{padding-bottom:.5rem;border-bottom:1px solid rgba(134,189,232,.16);color:var(--fg);line-height:1.5}
+@media(max-width:760px){
+  .checkout-steps{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .checkout-steps li:last-child{grid-column:1 / -1}
+  .checkout-review-grid{grid-template-columns:minmax(0,1fr)}
+  .checkout-review-main,.checkout-review-aside{grid-column:1;grid-row:auto}
+  .checkout-review-aside{position:static}
+}
 .account-header .eyebrow{margin-bottom:.6rem}
 .account-header h1{font:700 clamp(2rem,6vw,2.8rem)/1.05 var(--font-display);letter-spacing:-.01em}
 .account-intro{margin-top:.8rem;color:var(--mut);line-height:1.6;font-size:.95rem}
