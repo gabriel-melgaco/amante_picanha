@@ -25,8 +25,10 @@ from listings.models import ListingVariant
 from orders.models import (
     CommercialLimitReservation,
     Order,
+    OrderEmailNotification,
     StockReservation,
 )
+from orders.notifications import queue_order_email
 from orders.services import OrderNotFound, effective_order_deadline
 from products.models import StockMovement, Variant
 from products.services import InsufficientStock, consume_reserved_stock
@@ -1689,6 +1691,7 @@ def _apply_classification_locked(
         attempt.preparing_until = None
         attempt.failure_code = ""
         attempt.save()
+        queue_order_email(order, OrderEmailNotification.Kind.PAID)
         return attempt
 
     if classification.status == PaymentAttempt.Status.ACTION_REQUIRED:
