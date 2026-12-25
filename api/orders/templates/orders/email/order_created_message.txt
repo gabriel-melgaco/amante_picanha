@@ -1,0 +1,15 @@
+Olá{% if buyer_name %}, {{ buyer_name }}{% endif %}!
+
+Seu pedido {{ order_id }} foi criado na Amante Picanha e está aguardando pagamento.
+
+Itens:
+{% for item in items %}- {{ item.quantity }}x {{ item.name }}{% if item.variant_label %} ({{ item.variant_label }}){% endif %}: {{ item.total_price }}
+{% endfor %}
+Subtotal: {{ subtotal }}
+Frete: {{ shipping_amount }}
+Total: {{ total }}
+
+Seu pedido fica reservado até {{ payment_deadline }}. Para concluir o pagamento, acesse:
+{{ order_url }}
+
+Amante Picanha

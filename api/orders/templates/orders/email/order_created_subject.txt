@@ -1,0 +1,1 @@
+Seu pedido {{ order_id }} foi criado — Amante Picanha

@@ -521,3 +521,55 @@ class OrderOperation(models.Model):
 
     def __str__(self):
         return f"Order operation {self.operation_id} ({self.status})"
+
+
+class OrderEmailNotification(models.Model):
+    class Kind(models.TextChoices):
+        CREATED = "order_created", "Pedido criado"
+        PAID = "order_paid", "Pagamento confirmado"
+
+    class Status(models.TextChoices):
+        PENDING = "pending", "Pendente"
+        SENT = "sent", "Enviado"
+        FAILED = "failed", "Falhou"
+
+    order = models.ForeignKey(
+        Order,
+        on_delete=models.CASCADE,
+        related_name="email_notifications",
+    )
+    kind = models.CharField(max_length=24, choices=Kind.choices)
+    status = models.CharField(
+        max_length=16, choices=Status.choices, default=Status.PENDING
+    )
+    attempts = models.PositiveIntegerField(default=0)
+    last_error_code = models.CharField(max_length=64, blank=True, default="")
+    sent_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("created_at", "pk")
+        constraints = [
+            models.UniqueConstraint(
+                fields=("order", "kind"),
+                name="orders_email_order_kind_once",
+            ),
+            models.CheckConstraint(
+                condition=Q(kind__in=("order_created", "order_paid")),
+                name="orders_email_kind_valid",
+            ),
+            models.CheckConstraint(
+                condition=Q(status__in=("pending", "sent", "failed")),
+                name="orders_email_status_valid",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=("status", "created_at"),
+                name="orders_email_pending_idx",
+            ),
+        ]
+
+    def __str__(self):
+        return f"Order email {self.kind} for {self.order_id} ({self.status})"

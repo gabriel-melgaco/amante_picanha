@@ -1,0 +1,209 @@
+from unittest.mock import patch
+
+from django.core import mail
+from django.db import IntegrityError, transaction
+from django.template.loader import render_to_string
+from django.test import SimpleTestCase, override_settings
+from django.utils import timezone
+
+from orders.models import Order, OrderEmailNotification
+from orders.notifications import (
+    MAX_DELIVERY_ATTEMPTS,
+    OrderEmailDeliveryError,
+    deliver_order_email,
+)
+from orders.tests.utils import OrderAPITestBase
+
+ORDER_ID = "11111111-1111-4111-8111-111111111111"
+ORDER_URL = f"https://app.example.test/account/orders/{ORDER_ID}"
+
+
+class OrderEmailTemplateTests(SimpleTestCase):
+    def render(self, template_name, **overrides):
+        context = {
+            "order_id": ORDER_ID,
+            "buyer_name": "Ana <script>alert(1)</script>",
+            "items": [
+                {
+                    "name": "Faca <Teste>",
+                    "variant_label": "9 polegadas",
+                    "quantity": 2,
+                    "total_price": "R$ 200,00",
+                }
+            ],
+            "subtotal": "R$ 200,00",
+            "shipping_amount": "R$ 20,00",
+            "total": "R$ 220,00",
+            "order_url": ORDER_URL,
+            "payment_deadline": "25/12/2026 às 14:30",
+            "paid_at": "25/12/2026 às 14:35",
+        }
+        context.update(overrides)
+        return render_to_string(template_name, context)
+
+    def test_created_email_text_html_and_subject(self):
+        subject = self.render(
+            "orders/email/order_created_subject.txt"
+        ).strip()
+        text = self.render("orders/email/order_created_message.txt")
+        html = self.render("orders/email/order_created_message.html")
+
+        self.assertEqual(
+            subject, f"Seu pedido {ORDER_ID} foi criado — Amante Picanha"
+        )
+        for content in (text, html):
+            self.assertIn("aguardando pagamento", content)
+            self.assertIn("Faca", content)
+            self.assertIn("R$ 200,00", content)
+            self.assertIn("R$ 220,00", content)
+            self.assertIn("25/12/2026 às 14:30", content)
+            self.assertIn(ORDER_URL, content)
+            self.assertIn("Amante Picanha", content)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", html)
+        self.assertNotIn("<script>", html)
+        self.assertIn("Faca &lt;Teste&gt;", html)
+        self.assertNotIn("Faca <Teste>", html)
+        self.assertIn("Ver meu pedido", html)
+
+    def test_paid_email_text_html_and_subject(self):
+        subject = self.render(
+            "orders/email/order_paid_subject.txt"
+        ).strip()
+        text = self.render("orders/email/order_paid_message.txt")
+        html = self.render("orders/email/order_paid_message.html")
+
+        self.assertEqual(
+            subject,
+            f"Pagamento confirmado — pedido {ORDER_ID} — Amante Picanha",
+        )
+        for content in (text, html):
+            self.assertIn("Confirmamos o pagamento", content)
+            self.assertIn("25/12/2026 às 14:35", content)
+            self.assertIn("R$ 200,00", content)
+            self.assertIn("R$ 220,00", content)
+            self.assertIn(ORDER_URL, content)
+            self.assertIn("Amante Picanha", content)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", html)
+        self.assertNotIn("<script>", html)
+        self.assertIn("Faca &lt;Teste&gt;", html)
+        self.assertNotIn("Faca <Teste>", html)
+        self.assertIn("Ver meu pedido", html)
+
+
+@override_settings(
+    EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
+    ACCOUNTS_FRONTEND_BASE_URL="https://app.example.test",
+)
+class OrderEmailDeliveryTests(OrderAPITestBase):
+    def make_stored_order(self):
+        listing, variant = self.make_single()
+        self.use_priced_provider(custom_price="20.00")
+        quote = self.create_quote([self.single_item(listing, variant)])
+        response = self.post_order(self.order_payload(quote))
+        self.assertEqual(
+            response.status_code, 201, response.content.decode()
+        )
+        return Order.objects.get(pk=response.json()["order"]["order_id"])
+
+    def test_deliver_created_email_marks_sent_and_does_not_duplicate(self):
+        order = self.make_stored_order()
+        notification = OrderEmailNotification.objects.create(
+            order=order, kind=OrderEmailNotification.Kind.CREATED
+        )
+        mail.outbox.clear()
+
+        self.assertTrue(deliver_order_email(notification.pk))
+        notification.refresh_from_db()
+        self.assertEqual(
+            notification.status, OrderEmailNotification.Status.SENT
+        )
+        self.assertIsNotNone(notification.sent_at)
+        self.assertEqual(notification.attempts, 0)
+        self.assertEqual(len(mail.outbox), 1)
+        message = mail.outbox[0]
+        order_url = f"https://app.example.test/account/orders/{order.pk}"
+        self.assertEqual(message.to, [order.user.email])
+        self.assertIn(str(order.pk), message.subject)
+        self.assertIn("aguardando pagamento", message.body)
+        self.assertIn(order_url, message.body)
+        self.assertIn("R$ 100,00", message.body)
+        self.assertIn("R$ 120,00", message.body)
+        self.assertEqual(len(message.alternatives), 1)
+        html, mimetype = message.alternatives[0]
+        self.assertEqual(mimetype, "text/html")
+        self.assertIn(order_url, html)
+        self.assertIn("aguardando pagamento", html)
+
+        self.assertFalse(deliver_order_email(notification.pk))
+        self.assertEqual(len(mail.outbox), 1)
+
+    def test_deliver_paid_email_uses_paid_subject_and_date(self):
+        order = self.make_stored_order()
+        paid_at = timezone.now().replace(microsecond=0)
+        Order.objects.filter(pk=order.pk).update(
+            status=Order.Status.PAID, paid_at=paid_at
+        )
+        order.refresh_from_db()
+        notification = OrderEmailNotification.objects.create(
+            order=order, kind=OrderEmailNotification.Kind.PAID
+        )
+        mail.outbox.clear()
+
+        self.assertTrue(deliver_order_email(notification.pk))
+        self.assertEqual(len(mail.outbox), 1)
+        message = mail.outbox[0]
+        order_url = f"https://app.example.test/account/orders/{order.pk}"
+        self.assertIn("Pagamento confirmado", message.subject)
+        self.assertIn("Confirmamos o pagamento", message.body)
+        self.assertIn(order_url, message.body)
+        self.assertIn(
+            timezone.localtime(paid_at).strftime("%d/%m/%Y às %H:%M"),
+            message.body,
+        )
+
+    def test_duplicate_notification_kind_is_rejected(self):
+        order = self.make_stored_order()
+        OrderEmailNotification.objects.create(
+            order=order, kind=OrderEmailNotification.Kind.CREATED
+        )
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                OrderEmailNotification.objects.create(
+                    order=order, kind=OrderEmailNotification.Kind.CREATED
+                )
+
+    def test_delivery_failure_is_recorded_and_bounded(self):
+        order = self.make_stored_order()
+        notification = OrderEmailNotification.objects.create(
+            order=order, kind=OrderEmailNotification.Kind.CREATED
+        )
+        mail.outbox.clear()
+
+        with patch(
+            "orders.notifications.EmailMultiAlternatives.send",
+            side_effect=RuntimeError("smtp down"),
+        ) as send, self.assertLogs(
+            "orders.notifications", level="WARNING"
+        ) as logs:
+            for attempt in range(1, MAX_DELIVERY_ATTEMPTS + 1):
+                with self.assertRaises(OrderEmailDeliveryError):
+                    deliver_order_email(notification.pk)
+                notification.refresh_from_db()
+                self.assertEqual(notification.attempts, attempt)
+                self.assertEqual(
+                    notification.last_error_code, "delivery_failed"
+                )
+                expected_status = (
+                    OrderEmailNotification.Status.FAILED
+                    if attempt == MAX_DELIVERY_ATTEMPTS
+                    else OrderEmailNotification.Status.PENDING
+                )
+                self.assertEqual(notification.status, expected_status)
+
+            self.assertFalse(deliver_order_email(notification.pk))
+
+        self.assertEqual(send.call_count, MAX_DELIVERY_ATTEMPTS)
+        self.assertEqual(
+            len(logs.records), MAX_DELIVERY_ATTEMPTS
+        )
+        self.assertEqual(len(mail.outbox), 0)

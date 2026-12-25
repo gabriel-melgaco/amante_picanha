@@ -1,0 +1,15 @@
+Olá{% if buyer_name %}, {{ buyer_name }}{% endif %}!
+
+Confirmamos o pagamento do seu pedido {{ order_id }} na Amante Picanha em {{ paid_at }}.
+
+Itens:
+{% for item in items %}- {{ item.quantity }}x {{ item.name }}{% if item.variant_label %} ({{ item.variant_label }}){% endif %}: {{ item.total_price }}
+{% endfor %}
+Subtotal: {{ subtotal }}
+Frete: {{ shipping_amount }}
+Total: {{ total }}
+
+Detalhes do pedido:
+{{ order_url }}
+
+Amante Picanha
