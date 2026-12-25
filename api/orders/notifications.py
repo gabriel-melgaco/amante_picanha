@@ -1,6 +1,8 @@
 import logging
 from decimal import Decimal, InvalidOperation
+from pathlib import Path
 
+from anymail.message import attach_inline_image
 from django.conf import settings
 from django.core.mail import EmailMultiAlternatives
 from django.db import transaction
@@ -13,6 +15,9 @@ from .models import OrderEmailNotification
 logger = logging.getLogger(__name__)
 
 MAX_DELIVERY_ATTEMPTS = 5
+LOGO_PATH = (
+    Path(__file__).resolve().parent / "assets" / "amante-picanha-logo-red.png"
+)
 
 TEMPLATE_PREFIXES = {
     OrderEmailNotification.Kind.CREATED: "orders/email/order_created",
@@ -87,12 +92,19 @@ def _build_message(notification, context, recipient):
     text_body = get_template(f"{prefix}_message.txt").template.render(
         Context(context, autoescape=False)
     )
-    html_body = render_to_string(f"{prefix}_message.html", context)
     message = EmailMultiAlternatives(
         subject,
         text_body,
         settings.DEFAULT_FROM_EMAIL,
         [recipient],
+    )
+    logo_cid = attach_inline_image(
+        message,
+        LOGO_PATH.read_bytes(),
+        filename=LOGO_PATH.name,
+    )
+    html_body = render_to_string(
+        f"{prefix}_message.html", {**context, "logo_cid": logo_cid}
     )
     message.attach_alternative(html_body, "text/html")
     return message

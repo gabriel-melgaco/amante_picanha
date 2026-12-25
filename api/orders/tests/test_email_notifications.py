@@ -1,6 +1,9 @@
+import re
 import uuid
+from io import BytesIO
 from unittest.mock import call, patch
 
+from PIL import Image
 from django.core import mail
 from django.db import IntegrityError, transaction
 from django.template import Context
@@ -43,6 +46,7 @@ class OrderEmailTemplateTests(SimpleTestCase):
             "order_url": ORDER_URL,
             "payment_deadline": "25/12/2026 às 14:30",
             "paid_at": "25/12/2026 às 14:35",
+            "logo_cid": "logo@inline",
         }
         context.update(overrides)
         if template_name.endswith(".txt"):
@@ -76,7 +80,13 @@ class OrderEmailTemplateTests(SimpleTestCase):
         self.assertIn("<script>alert(1)</script>", text)
         self.assertIn("Faca <Teste>", text)
         self.assertNotIn("&lt;", text)
+        self.assertNotIn("cid:", text)
         self.assertIn("Ver meu pedido", html)
+        self.assertIn(
+            '<img src="cid:logo@inline" alt="Amante da Picanha" '
+            'width="180" height="66"',
+            html,
+        )
 
     def test_paid_email_text_html_and_subject(self):
         subject = self.render(
@@ -103,7 +113,13 @@ class OrderEmailTemplateTests(SimpleTestCase):
         self.assertIn("<script>alert(1)</script>", text)
         self.assertIn("Faca <Teste>", text)
         self.assertNotIn("&lt;", text)
+        self.assertNotIn("cid:", text)
         self.assertIn("Ver meu pedido", html)
+        self.assertIn(
+            '<img src="cid:logo@inline" alt="Amante da Picanha" '
+            'width="180" height="66"',
+            html,
+        )
 
 
 @override_settings(
@@ -242,6 +258,33 @@ class OrderEmailDeliveryTests(OrderAPITestBase):
         self.assertIn("Faca &lt;Teste&gt;", html)
         self.assertNotIn("<script>", html)
         self.assertNotIn("Faca <Teste>", html)
+
+    def test_delivery_embeds_red_logo_inline_in_html(self):
+        order = self.make_stored_order()
+        notification = OrderEmailNotification.objects.create(
+            order=order, kind=OrderEmailNotification.Kind.CREATED
+        )
+        mail.outbox.clear()
+
+        self.assertTrue(deliver_order_email(notification.pk))
+        self.assertEqual(len(mail.outbox), 1)
+        message = mail.outbox[0]
+        html, mimetype = message.alternatives[0]
+        self.assertEqual(mimetype, "text/html")
+        match = re.search(r'<img src="cid:([^"]+)"', html)
+        self.assertIsNotNone(match)
+        cid = match.group(1)
+        self.assertEqual(len(message.attachments), 1)
+        logo = message.attachments[0]
+        self.assertEqual(logo.get_content_type(), "image/png")
+        self.assertEqual(logo.get_content_disposition(), "inline")
+        self.assertEqual(logo["Content-ID"], f"<{cid}>")
+        image = Image.open(BytesIO(logo.get_payload(decode=True)))
+        pixels = list(image.convert("RGBA").getdata())
+        self.assertIn((237, 48, 56, 255), pixels)
+        self.assertFalse(
+            any(pixel == (255, 255, 255, 255) for pixel in pixels)
+        )
 
     def test_deliver_paid_email_uses_paid_subject_and_date(self):
         order = self.make_stored_order()
