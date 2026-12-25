@@ -3,6 +3,7 @@ import { Link, useParams } from 'react-router-dom'
 import { useAuth } from '../auth/useAuth.js'
 import { cancelOrder, fetchOrder } from '../api/orders.js'
 import { formatBRL } from '../lib/cart.js'
+import { paymentReviewMessage } from '../lib/paymentMessages.js'
 import AccountLayout from '../components/AccountLayout.jsx'
 import AuthAlert from '../components/AuthAlert.jsx'
 import OrderPayment from '../components/OrderPayment.jsx'
@@ -76,7 +77,7 @@ function OrderContent({
       {order.status === 'awaiting_payment' && order.payment_review_required && (
         <AuthAlert tone="info">
           <strong>Pagamento em revisão.</strong>{' '}
-          O pedido permanece reservado enquanto a cobrança é verificada.
+          {paymentReviewMessage(order.payment?.failure_code)}
         </AuthAlert>
       )}
       {order.status === 'paid' && (

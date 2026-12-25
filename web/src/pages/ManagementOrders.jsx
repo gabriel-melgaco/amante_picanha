@@ -6,6 +6,7 @@ import {
   fetchManagedOrders,
 } from '../api/orders.js'
 import { formatBRL } from '../lib/cart.js'
+import { paymentReviewMessage } from '../lib/paymentMessages.js'
 import AuthAlert from '../components/AuthAlert.jsx'
 
 const PAGE_SIZE = 20
@@ -339,7 +340,20 @@ export default function ManagementOrders() {
                     {detail.order.payment.failure_code && (
                       <> · Código {detail.order.payment.failure_code}</>
                     )}
+                    {detail.order.payment.provider_order_id && (
+                      <> · Pedido MP {detail.order.payment.provider_order_id}</>
+                    )}
                   </p>
+                  {detail.order.payment_review_required && (
+                    <p className="account-pending">
+                      <strong>Revisão financeira:</strong>{' '}
+                      {paymentReviewMessage(detail.order.payment?.failure_code)}{' '}
+                      Confira a cobrança no Mercado Pago pelo ID
+                      {detail.order.payment?.provider_order_id
+                        ? ` ${detail.order.payment.provider_order_id}`
+                        : ' informado'} antes de agir. Não cobre novamente nem cancele automaticamente.
+                    </p>
+                  )}
                 </section>
               )}
 

@@ -657,7 +657,12 @@ class PaymentWebhookTests(PaymentAPITestBase):
         incidents = self.client.get("/api/management/payments/incidents/")
         self.assertEqual(incidents.status_code, 200)
         self.assertEqual(incidents.json()["count"], 1)
-        self.assertNotIn("52998224725", json.dumps(incidents.json()))
+        incident_body = incidents.json()
+        self.assertNotIn("52998224725", json.dumps(incident_body))
+        evidence = incident_body["results"][0]["evidence"]
+        self.assertEqual(evidence["provider_order_id"], "ORD01ADMININC01")
+        self.assertEqual(evidence["attempt_total_amount"], "126.00")
+        self.assertEqual(evidence["provider_total_amount"], "1.00")
 
     def _store_signed_event(self, remote, *, action="order.processed"):
         body = webhook_body(remote, action=action)

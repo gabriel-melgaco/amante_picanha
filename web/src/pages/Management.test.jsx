@@ -217,6 +217,7 @@ beforeEach(() => {
       pix_enabled: false,
       max_installments: 0,
       seller_absorbs_installments: false,
+      store_surcharge_enabled: false,
       rates: [],
       version: 0,
       created_at: '2026-12-23T12:00:00+00:00',

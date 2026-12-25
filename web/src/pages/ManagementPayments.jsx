@@ -7,10 +7,66 @@ import {
   updateManagedPaymentSettings,
 } from '../api/payments.js'
 import { formatBRL } from '../lib/cart.js'
+import { paymentReviewMessage } from '../lib/paymentMessages.js'
 import AuthAlert from '../components/AuthAlert.jsx'
 import { adminErrorMessage } from '../components/managementMessages.js'
 
 const RATE_PATTERN = /^(?:0|[1-9][0-9]{0,2})(?:\.[0-9]{1,4})?$/
+const EVIDENCE_FIELDS = [
+  ['provider_order_id', 'Pedido MP'],
+  ['provider_transaction_id', 'Transação MP'],
+  ['provider_status', 'Status MP'],
+  ['provider_status_detail', 'Detalhe MP'],
+  ['payment_status', 'Status do pagamento'],
+  ['payment_status_detail', 'Detalhe do pagamento'],
+  ['installments', 'Parcelas'],
+  ['installments_cost', 'Custo do parcelamento'],
+  ['attempt_total_amount', 'Total esperado'],
+  ['provider_total_amount', 'Total da order MP'],
+  ['provider_total_paid_amount', 'Total pago no MP'],
+  ['payment_amount', 'Valor da transação MP'],
+  ['payment_paid_amount', 'Valor pago na transação MP'],
+  ['failure_code', 'Código'],
+]
+
+function evidenceValue(key, value) {
+  if (key === 'installments_cost') {
+    if (value === 'seller') return 'vendedor'
+    if (value === 'buyer') return 'comprador'
+    return value ? String(value) : 'não informado'
+  }
+  return String(value)
+}
+
+function incidentGuidance(item) {
+  if (item.kind === 'late_approval') {
+    return 'Pagamento aprovado após o encerramento ou expiração do pedido. Avalie manualmente sem devolver estoque automaticamente.'
+  }
+  if (item.kind === 'post_approval_incident') {
+    return 'Alteração pós-aprovação detectada no Mercado Pago. Audite sem desfazer o pedido automaticamente.'
+  }
+  return paymentReviewMessage(item.detail_code)
+}
+
+function incidentEvidence(item) {
+  const evidence = item.evidence || {}
+  const rows = []
+  for (const [key, label] of EVIDENCE_FIELDS) {
+    if (key === 'failure_code') continue
+    if (!Object.hasOwn(evidence, key)) continue
+    const value = evidence[key]
+    if (value === null || value === undefined) continue
+    if (value === '' && key !== 'installments_cost') continue
+    rows.push([label, evidenceValue(key, value)])
+  }
+  if (
+    item.kind === 'amount_mismatch'
+    && !Object.hasOwn(evidence, 'provider_total_paid_amount')
+  ) {
+    rows.push(['Total pago no MP', 'não informado'])
+  }
+  return rows
+}
 
 function formatDateTime(value) {
   if (!value) return '—'
@@ -44,6 +100,7 @@ function settingsToForm(settings) {
     pix_enabled: settings.pix_enabled,
     max_installments: String(max),
     seller_absorbs_installments: settings.seller_absorbs_installments,
+    store_surcharge_enabled: settings.store_surcharge_enabled,
     rates,
     version: settings.version,
   }
@@ -59,20 +116,24 @@ function validateForm(form) {
       errors.max_installments = 'Informe um inteiro entre 0 e 36.'
     } else if (form.card_enabled && max < 1) {
       errors.max_installments = 'Habilite cartão somente com pelo menos 1 parcela.'
-    } else if (max > 0) {
+    } else if (max > 0 && form.store_surcharge_enabled) {
       for (let number = 1; number <= max; number += 1) {
         const value = String(form.rates[number] ?? '').trim()
         if (!RATE_PATTERN.test(value)) {
-          errors.rates = `Informe a taxa da parcela ${number}x entre 0 e 100 (até 4 casas).`
+          errors.rates = `Informe o acréscimo da loja da parcela ${number}x entre 0 e 100 (até 4 casas).`
           break
         }
         const parsed = Number(value)
         if (!Number.isFinite(parsed) || parsed < 0 || parsed > 100) {
-          errors.rates = `Informe a taxa da parcela ${number}x entre 0 e 100.`
+          errors.rates = `Informe o acréscimo da loja da parcela ${number}x entre 0 e 100.`
           break
         }
       }
-    } else if (form.rates && Object.values(form.rates).some(value => String(value).trim())) {
+    } else if (
+      form.store_surcharge_enabled
+      && form.rates
+      && Object.values(form.rates).some(value => String(value).trim())
+    ) {
       errors.rates = 'Remova as taxas quando o máximo de parcelas for zero.'
     }
   }
@@ -240,7 +301,9 @@ export default function ManagementPayments() {
     for (let number = 1; number <= max; number += 1) {
       rates.push({
         installments: number,
-        rate_percent: String(form.rates[number] ?? '').trim(),
+        rate_percent: form.store_surcharge_enabled
+          ? String(form.rates[number] ?? '').trim()
+          : '0.0000',
       })
     }
     setSaving(true)
@@ -254,6 +317,7 @@ export default function ManagementPayments() {
         pix_enabled: form.pix_enabled,
         max_installments: max,
         seller_absorbs_installments: form.seller_absorbs_installments,
+        store_surcharge_enabled: form.store_surcharge_enabled,
         rates,
       })
     } catch {
@@ -286,6 +350,13 @@ export default function ManagementPayments() {
     )
   }
 
+  const legacyAmbiguous = Boolean(
+    settings.phase === 'ready'
+    && settings.value
+    && !settings.value.store_surcharge_enabled
+    && settings.value.rates.some(rate => Number(rate.rate_percent) > 0),
+  )
+
   return (
     <section className="account-section admin-payments" aria-labelledby="payments-admin-title">
       <div className="account-toolbar">
@@ -311,6 +382,13 @@ export default function ManagementPayments() {
         )}
         {settings.phase === 'ready' && form && (
           <form className="payment-settings-form" onSubmit={saveSettings}>
+            {legacyAmbiguous && (
+              <AuthAlert tone="error">
+                Há taxas de acréscimo positivas sem o acréscimo da loja habilitado.
+                O cartão fica bloqueado até salvar com taxas zero ou habilitar
+                explicitamente o acréscimo da loja.
+              </AuthAlert>
+            )}
             <label className="payment-toggle">
               <input
                 type="checkbox"
@@ -338,8 +416,22 @@ export default function ManagementPayments() {
               />
               <span>
                 Confirmo que a conta Mercado Pago desta loja absorve os juros de
-                parcelamento (sem cobrança extra ao comprador). Sem esta confirmação,
-                parcelas acima de 1x ficam bloqueadas.
+                parcelamento do Mercado Pago. Sem esta confirmação, parcelas acima
+                de 1x ficam bloqueadas. Isso não é o acréscimo próprio da loja.
+              </span>
+            </label>
+            <label className="payment-toggle">
+              <input
+                type="checkbox"
+                checked={form.store_surcharge_enabled}
+                onChange={event => setForm({
+                  ...form,
+                  store_surcharge_enabled: event.target.checked,
+                })}
+              />
+              <span>
+                Cobrar acréscimo próprio da loja do comprador (não é juros do
+                Mercado Pago). Quando desmarcado, as taxas são salvas como 0%.
               </span>
             </label>
             <div className="payment-field">
@@ -352,16 +444,16 @@ export default function ManagementPayments() {
                 onChange={event => changeMax(event.target.value)}
               />
             </div>
-            {Number(form.max_installments) > 0 && (
+            {Number(form.max_installments) > 0 && form.store_surcharge_enabled && (
               <fieldset className="payment-rates">
-                <legend>Taxa percentual por parcela</legend>
+                <legend>Acréscimo da loja (%) por parcela</legend>
                 {Array.from({ length: Number(form.max_installments) }, (_, index) => index + 1).map(number => (
                   <label key={number} className="payment-rate-row">
                     <span>{number}x</span>
                     <input
                       type="text"
                       inputMode="decimal"
-                      aria-label={`Taxa da parcela ${number}x`}
+                      aria-label={`Acréscimo da loja da parcela ${number}x`}
                       value={form.rates[number] ?? ''}
                       onChange={event => setForm({
                         ...form,
@@ -373,6 +465,12 @@ export default function ManagementPayments() {
                   </label>
                 ))}
               </fieldset>
+            )}
+            {Number(form.max_installments) > 0 && !form.store_surcharge_enabled && (
+              <p className="account-pending">
+                Acréscimo da loja desativado: as taxas serão salvas como 0% e o
+                comprador paga apenas o total do pedido.
+              </p>
             )}
             {saveError && <AuthAlert tone="error" autoFocus>{saveError}</AuthAlert>}
             {saveNotice && <AuthAlert tone="info">{saveNotice}</AuthAlert>}
@@ -432,10 +530,11 @@ export default function ManagementPayments() {
                   </header>
                   <p className="order-card-total">
                     Total <strong>{formatBRL(item.total_amount)}</strong> · {item.installments}x ·
-                    Taxa {formatRate(item.rate_percent)}% · Acréscimo {formatBRL(item.surcharge_amount)}
+                    Acréscimo da loja {formatBRL(item.surcharge_amount)} ({formatRate(item.rate_percent)}%)
                   </p>
                   <p className="order-card-meta">
                     {item.environment} · Criado em {formatDateTime(item.created_at)}
+                    {item.provider_order_id && <> · Pedido MP {item.provider_order_id}</>}
                     {item.failure_code && <> · Código {item.failure_code}</>}
                   </p>
                 </li>
@@ -496,20 +595,36 @@ export default function ManagementPayments() {
         {incidents.phase === 'ready' && incidents.results.length > 0 && (
           <>
             <ul className="orders-list payments-incidents-list">
-              {incidents.results.map(item => (
-                <li key={item.incident_id} className="order-card">
-                  <header className="order-card-header">
-                    <h4>{item.kind} · Pedido {item.order_id.slice(0, 8)}</h4>
-                    <span className="order-status order-status--cancelled">
-                      {item.status_label}
-                    </span>
-                  </header>
-                  <p className="order-card-meta">
-                    Código {item.detail_code} · Criado em {formatDateTime(item.created_at)}
-                    {item.attempt_id && <> · Tentativa {item.attempt_id.slice(0, 8)}</>}
-                  </p>
-                </li>
-              ))}
+              {incidents.results.map(item => {
+                const rows = incidentEvidence(item)
+                const providerOrderId = item.evidence?.provider_order_id
+                return (
+                  <li key={item.incident_id} className="order-card">
+                    <header className="order-card-header">
+                      <h4>{item.kind} · Pedido {item.order_id.slice(0, 8)}</h4>
+                      <span className="order-status order-status--cancelled">
+                        {item.status_label}
+                      </span>
+                    </header>
+                    <p className="order-card-meta">
+                      Código {item.detail_code} · Criado em {formatDateTime(item.created_at)}
+                      {item.attempt_id && <> · Tentativa {item.attempt_id.slice(0, 8)}</>}
+                    </p>
+                    {rows.length > 0 && (
+                      <p className="order-card-meta">
+                        {rows.map(([label, value]) => `${label}: ${value}`).join(' · ')}
+                      </p>
+                    )}
+                    <p className="order-card-meta">
+                      <strong>Próximo passo seguro:</strong>{' '}
+                      {incidentGuidance(item)}{' '}
+                      Confira a cobrança no painel do Mercado Pago
+                      {providerOrderId ? ` pela order ${providerOrderId}` : ' pelo ID'}
+                      {' '}antes de agir. Não cobre novamente nem cancele automaticamente.
+                    </p>
+                  </li>
+                )
+              })}
             </ul>
             {incidents.pages > 1 && (
               <nav className="orders-pagination" aria-label="Paginação de incidentes">

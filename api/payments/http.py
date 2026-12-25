@@ -7,6 +7,7 @@ from accounts.views import private_json
 
 from .models import PaymentAttempt, PaymentIncident
 from .services import (
+    SAFE_EVIDENCE_KEYS,
     PaymentValidationError,
     _money,
     _parse_remote_money,
@@ -34,6 +35,7 @@ PAYMENT_KNOWN_FIELDS = frozenset(
         "pix_enabled",
         "max_installments",
         "seller_absorbs_installments",
+        "store_surcharge_enabled",
         "rates",
         "installments",
         "rate_percent",
@@ -296,6 +298,9 @@ def serialize_settings(settings_obj):
         "seller_absorbs_installments": bool(
             settings_obj.seller_absorbs_installments
         ),
+        "store_surcharge_enabled": bool(
+            settings_obj.store_surcharge_enabled
+        ),
         "rates": [
             {
                 "installments": number,
@@ -336,20 +341,8 @@ def serialize_admin_attempt(attempt):
 def serialize_admin_incident(incident):
     evidence = {}
     if isinstance(incident.evidence, dict):
-        allowed = {
-            "source",
-            "provider_order_id",
-            "provider_status",
-            "provider_status_detail",
-            "payment_status",
-            "payment_status_detail",
-            "payment_method_type",
-            "installments",
-            "installments_cost",
-            "failure_code",
-        }
         for key, value in incident.evidence.items():
-            if key not in allowed:
+            if key not in SAFE_EVIDENCE_KEYS:
                 continue
             if isinstance(value, (bool, int)):
                 evidence[key] = value

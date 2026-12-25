@@ -10,6 +10,7 @@ class PaymentSettingsAdmin(admin.ModelAdmin):
         "pix_enabled",
         "max_installments",
         "seller_absorbs_installments",
+        "store_surcharge_enabled",
         "version",
         "created_at",
         "updated_at",
@@ -20,6 +21,7 @@ class PaymentSettingsAdmin(admin.ModelAdmin):
         "pix_enabled",
         "max_installments",
         "seller_absorbs_installments",
+        "store_surcharge_enabled",
         "version",
     )
 

@@ -75,6 +75,7 @@ const OPTIONS = {
     enabled: true,
     max_installments: 2,
     seller_absorbs_installments: true,
+    store_surcharge_enabled: true,
     installments: [
       {
         installments: 1,
@@ -225,6 +226,7 @@ describe('payments API contracts', () => {
       pix_enabled: true,
       max_installments: 2,
       seller_absorbs_installments: true,
+      store_surcharge_enabled: true,
       rates: [
         { installments: 1, rate_percent: '0.0000' },
         { installments: 2, rate_percent: '5.0000' },
@@ -375,6 +377,7 @@ describe('payments API contracts', () => {
       pix_enabled: true,
       max_installments: 1,
       seller_absorbs_installments: true,
+      store_surcharge_enabled: false,
       rates: [{ installments: 1, rate_percent: '0.0000' }],
       version: 2,
       created_at: '2026-12-23T12:00:00+00:00',

@@ -8,6 +8,7 @@ import {
   recoverPaymentOperation,
 } from '../api/payments.js'
 import { formatBRL } from '../lib/cart.js'
+import { paymentReviewMessage } from '../lib/paymentMessages.js'
 import AuthAlert from './AuthAlert.jsx'
 
 const POLL_MS = 5000
@@ -34,7 +35,7 @@ function PaymentIcon({ name }) {
 }
 const BLOCKED_MESSAGES = {
   seller_installment_interest_unverified:
-    'Parcelas com juros do Mercado Pago não estão liberadas até a loja confirmar que absorve o financiamento.',
+    'Parcelas acima de 1x ficam bloqueadas até a loja confirmar que a conta Mercado Pago absorve os juros do parcelamento.',
   amount_limit: 'Esta parcela excede o limite de valor permitido.',
 }
 
@@ -298,7 +299,7 @@ function paymentErrorMessage(result) {
     case 'installment_unavailable':
       return 'Escolha uma quantidade de parcelas disponível.'
     case 'installment_interest_unverified':
-      return 'As parcelas com juros do Mercado Pago não estão confirmadas como absorvidas pela loja.'
+      return 'As parcelas acima de 1x ficam bloqueadas até a loja confirmar que a conta Mercado Pago absorve os juros do parcelamento.'
     case 'operation_conflict':
       return 'Esta operação já foi usada com outra intenção.'
     case 'rate_limited':
@@ -338,8 +339,8 @@ function PaymentStatusAlert({ attempt }) {
   if (attempt.status === 'uncertain' || attempt.status === 'preparing') {
     return (
       <AuthAlert tone="info">
-        <strong>Pagamento em análise.</strong>{' '}
-        Estamos verificando a cobrança no Mercado Pago. Não gere outra cobrança.
+        <strong>Pagamento em revisão.</strong>{' '}
+        {paymentReviewMessage(attempt.failure_code)}
       </AuthAlert>
     )
   }
@@ -1542,7 +1543,7 @@ export default function OrderPayment({
       {order.payment_review_required && (
         <AuthAlert tone="info">
           <strong>Pagamento em revisão.</strong>{' '}
-          O pedido permanece reservado enquanto a cobrança é verificada. Não gere outra cobrança.
+          {paymentReviewMessage(order.payment?.failure_code)}
         </AuthAlert>
       )}
       {pendingAlert}
@@ -1581,7 +1582,7 @@ export default function OrderPayment({
             {attempt.installments}x · Total{' '}
             <strong>{formatBRL(attempt.total_amount)}</strong>
             {Number(attempt.surcharge_amount) > 0 && (
-              <> (acréscimo {formatBRL(attempt.surcharge_amount)})</>
+              <> (acréscimo da loja {formatBRL(attempt.surcharge_amount)})</>
             )}
           </p>
           {attempt.method === 'pix' && (
@@ -1684,7 +1685,7 @@ export default function OrderPayment({
               {method === 'card' && cardEnabled && (
                 <div className="payment-card">
                   <fieldset className="payment-installments">
-                    <legend>Parcelas e acréscimos</legend>
+                    <legend>{card.store_surcharge_enabled ? 'Parcelas e acréscimo da loja' : 'Parcelas'}</legend>
                     {card.installments.map(row => (
                       <label key={row.installments} className="payment-installment">
                         <input
@@ -1701,8 +1702,12 @@ export default function OrderPayment({
                         <span>
                           <strong>{row.installments}x de {formatBRL(row.installment_amount)}</strong>
                           {' · '}Total {formatBRL(row.total_amount)}
-                          {' · '}Taxa {formatRate(row.rate_percent)}%
-                          {' · '}Acréscimo {formatBRL(row.surcharge_amount)}
+                          {Number(row.surcharge_amount) > 0 && (
+                            <>
+                              {' · '}Acréscimo da loja {formatBRL(row.surcharge_amount)}
+                              {' '}({formatRate(row.rate_percent)}%)
+                            </>
+                          )}
                         </span>
                       </label>
                     ))}
@@ -1729,8 +1734,10 @@ export default function OrderPayment({
                         />
                         <span>
                           Confirmo o total de <strong>{formatBRL(selectedPlan.total_amount)}</strong>
-                          {' '}em {selectedPlan.installments}x de {formatBRL(selectedPlan.installment_amount)},
-                          com acréscimo de {formatBRL(selectedPlan.surcharge_amount)}.
+                          {' '}em {selectedPlan.installments}x de {formatBRL(selectedPlan.installment_amount)}
+                          {Number(selectedPlan.surcharge_amount) > 0
+                            ? `, com acréscimo da loja de ${formatBRL(selectedPlan.surcharge_amount)}.`
+                            : ', sem acréscimo da loja.'}
                         </span>
                       </label>
                       {acknowledged && (

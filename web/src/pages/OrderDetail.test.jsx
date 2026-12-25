@@ -53,6 +53,7 @@ function disabledOptions(overrides = {}) {
       enabled: false,
       max_installments: 0,
       seller_absorbs_installments: false,
+      store_surcharge_enabled: false,
       installments: [],
       blocked_installments: [],
       reason: 'payment_provider_disabled',
@@ -168,6 +169,7 @@ function enabledOptions(overrides = {}) {
       enabled: true,
       max_installments: 2,
       seller_absorbs_installments: true,
+      store_surcharge_enabled: true,
       installments: [
         {
           installments: 1,
@@ -501,10 +503,10 @@ describe('Detalhe do pedido', () => {
     await user.click(await screen.findByRole('tab', { name: 'Cartão de crédito' }))
     expect(screen.getAllByText(/1x de R\$\s*120,00/).length).toBeGreaterThan(0)
     expect(screen.getAllByText(/2x de R\$\s*63,00/).length).toBeGreaterThan(0)
-    expect(screen.getByText(/Acréscimo R\$\s*6,00/)).toBeInTheDocument()
+    expect(screen.getByText(/Acréscimo da loja R\$\s*6,00/)).toBeInTheDocument()
     await user.click(screen.getByRole('radio', { name: /2x de/ }))
     expect(screen.getByText(/Confirmo o total de/)).toHaveTextContent(/R\$\s*126,00/)
-    expect(screen.getByText(/acréscimo de R\$\s*6,00/)).toBeInTheDocument()
+    expect(screen.getByText(/acréscimo da loja de R\$\s*6,00/)).toBeInTheDocument()
     expect(brickSettings).toBeNull()
     await user.click(screen.getByRole('checkbox', { name: /Confirmo o total/ }))
     await waitFor(() => expect(brickSettings).not.toBeNull())
@@ -594,6 +596,35 @@ describe('Detalhe do pedido', () => {
     await waitFor(() => expect(fetchPaymentAttempt).toHaveBeenCalledTimes(2))
     expect(screen.queryByText('Pagamento confirmado.')).not.toBeInTheDocument()
     expect(fetchOrder).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows clear review guidance for a total paid mismatch without approving', async () => {
+    const reviewAttempt = attemptSummary({
+      method: 'card',
+      status: 'uncertain',
+      status_label: 'Inconclusivo',
+      installments: 3,
+      base_amount: '213.50',
+      rate_percent: '8.0000',
+      surcharge_amount: '17.08',
+      total_amount: '230.58',
+      installment_amount: '76.86',
+      failure_code: 'total_paid_amount_mismatch',
+    })
+    fetchOrder.mockResolvedValue({
+      kind: 'ok',
+      status: 200,
+      order: order({
+        payment_review_required: true,
+        payment: reviewAttempt,
+      }),
+    })
+    renderDetail()
+    expect(
+      (await screen.findAllByText(/valor pago no Mercado Pago difere do total esperado/)).length,
+    ).toBeGreaterThan(0)
+    expect(screen.getAllByText(/A loja vai conferir o pagamento manualmente/).length).toBeGreaterThan(0)
+    expect(screen.queryByText('Pagamento confirmado.')).not.toBeInTheDocument()
   })
 
   it('shows not found and retry for transient errors', async () => {

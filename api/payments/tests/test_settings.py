@@ -16,12 +16,18 @@ from payments.models import (
     PaymentSettings,
 )
 from payments.services import (
+    PaymentValidationError,
     _safe_https_url,
     compute_plan,
     get_payment_settings,
     public_payment_options,
+    update_payment_settings,
 )
-from payments.tests.utils import PaymentAPITestBase, RUNTIME_OVERRIDES
+from payments.tests.utils import (
+    PaymentAPITestBase,
+    RUNTIME_OVERRIDES,
+    provider_order,
+)
 
 
 class PaymentSettingsDefaultTests(TestCase):
@@ -32,6 +38,7 @@ class PaymentSettingsDefaultTests(TestCase):
         self.assertFalse(settings_obj.pix_enabled)
         self.assertEqual(settings_obj.max_installments, 0)
         self.assertFalse(settings_obj.seller_absorbs_installments)
+        self.assertFalse(settings_obj.store_surcharge_enabled)
         self.assertEqual(settings_obj.version, 0)
 
     def test_production_is_default_off_and_enabled_configuration_fails_closed(self):
@@ -113,6 +120,7 @@ class PaymentSettingsAPITests(PaymentAPITestBase):
         self.assertTrue(settings_obj["card_enabled"])
         self.assertTrue(settings_obj["pix_enabled"])
         self.assertEqual(settings_obj["max_installments"], 3)
+        self.assertTrue(settings_obj["store_surcharge_enabled"])
         self.assertEqual(
             [row["installments"] for row in settings_obj["rates"]],
             [1, 2, 3],
@@ -137,6 +145,7 @@ class PaymentSettingsAPITests(PaymentAPITestBase):
             "pix_enabled": False,
             "max_installments": 2,
             "seller_absorbs_installments": False,
+            "store_surcharge_enabled": True,
             "rates": [
                 {"installments": 1, "rate_percent": "0.0000"},
                 {"installments": 2, "rate_percent": "3.50"},
@@ -275,6 +284,209 @@ class PaymentSettingsAPITests(PaymentAPITestBase):
         )
         self.assertEqual(self.gateway.create_count, 0)
         self.assertEqual(PaymentAttempt.objects.count(), 0)
+
+    def test_store_surcharge_requires_explicit_enable_and_zero_when_disabled(self):
+        version = self.payment_settings.version
+        with self.assertRaises(PaymentValidationError) as caught:
+            update_payment_settings(
+                {"store_surcharge_enabled": False}, version
+            )
+        self.assertIn("rates", caught.exception.fields)
+
+        update_payment_settings(
+            {
+                "store_surcharge_enabled": False,
+                "rates": [
+                    {"installments": 1, "rate_percent": "0.0000"},
+                    {"installments": 2, "rate_percent": "0.0000"},
+                    {"installments": 3, "rate_percent": "0.0000"},
+                ],
+            },
+            version,
+        )
+        order, _listing, _variant, _quote = self.make_payment_order()
+        options = self.order_payment_options(order.pk)
+        self.assertTrue(options["card"]["enabled"])
+        self.assertFalse(options["card"]["store_surcharge_enabled"])
+        for row in options["card"]["installments"]:
+            self.assertEqual(row["surcharge_amount"], "0.00")
+            self.assertEqual(row["total_amount"], "120.00")
+
+        legacy = PaymentSettings.objects.get(pk=1)
+        legacy.store_surcharge_enabled = False
+        legacy.save(update_fields=["store_surcharge_enabled", "updated_at"])
+        PaymentInstallmentRate.objects.filter(
+            settings=legacy, installments=2
+        ).update(rate_percent="5.0000")
+        options = self.order_payment_options(order.pk)
+        self.assertFalse(options["card"]["enabled"])
+        self.assertEqual(options["card"]["reason"], "configuration_incomplete")
+        response = self.post_attempt(
+            order.pk, self.attempt_payload("card", installments=1)
+        )
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()["code"], "payment_method_unavailable")
+        self.assertEqual(self.gateway.create_count, 0)
+
+    def test_seller_absorbs_without_store_surcharge_charges_no_extra_interest(self):
+        update_payment_settings(
+            {
+                "store_surcharge_enabled": False,
+                "rates": [
+                    {"installments": 1, "rate_percent": "0.0000"},
+                    {"installments": 2, "rate_percent": "0.0000"},
+                    {"installments": 3, "rate_percent": "0.0000"},
+                ],
+            },
+            self.payment_settings.version,
+        )
+        order, _listing, _variant, _quote = self.make_payment_order()
+        options = self.order_payment_options(order.pk)
+        for row in options["card"]["installments"]:
+            self.assertEqual(row["surcharge_amount"], "0.00")
+            self.assertEqual(row["total_amount"], "120.00")
+        captured = {}
+
+        def create(payload, key):
+            captured["payload"] = payload
+            return provider_order(
+                payload,
+                order_id="ORD01ABSORB3X01",
+                config={
+                    "payment_method": {"installments_cost": "seller"}
+                },
+            )
+
+        self.gateway.create_handler = create
+        response = self.post_attempt(
+            order.pk, self.attempt_payload("card", installments=3)
+        )
+        self.assertEqual(response.status_code, 201, response.content.decode())
+        attempt = response.json()["attempt"]
+        self.assertEqual(attempt["status"], "approved")
+        self.assertEqual(attempt["surcharge_amount"], "0.00")
+        payment = captured["payload"]["transactions"]["payments"][0]
+        self.assertEqual(captured["payload"]["total_amount"], "120.00")
+        self.assertEqual(payment["amount"], "120.00")
+        self.assertEqual(payment["payment_method"]["installments"], 3)
+        self.assertNotIn("installments_cost", payment["payment_method"])
+
+    def test_store_surcharge_is_explicit_and_payload_charges_real_total(self):
+        update_payment_settings(
+            {
+                "store_surcharge_enabled": True,
+                "rates": [
+                    {"installments": 1, "rate_percent": "2.0000"},
+                    {"installments": 2, "rate_percent": "5.0000"},
+                    {"installments": 3, "rate_percent": "8.0000"},
+                ],
+            },
+            self.payment_settings.version,
+        )
+        order, _listing, _variant, _quote = self.make_payment_order()
+        options = self.order_payment_options(order.pk)
+        self.assertTrue(options["card"]["store_surcharge_enabled"])
+        one, two, three = options["card"]["installments"]
+        self.assertEqual(one["surcharge_amount"], "2.40")
+        self.assertEqual(one["total_amount"], "122.40")
+        self.assertEqual(two["surcharge_amount"], "6.00")
+        self.assertEqual(three["surcharge_amount"], "9.60")
+        self.assertEqual(three["total_amount"], "129.60")
+        captured = []
+
+        def create(payload, key):
+            captured.append(payload)
+            return provider_order(
+                payload,
+                order_id=f"ORD01STORE{len(captured):02d}",
+                config={
+                    "payment_method": {"installments_cost": "seller"}
+                },
+            )
+
+        self.gateway.create_handler = create
+        response = self.post_attempt(
+            order.pk, self.attempt_payload("card", installments=1)
+        )
+        self.assertEqual(response.status_code, 201, response.content.decode())
+        self.assertEqual(response.json()["attempt"]["status"], "approved")
+        self.assertEqual(captured[0]["total_amount"], "122.40")
+        self.assertEqual(
+            captured[0]["transactions"]["payments"][0]["amount"], "122.40"
+        )
+
+        second_order, _l2, _v2, _q2 = self.make_payment_order()
+        response = self.post_attempt(
+            second_order.pk,
+            self.attempt_payload("card", installments=3),
+        )
+        self.assertEqual(response.status_code, 201, response.content.decode())
+        attempt = response.json()["attempt"]
+        self.assertEqual(attempt["status"], "approved")
+        self.assertEqual(attempt["surcharge_amount"], "9.60")
+        self.assertEqual(captured[1]["total_amount"], "129.60")
+        payment = captured[1]["transactions"]["payments"][0]
+        self.assertEqual(payment["amount"], "129.60")
+        self.assertEqual(payment["payment_method"]["installments"], 3)
+        self.assertNotIn("installments_cost", payment["payment_method"])
+
+    def test_one_x_store_fee_allowed_without_seller_absorbing_mp_interest(self):
+        update_payment_settings(
+            {
+                "seller_absorbs_installments": False,
+                "store_surcharge_enabled": True,
+                "rates": [
+                    {"installments": 1, "rate_percent": "2.0000"},
+                    {"installments": 2, "rate_percent": "5.0000"},
+                    {"installments": 3, "rate_percent": "8.0000"},
+                ],
+            },
+            self.payment_settings.version,
+        )
+        order, _listing, _variant, _quote = self.make_payment_order()
+        options = self.order_payment_options(order.pk)
+        self.assertEqual(
+            [row["installments"] for row in options["card"]["installments"]],
+            [1],
+        )
+        self.assertEqual(
+            options["card"]["installments"][0]["total_amount"], "122.40"
+        )
+        self.assertEqual(
+            {row["installments"] for row in options["card"]["blocked_installments"]},
+            {2, 3},
+        )
+        self.assertTrue(
+            all(
+                row["reason"] == "seller_installment_interest_unverified"
+                for row in options["card"]["blocked_installments"]
+            )
+        )
+        captured = {}
+
+        def create(payload, key):
+            captured["payload"] = payload
+            return provider_order(payload, order_id="ORD01FEESTORE1")
+
+        self.gateway.create_handler = create
+        response = self.post_attempt(
+            order.pk, self.attempt_payload("card", installments=1)
+        )
+        self.assertEqual(response.status_code, 201, response.content.decode())
+        attempt = response.json()["attempt"]
+        self.assertEqual(attempt["status"], "approved")
+        self.assertEqual(attempt["surcharge_amount"], "2.40")
+        self.assertEqual(captured["payload"]["total_amount"], "122.40")
+        self.assertEqual(
+            captured["payload"]["transactions"]["payments"][0]["amount"],
+            "122.40",
+        )
+        self.assertEqual(
+            captured["payload"]["transactions"]["payments"][0]["payment_method"][
+                "installments"
+            ],
+            1,
+        )
 
     def test_missing_rate_table_disables_card_and_public_config_exposes_no_secrets(self):
         PaymentInstallmentRate.objects.filter(

@@ -119,6 +119,28 @@ WEBHOOK_ALLOWED_SANITIZED_KEYS = frozenset(
         "id",
     }
 )
+SAFE_EVIDENCE_KEYS = frozenset(
+    {
+        "source",
+        "provider_order_id",
+        "provider_transaction_id",
+        "provider_status",
+        "provider_status_detail",
+        "payment_status",
+        "payment_status_detail",
+        "payment_method_type",
+        "installments",
+        "installments_cost",
+        "attempt_total_amount",
+        "provider_total_amount",
+        "provider_total_paid_amount",
+        "payment_amount",
+        "payment_paid_amount",
+        "http_status",
+        "failure_code",
+        "event_id",
+    }
+)
 
 
 class PaymentError(Exception):
@@ -339,6 +361,7 @@ def _validate_settings_changes(changes):
         "pix_enabled",
         "max_installments",
         "seller_absorbs_installments",
+        "store_surcharge_enabled",
         "rates",
     }
     if set(changes) - allowed:
@@ -362,6 +385,11 @@ def _validate_settings_changes(changes):
         clean["seller_absorbs_installments"] = _boolean(
             changes["seller_absorbs_installments"],
             "seller_absorbs_installments",
+        )
+    if "store_surcharge_enabled" in changes:
+        clean["store_surcharge_enabled"] = _boolean(
+            changes["store_surcharge_enabled"],
+            "store_surcharge_enabled",
         )
     if "max_installments" in changes:
         clean["max_installments"] = _positive_int(
@@ -422,6 +450,7 @@ def update_payment_settings(changes, expected_version):
             "pix_enabled",
             "max_installments",
             "seller_absorbs_installments",
+            "store_surcharge_enabled",
         ):
             if field in clean:
                 setattr(current, field, clean[field])
@@ -453,6 +482,16 @@ def update_payment_settings(changes, expected_version):
             raise PaymentValidationError(
                 {"rates": ["A taxa excede o número máximo de parcelas."]}
             )
+        if not current.store_surcharge_enabled and any(
+            rate != 0 for rate in rates.values()
+        ):
+            raise PaymentValidationError(
+                {
+                    "rates": [
+                        "Zere as taxas ou habilite explicitamente o acréscimo da loja do comprador."
+                    ]
+                }
+            )
         if "rates" in clean:
             PaymentInstallmentRate.objects.filter(settings=current).delete()
             PaymentInstallmentRate.objects.bulk_create(
@@ -472,6 +511,7 @@ def update_payment_settings(changes, expected_version):
                 "pix_enabled",
                 "max_installments",
                 "seller_absorbs_installments",
+                "store_surcharge_enabled",
                 "version",
                 "updated_at",
             ]
@@ -486,6 +526,10 @@ def _settings_card_ready(settings_obj):
         return False, "configuration_incomplete"
     rates = _installment_rates(settings_obj)
     if set(rates) != set(range(1, settings_obj.max_installments + 1)):
+        return False, "configuration_incomplete"
+    if not settings_obj.store_surcharge_enabled and any(
+        rate != 0 for rate in rates.values()
+    ):
         return False, "configuration_incomplete"
     return True, ""
 
@@ -526,6 +570,9 @@ def public_payment_options(order, *, now=None):
             "max_installments": settings_obj.max_installments if card_ready else 0,
             "seller_absorbs_installments": bool(
                 settings_obj.seller_absorbs_installments
+            ),
+            "store_surcharge_enabled": bool(
+                settings_obj.store_surcharge_enabled
             ),
             "installments": [],
             "blocked_installments": [],
@@ -875,22 +922,8 @@ def _extend_order_hold_locked(order, target_deadline, now):
 
 def _sanitize_evidence(evidence):
     clean = {}
-    allowed = {
-        "source",
-        "provider_order_id",
-        "provider_status",
-        "provider_status_detail",
-        "payment_status",
-        "payment_status_detail",
-        "payment_method_type",
-        "installments",
-        "installments_cost",
-        "http_status",
-        "failure_code",
-        "event_id",
-    }
     for key, value in (evidence or {}).items():
-        if key not in allowed:
+        if key not in SAFE_EVIDENCE_KEYS:
             continue
         if isinstance(value, bool) or isinstance(value, int):
             clean[key] = value
@@ -1011,22 +1044,28 @@ def classify_remote_order(attempt, order, runtime, data, *, source, now=None):
             evidence={**base_evidence, "failure_code": "provider_invalid_response"},
         )
     provider_order_id = _remote_order_id(data.get("id"))
+    remote_order_status = _safe_code(data.get("status"), "")[:32]
+    remote_order_detail = _safe_code(data.get("status_detail"), "")[:64]
+    config = data.get("config")
+    payment_config = (
+        config.get("payment_method")
+        if isinstance(config, dict)
+        and isinstance(config.get("payment_method"), dict)
+        else {}
+    )
+    installments_cost = _safe_code(
+        payment_config.get("installments_cost"), ""
+    )[:32]
     evidence = {
         **base_evidence,
         "provider_order_id": provider_order_id,
-        "provider_status": _safe_code(data.get("status"), "")[:32],
-        "provider_status_detail": _safe_code(
-            data.get("status_detail"), ""
-        )[:64],
-        "installments_cost": _safe_code(
-            (
-                (data.get("config") or {}).get("payment_method") or {}
-            ).get("installments_cost")
-            if isinstance(data.get("config"), dict)
-            else None,
-            "",
-        )[:32],
+        "provider_status": remote_order_status,
+        "provider_status_detail": remote_order_detail,
+        "installments_cost": installments_cost,
+        "attempt_total_amount": _money(attempt.total_amount),
     }
+    safe_order_id = ""
+    safe_transaction_id = ""
 
     def incident(kind, detail, failure_code=None):
         return Classification(
@@ -1035,6 +1074,8 @@ def classify_remote_order(attempt, order, runtime, data, *, source, now=None):
             incident_kind=kind,
             incident_detail=detail,
             evidence={**evidence, "failure_code": failure_code or detail},
+            provider_order_id=safe_order_id,
+            provider_transaction_id=safe_transaction_id,
         )
 
     if not provider_order_id:
@@ -1044,7 +1085,11 @@ def classify_remote_order(attempt, order, runtime, data, *, source, now=None):
     reference = data.get("external_reference")
     if not isinstance(reference, str) or reference != attempt.reference:
         return incident("reference_mismatch", "external_reference_mismatch")
+    safe_order_id = provider_order_id
+
     remote_total = _parse_remote_money(data.get("total_amount"))
+    if remote_total is not None:
+        evidence["provider_total_amount"] = _money(remote_total)
     if remote_total is None or remote_total != Decimal(attempt.total_amount):
         return incident("amount_mismatch", "total_amount_mismatch")
     if not _remote_currency_ok(data):
@@ -1057,42 +1102,95 @@ def classify_remote_order(attempt, order, runtime, data, *, source, now=None):
     if "live_mode" in data and data["live_mode"] is not None:
         if bool(data["live_mode"]) != (runtime.environment == "production"):
             return incident("environment_mismatch", "live_mode_mismatch")
-    remote_total_paid = data.get("total_paid_amount")
-    if remote_total_paid is not None:
-        parsed_paid = _parse_remote_money(remote_total_paid)
-        if parsed_paid is None or parsed_paid != Decimal(attempt.total_amount):
-            if _safe_code(data.get("status"), "")[:32] == "processed":
-                return incident("amount_mismatch", "total_paid_amount_mismatch")
-    config = data.get("config")
-    if isinstance(config, dict):
-        payment_config = config.get("payment_method")
-        if isinstance(payment_config, dict):
-            installments_cost = payment_config.get("installments_cost")
-            if (
-                attempt.method == PaymentAttempt.Method.CARD
-                and attempt.installments > 1
-                and isinstance(installments_cost, str)
-                and installments_cost.lower() == "buyer"
-            ):
-                return incident(
-                    "installment_policy_mismatch",
-                    "provider_would_charge_buyer_interest",
-                )
-
     payment, payment_error = _payment_from_remote(data)
+    payment_status = ""
+    payment_detail = ""
+    if not payment_error and payment is not None:
+        payment_status = _safe_code(payment.get("status"), "")[:32]
+        payment_detail = _safe_code(payment.get("status_detail"), "")[:64]
+        evidence.update(
+            {
+                "payment_status": payment_status,
+                "payment_status_detail": payment_detail,
+            }
+        )
+        transaction_id = payment.get("id")
+        if isinstance(
+            transaction_id, str
+        ) and ORDER_ID_PATTERN.fullmatch(transaction_id):
+            safe_transaction_id = transaction_id
+            evidence["provider_transaction_id"] = transaction_id
+        payment_method = payment.get("payment_method")
+        if isinstance(payment_method, dict):
+            method_type = payment_method.get("type")
+            if isinstance(method_type, str):
+                evidence["payment_method_type"] = _safe_code(
+                    method_type, ""
+                )[:32]
+            remote_installments = payment_method.get("installments")
+            if isinstance(remote_installments, int) and not isinstance(
+                remote_installments, bool
+            ):
+                evidence["installments"] = remote_installments
+        payment_paid = _parse_remote_money(payment.get("paid_amount"))
+        if payment_paid is not None:
+            evidence["payment_paid_amount"] = _money(payment_paid)
+
     if payment_error:
         return incident("provider_contract", payment_error)
-    payment_status = _safe_code(payment.get("status"), "")[:32]
-    payment_detail = _safe_code(payment.get("status_detail"), "")[:64]
-    evidence.update(
-        {
-            "payment_status": payment_status,
-            "payment_status_detail": payment_detail,
-        }
-    )
+
+    remote_total_paid = data.get("total_paid_amount")
+    parsed_paid = None
+    if remote_total_paid is not None:
+        parsed_paid = _parse_remote_money(remote_total_paid)
+        if parsed_paid is not None:
+            evidence["provider_total_paid_amount"] = _money(parsed_paid)
+        if (
+            parsed_paid is None
+            or parsed_paid != Decimal(attempt.total_amount)
+        ) and remote_order_status == "processed":
+            return incident("amount_mismatch", "total_paid_amount_mismatch")
+
+    if attempt.method == PaymentAttempt.Method.CARD and attempt.installments > 1:
+        if installments_cost == "buyer":
+            return incident(
+                "installment_policy_mismatch",
+                "provider_would_charge_buyer_interest",
+            )
+        if installments_cost not in ("", "seller"):
+            return incident(
+                "provider_contract", "unexpected_installments_cost"
+            )
+        paid_proven = (
+            parsed_paid is not None
+            and parsed_paid == Decimal(attempt.total_amount)
+        )
+        if (
+            installments_cost == ""
+            and remote_order_status == "processed"
+            and remote_order_detail == "accredited"
+            and not paid_proven
+        ):
+            return incident(
+                "installment_policy_mismatch",
+                "installments_cost_unverified",
+            )
+
     payment_amount = _parse_remote_money(payment.get("amount"))
+    if payment_amount is not None:
+        evidence["payment_amount"] = _money(payment_amount)
     if payment_amount is None or payment_amount != Decimal(attempt.total_amount):
         return incident("amount_mismatch", "payment_amount_mismatch")
+    raw_payment_paid = payment.get("paid_amount")
+    if raw_payment_paid is not None:
+        parsed_payment_paid = _parse_remote_money(raw_payment_paid)
+        if parsed_payment_paid is None or (
+            remote_order_status == "processed"
+            and parsed_payment_paid != Decimal(attempt.total_amount)
+        ):
+            return incident(
+                "amount_mismatch", "payment_paid_amount_mismatch"
+            )
     payment_method = payment.get("payment_method")
     if not isinstance(payment_method, dict):
         return incident("provider_contract", "payment_method_missing")
@@ -1131,14 +1229,13 @@ def classify_remote_order(attempt, order, runtime, data, *, source, now=None):
         transaction_id
     ):
         transaction_id = ""
-    remote_order_status = _safe_code(data.get("status"), "")
-    remote_order_detail = _safe_code(data.get("status_detail"), "")
+    else:
+        safe_transaction_id = transaction_id
+        evidence["provider_transaction_id"] = transaction_id
     evidence.update(
         {
-            "provider_status": remote_order_status[:32],
-            "provider_status_detail": remote_order_detail[:64],
-            "payment_status": payment_status,
-            "payment_status_detail": payment_detail,
+            "provider_status": remote_order_status,
+            "provider_status_detail": remote_order_detail,
         }
     )
     challenge_url = ""
@@ -1936,6 +2033,10 @@ def _build_provider_payload(attempt, order, *, card_token="", card_brand=""):
             "liability_shift": "required",
         }
     }
+    # Checkout API Orders derives the installments cost policy from the
+    # Mercado Pago account; the documented create request has no policy field.
+    # The amount sent is always the real total to charge, including any
+    # explicitly enabled store surcharge; response policy is validated above.
     return {
         "type": "online",
         "processing_mode": "automatic",

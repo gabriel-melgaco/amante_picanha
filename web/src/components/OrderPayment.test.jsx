@@ -92,6 +92,7 @@ function enabledOptions() {
       enabled: true,
       max_installments: 2,
       seller_absorbs_installments: true,
+      store_surcharge_enabled: true,
       installments: [
         {
           installments: 1,

@@ -262,6 +262,7 @@ class PaymentAPITestBase(OrderAPITestBase):
             pix_enabled=True,
             max_installments=3,
             seller_absorbs_installments=True,
+            store_surcharge_enabled=True,
         )
         PaymentInstallmentRate.objects.bulk_create(
             [

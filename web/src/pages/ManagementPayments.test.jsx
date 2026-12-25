@@ -31,6 +31,7 @@ function settings(overrides = {}) {
     pix_enabled: true,
     max_installments: 2,
     seller_absorbs_installments: false,
+    store_surcharge_enabled: true,
     rates: [
       { installments: 1, rate_percent: '0.0000' },
       { installments: 2, rate_percent: '3.5000' },
@@ -91,7 +92,7 @@ beforeEach(() => {
   updateManagedPaymentSettings.mockResolvedValue({
     kind: 'ok',
     status: 200,
-    settings: settings({ version: 5, max_installments: 1, rates: [{ installments: 1, rate_percent: '1.0000' }] }),
+    settings: settings({ version: 5, max_installments: 1, store_surcharge_enabled: true, rates: [{ installments: 1, rate_percent: '1.0000' }] }),
   })
   fetchManagedPaymentAttempts.mockResolvedValue({
     kind: 'ok',
@@ -120,16 +121,17 @@ describe('ManagementPayments', () => {
 
     expect(await screen.findByRole('heading', { name: 'Pagamentos' })).toBeInTheDocument()
     expect(await screen.findByLabelText('Máximo de parcelas (0 a 36)')).toHaveValue('2')
-    expect(screen.getByLabelText('Taxa da parcela 1x')).toHaveValue('0.0000')
-    expect(screen.getByLabelText('Taxa da parcela 2x')).toHaveValue('3.5000')
+    expect(screen.getByLabelText('Acréscimo da loja da parcela 1x')).toHaveValue('0.0000')
+    expect(screen.getByLabelText('Acréscimo da loja da parcela 2x')).toHaveValue('3.5000')
     expect(await screen.findByText(/Pix · Pedido/)).toBeInTheDocument()
     expect(screen.getByText(/Total/)).toHaveTextContent(/R\$\s*120,00/)
+    expect(screen.getByText(/Pedido MP ORD01ADMIN/)).toBeInTheDocument()
     expect(await screen.findByText(/late_approval · Pedido/)).toBeInTheDocument()
 
     await user.clear(screen.getByLabelText('Máximo de parcelas (0 a 36)'))
     await user.type(screen.getByLabelText('Máximo de parcelas (0 a 36)'), '1')
-    await user.clear(screen.getByLabelText('Taxa da parcela 1x'))
-    await user.type(screen.getByLabelText('Taxa da parcela 1x'), '1.0000')
+    await user.clear(screen.getByLabelText('Acréscimo da loja da parcela 1x'))
+    await user.type(screen.getByLabelText('Acréscimo da loja da parcela 1x'), '1.0000')
     await user.click(screen.getByRole('button', { name: 'Salvar configurações' }))
 
     await waitFor(() => {
@@ -139,11 +141,82 @@ describe('ManagementPayments', () => {
         pix_enabled: true,
         max_installments: 1,
         seller_absorbs_installments: false,
+        store_surcharge_enabled: true,
         rates: [{ installments: 1, rate_percent: '1.0000' }],
       })
     })
     expect(await screen.findByText('Configurações de pagamento salvas.')).toBeInTheDocument()
     expect(screen.getByText('Versão 5')).toBeInTheDocument()
+  })
+
+  it('disables the store surcharge explicitly and saves zero rates', async () => {
+    const user = userEvent.setup()
+    render(<ManagementPayments />)
+    const surcharge = await screen.findByRole('checkbox', {
+      name: /Cobrar acréscimo próprio da loja/,
+    })
+    expect(surcharge).toBeChecked()
+    await user.click(surcharge)
+    expect(screen.queryByLabelText('Acréscimo da loja da parcela 1x')).not.toBeInTheDocument()
+    expect(screen.getByText(/Acréscimo da loja desativado/)).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Salvar configurações' }))
+    await waitFor(() => {
+      expect(updateManagedPaymentSettings).toHaveBeenCalledWith({
+        expected_version: 4,
+        card_enabled: true,
+        pix_enabled: true,
+        max_installments: 2,
+        seller_absorbs_installments: false,
+        store_surcharge_enabled: false,
+        rates: [
+          { installments: 1, rate_percent: '0.0000' },
+          { installments: 2, rate_percent: '0.0000' },
+        ],
+      })
+    })
+  })
+
+  it('warns when legacy positive rates lack explicit store surcharge enablement', async () => {
+    fetchManagedPaymentSettings.mockResolvedValueOnce({
+      kind: 'ok',
+      status: 200,
+      settings: settings({ store_surcharge_enabled: false }),
+    })
+    render(<ManagementPayments />)
+    expect(await screen.findByText(/sem o acréscimo da loja habilitado/)).toBeInTheDocument()
+    expect(screen.queryByLabelText('Acréscimo da loja da parcela 1x')).not.toBeInTheDocument()
+  })
+
+  it('shows safe next steps and sanitized evidence for payment mismatch incidents', async () => {
+    fetchManagedPaymentIncidents.mockResolvedValueOnce({
+      kind: 'ok',
+      status: 200,
+      count: 1,
+      page: 1,
+      pageSize: 20,
+      pages: 1,
+      results: [{
+        ...incident(),
+        kind: 'amount_mismatch',
+        detail_code: 'total_paid_amount_mismatch',
+        evidence: {
+          provider_order_id: 'ORD01PAIDDIFF01',
+          provider_status: 'processed',
+          provider_status_detail: 'accredited',
+          attempt_total_amount: '230.58',
+          provider_total_paid_amount: '213.50',
+          installments_cost: '',
+        },
+      }],
+    })
+    render(<ManagementPayments />)
+    expect(await screen.findByText(/amount_mismatch · Pedido/)).toBeInTheDocument()
+    expect(screen.getByText(/Pedido MP: ORD01PAIDDIFF01/)).toBeInTheDocument()
+    expect(screen.getByText(/Total esperado: 230.58/)).toBeInTheDocument()
+    expect(screen.getByText(/Total pago no MP: 213.50/)).toBeInTheDocument()
+    expect(screen.getByText(/Custo do parcelamento: não informado/)).toBeInTheDocument()
+    expect(screen.getByText(/Próximo passo seguro:/)).toBeInTheDocument()
+    expect(screen.getByText(/Não cobre novamente nem cancele automaticamente/)).toBeInTheDocument()
   })
 
   it('blocks saving incomplete/unsafe table and reloads on conflict', async () => {
@@ -157,12 +230,12 @@ describe('ManagementPayments', () => {
     const maxInput = await screen.findByLabelText('Máximo de parcelas (0 a 36)')
     await user.clear(maxInput)
     await user.type(maxInput, '2')
-    await user.clear(screen.getByLabelText('Taxa da parcela 2x'))
+    await user.clear(screen.getByLabelText('Acréscimo da loja da parcela 2x'))
     await user.click(screen.getByRole('button', { name: 'Salvar configurações' }))
-    expect(await screen.findByText(/Informe a taxa da parcela 2x/)).toBeInTheDocument()
+    expect(await screen.findByText(/Informe o acréscimo da loja da parcela 2x/)).toBeInTheDocument()
     expect(updateManagedPaymentSettings).not.toHaveBeenCalled()
 
-    await user.type(screen.getByLabelText('Taxa da parcela 2x'), '3.5000')
+    await user.type(screen.getByLabelText('Acréscimo da loja da parcela 2x'), '3.5000')
     await user.click(screen.getByRole('button', { name: 'Salvar configurações' }))
     await waitFor(() => expect(updateManagedPaymentSettings).toHaveBeenCalled())
     expect(await screen.findByText(/As configurações mudaram em outra sessão/)).toBeInTheDocument()

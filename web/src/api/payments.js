@@ -78,6 +78,7 @@ const SETTINGS_KEYS = [
   'pix_enabled',
   'max_installments',
   'seller_absorbs_installments',
+  'store_surcharge_enabled',
   'rates',
   'version',
   'created_at',
@@ -402,6 +403,7 @@ export function validPaymentOptions(options) {
     'enabled',
     'max_installments',
     'seller_absorbs_installments',
+    'store_surcharge_enabled',
     'installments',
     'blocked_installments',
   ]
@@ -413,6 +415,7 @@ export function validPaymentOptions(options) {
     || card.max_installments < 0
     || card.max_installments > 36
     || typeof card.seller_absorbs_installments !== 'boolean'
+    || typeof card.store_surcharge_enabled !== 'boolean'
     || !Array.isArray(card.installments)
     || !Array.isArray(card.blocked_installments)
     || !card.installments.every(validInstallment)
@@ -468,6 +471,7 @@ export function validPaymentSettings(settings) {
     || settings.max_installments < 0
     || settings.max_installments > 36
     || typeof settings.seller_absorbs_installments !== 'boolean'
+    || typeof settings.store_surcharge_enabled !== 'boolean'
     || !Array.isArray(settings.rates)
     || !Number.isInteger(settings.version)
     || settings.version < 0

@@ -173,6 +173,7 @@ class PaymentConcurrencyTests(TransactionTestCase):
             pix_enabled=True,
             max_installments=2,
             seller_absorbs_installments=True,
+            store_surcharge_enabled=True,
         )
         PaymentInstallmentRate.objects.bulk_create(
             [

@@ -641,6 +641,126 @@ class PaymentAttemptAPITests(PaymentAPITestBase):
                 self.assertEqual(StockMovement.objects.count(), 0)
                 self.assertEqual(Variant.objects.get(pk=_variant.pk).stock_quantity, 3)
 
+    def test_total_paid_amount_mismatch_requires_review_and_persists_identity(self):
+        order, _listing, variant, _quote = self.make_payment_order()
+        remote_holder = {}
+
+        def create(payload, key):
+            remote = provider_order(
+                payload,
+                order_id="ORD01PAIDDIFF01",
+                extra={"total_paid_amount": "119.00"},
+                config={
+                    "payment_method": {"installments_cost": "seller"}
+                },
+            )
+            remote["transactions"]["payments"][0]["paid_amount"] = "119.00"
+            remote_holder["data"] = remote
+            return remote
+
+        self.gateway.create_handler = create
+        response = self.post_attempt(
+            order.pk, self.attempt_payload("card", installments=2)
+        )
+        self.assertEqual(response.status_code, 201, response.content.decode())
+        attempt = response.json()["attempt"]
+        self.assertEqual(attempt["status"], "uncertain")
+        self.assertEqual(attempt["failure_code"], "total_paid_amount_mismatch")
+        self.assertEqual(attempt["provider_order_id"], "ORD01PAIDDIFF01")
+        stored = PaymentAttempt.objects.get(pk=attempt["attempt_id"])
+        self.assertEqual(stored.status, PaymentAttempt.Status.UNCERTAIN)
+        self.assertEqual(stored.provider_order_id, "ORD01PAIDDIFF01")
+        self.assertEqual(stored.evidence["provider_order_id"], "ORD01PAIDDIFF01")
+        self.assertEqual(
+            stored.evidence["provider_transaction_id"],
+            "PAY01TESTTRANSACTION01",
+        )
+        self.assertEqual(stored.evidence["provider_total_amount"], "126.00")
+        self.assertEqual(stored.evidence["provider_total_paid_amount"], "119.00")
+        self.assertEqual(stored.evidence["payment_paid_amount"], "119.00")
+        self.assertEqual(stored.evidence["attempt_total_amount"], "126.00")
+        self.assertEqual(stored.evidence["installments"], 2)
+        self.assertEqual(stored.evidence["installments_cost"], "seller")
+        self.assertEqual(stored.evidence["provider_status"], "processed")
+        self.assertEqual(stored.evidence["provider_status_detail"], "accredited")
+        incident = PaymentIncident.objects.get(
+            order=order,
+            kind="amount_mismatch",
+            detail_code="total_paid_amount_mismatch",
+        )
+        self.assertEqual(
+            incident.evidence.get("provider_order_id"), "ORD01PAIDDIFF01"
+        )
+        self.assertEqual(
+            incident.evidence.get("provider_total_paid_amount"), "119.00"
+        )
+        order.refresh_from_db()
+        self.assertEqual(order.status, Order.Status.AWAITING_PAYMENT)
+        self.assertTrue(order.payment_review_required)
+        self.assertEqual(order.payment_review_reason, "amount_mismatch")
+        self.assertEqual(
+            StockReservation.objects.get(order=order).status, "active"
+        )
+        self.assertEqual(StockMovement.objects.count(), 0)
+        self.assertEqual(Variant.objects.get(pk=variant.pk).stock_quantity, 3)
+
+        self.gateway.get_handler = lambda order_id: remote_holder["data"]
+        reconciled = reconcile_attempt(
+            stored.pk, now=timezone.now() + timedelta(seconds=1)
+        )
+        self.assertEqual(reconciled.status, PaymentAttempt.Status.UNCERTAIN)
+        self.assertEqual(
+            reconciled.failure_code, "total_paid_amount_mismatch"
+        )
+        self.assertEqual(PaymentIncident.objects.count(), 1)
+        blocked = self.post_attempt(
+            order.pk, self.attempt_payload("card", installments=1)
+        )
+        self.assertEqual(blocked.status_code, 409)
+        self.assertEqual(blocked.json()["code"], "payment_review_required")
+        self.assertEqual(self.gateway.create_count, 1)
+        self.assertEqual(PaymentAttempt.objects.count(), 1)
+        self.assertEqual(StockMovement.objects.count(), 0)
+
+    def test_processed_card_without_policy_proof_stays_uncertain(self):
+        order, _listing, variant, _quote = self.make_payment_order()
+
+        def create(payload, key):
+            remote = provider_order(
+                payload, order_id="ORD01POLICYUNK1"
+            )
+            remote.pop("total_paid_amount", None)
+            remote["config"] = {"payment_method": {}}
+            return remote
+
+        self.gateway.create_handler = create
+        response = self.post_attempt(
+            order.pk, self.attempt_payload("card", installments=3)
+        )
+        self.assertEqual(response.status_code, 201, response.content.decode())
+        attempt = response.json()["attempt"]
+        self.assertEqual(attempt["status"], "uncertain")
+        self.assertEqual(attempt["failure_code"], "installments_cost_unverified")
+        self.assertEqual(attempt["provider_order_id"], "ORD01POLICYUNK1")
+        incident = PaymentIncident.objects.get(
+            order=order,
+            kind="installment_policy_mismatch",
+            detail_code="installments_cost_unverified",
+        )
+        self.assertEqual(
+            incident.evidence.get("provider_order_id"), "ORD01POLICYUNK1"
+        )
+        self.assertNotIn(
+            "provider_total_paid_amount", incident.evidence
+        )
+        order.refresh_from_db()
+        self.assertEqual(order.status, Order.Status.AWAITING_PAYMENT)
+        self.assertTrue(order.payment_review_required)
+        self.assertEqual(order.payment_review_reason, "installment_policy_mismatch")
+        self.assertEqual(StockMovement.objects.count(), 0)
+        self.assertEqual(Variant.objects.get(pk=variant.pk).stock_quantity, 3)
+        self.assertEqual(self.gateway.create_count, 1)
+
     def test_search_http_malformed_and_transport_failures_keep_charge_blocked(self):
         order, _listing, variant, _quote = self.make_payment_order()
         self.gateway.create_handler = lambda payload, key: (
