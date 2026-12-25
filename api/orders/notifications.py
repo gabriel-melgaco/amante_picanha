@@ -4,7 +4,8 @@ from decimal import Decimal, InvalidOperation
 from django.conf import settings
 from django.core.mail import EmailMultiAlternatives
 from django.db import transaction
-from django.template.loader import render_to_string
+from django.template import Context
+from django.template.loader import get_template, render_to_string
 from django.utils import timezone
 
 from .models import OrderEmailNotification
@@ -83,7 +84,9 @@ def _build_message(notification, context, recipient):
     subject = " ".join(
         render_to_string(f"{prefix}_subject.txt", context).split()
     )
-    text_body = render_to_string(f"{prefix}_message.txt", context)
+    text_body = get_template(f"{prefix}_message.txt").template.render(
+        Context(context, autoescape=False)
+    )
     html_body = render_to_string(f"{prefix}_message.html", context)
     message = EmailMultiAlternatives(
         subject,

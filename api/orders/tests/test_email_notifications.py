@@ -3,11 +3,12 @@ from unittest.mock import call, patch
 
 from django.core import mail
 from django.db import IntegrityError, transaction
-from django.template.loader import render_to_string
+from django.template import Context
+from django.template.loader import get_template, render_to_string
 from django.test import SimpleTestCase, override_settings
 from django.utils import timezone
 
-from orders.models import Order, OrderEmailNotification
+from orders.models import Order, OrderEmailNotification, OrderItem
 from orders.notifications import (
     MAX_DELIVERY_ATTEMPTS,
     OrderEmailDeliveryError,
@@ -44,6 +45,10 @@ class OrderEmailTemplateTests(SimpleTestCase):
             "paid_at": "25/12/2026 às 14:35",
         }
         context.update(overrides)
+        if template_name.endswith(".txt"):
+            return get_template(template_name).template.render(
+                Context(context, autoescape=False)
+            )
         return render_to_string(template_name, context)
 
     def test_created_email_text_html_and_subject(self):
@@ -68,6 +73,9 @@ class OrderEmailTemplateTests(SimpleTestCase):
         self.assertNotIn("<script>", html)
         self.assertIn("Faca &lt;Teste&gt;", html)
         self.assertNotIn("Faca <Teste>", html)
+        self.assertIn("<script>alert(1)</script>", text)
+        self.assertIn("Faca <Teste>", text)
+        self.assertNotIn("&lt;", text)
         self.assertIn("Ver meu pedido", html)
 
     def test_paid_email_text_html_and_subject(self):
@@ -92,6 +100,9 @@ class OrderEmailTemplateTests(SimpleTestCase):
         self.assertNotIn("<script>", html)
         self.assertIn("Faca &lt;Teste&gt;", html)
         self.assertNotIn("Faca <Teste>", html)
+        self.assertIn("<script>alert(1)</script>", text)
+        self.assertIn("Faca <Teste>", text)
+        self.assertNotIn("&lt;", text)
         self.assertIn("Ver meu pedido", html)
 
 
@@ -202,6 +213,35 @@ class OrderEmailDeliveryTests(OrderAPITestBase):
 
         self.assertFalse(deliver_order_email(notification.pk))
         self.assertEqual(len(mail.outbox), 1)
+
+    def test_delivery_keeps_plain_text_literal_and_html_escaped(self):
+        order = self.make_stored_order()
+        Order.objects.filter(pk=order.pk).update(
+            buyer_snapshot={
+                **order.buyer_snapshot,
+                "full_name": "<script>alert(1)</script>",
+            }
+        )
+        OrderItem.objects.filter(order_id=order.pk).update(
+            name="Faca <Teste>"
+        )
+        order.refresh_from_db()
+        notification = OrderEmailNotification.objects.create(
+            order=order, kind=OrderEmailNotification.Kind.CREATED
+        )
+        mail.outbox.clear()
+
+        self.assertTrue(deliver_order_email(notification.pk))
+        self.assertEqual(len(mail.outbox), 1)
+        message = mail.outbox[0]
+        self.assertIn("<script>alert(1)</script>", message.body)
+        self.assertIn("Faca <Teste>", message.body)
+        self.assertNotIn("&lt;", message.body)
+        html = message.alternatives[0][0]
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", html)
+        self.assertIn("Faca &lt;Teste&gt;", html)
+        self.assertNotIn("<script>", html)
+        self.assertNotIn("Faca <Teste>", html)
 
     def test_deliver_paid_email_uses_paid_subject_and_date(self):
         order = self.make_stored_order()
