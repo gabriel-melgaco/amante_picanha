@@ -20,6 +20,7 @@ from payments.models import (
     PaymentWebhookEvent,
 )
 from payments.services import (
+    _apply_remote_snapshot,
     cleanup_webhook_events,
     parse_and_store_webhook,
     process_webhook_event,
@@ -51,6 +52,63 @@ class PaymentWebhookTests(PaymentAPITestBase):
             content_type="application/json",
             **headers,
         )
+
+    def test_historical_three_x_extra_paid_and_one_cent_remote_disagreement_remain_blocked(self):
+        order, _listing, variant, _quote = self.make_payment_order(
+            price="59.90", shipping="17.13"
+        )
+        legacy = self.historical_card_attempt(order)
+        self.assertEqual(str(legacy.base_amount), "77.03")
+        self.assertEqual(str(legacy.surcharge_amount), "6.16")
+        self.assertEqual(str(legacy.total_amount), "83.19")
+        remote_id = "ORDTST01MAQ83N7G8XVA05YW7JEAZ6JQ"
+        remote = self.historical_card_provider_order(
+            legacy,
+            order_id=remote_id,
+            extra={"total_paid_amount": "92.53"},
+        )
+        remote["transactions"]["payments"][0]["paid_amount"] = "92.52"
+        remote["transactions"]["payments"][0]["payment_method"]["installment_amount"] = "30.84"
+        attempt, _ = _apply_remote_snapshot(legacy.pk, remote, source="create")
+        self.assertEqual(attempt.status, PaymentAttempt.Status.UNCERTAIN)
+        self.assertEqual(attempt.failure_code, "total_paid_amount_mismatch")
+        self.assertEqual(attempt.provider_order_id, remote_id)
+        self.assertEqual(attempt.evidence["attempt_total_amount"], "83.19")
+        self.assertEqual(attempt.evidence["provider_total_amount"], "83.19")
+        self.assertEqual(attempt.evidence["payment_amount"], "83.19")
+        self.assertEqual(attempt.evidence["provider_total_paid_amount"], "92.53")
+        self.assertEqual(attempt.evidence["payment_paid_amount"], "92.52")
+        self.assertEqual(attempt.evidence["installments_cost"], "")
+        self.assertEqual(attempt.evidence["installments"], 3)
+        self.assertNotIn("installment_amount", attempt.evidence)
+        self.assertEqual(PaymentIncident.objects.count(), 1)
+        self.assertEqual(PaymentIncident.objects.get().evidence["source"], "create")
+
+        self.gateway.get_handler = lambda order_id: remote
+        body = webhook_body(remote)
+        with patch("payments.views.process_payment_webhook_event.delay"):
+            first = self.post_webhook(remote_id, body)
+            duplicate = self.post_webhook(remote_id, body)
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(duplicate.status_code, 200)
+        self.assertEqual(PaymentWebhookEvent.objects.count(), 1)
+        self.assertEqual(process_webhook_event(PaymentWebhookEvent.objects.get().pk)["status"], "processed")
+        reconciled = reconcile_attempt(legacy.pk, now=timezone.now() + timedelta(seconds=1))
+        self.assertEqual(reconciled.status, PaymentAttempt.Status.UNCERTAIN)
+        self.assertEqual(reconciled.evidence["provider_total_paid_amount"], "92.53")
+        self.assertEqual(reconciled.evidence["payment_paid_amount"], "92.52")
+        self.assertEqual(PaymentIncident.objects.count(), 1)
+        blocked = self.post_attempt(order.pk, self.attempt_payload("card", installments=1))
+        self.assertEqual(blocked.status_code, 409)
+        self.assertEqual(blocked.json()["code"], "payment_review_required")
+        self.assertEqual(self.gateway.create_count, 0)
+        self.assertEqual(PaymentAttempt.objects.count(), 1)
+        order.refresh_from_db()
+        self.assertEqual(order.status, Order.Status.AWAITING_PAYMENT)
+        self.assertTrue(order.payment_review_required)
+        self.assertEqual(order.payment_review_reason, "amount_mismatch")
+        self.assertEqual(StockMovement.objects.count(), 0)
+        self.assertEqual(Variant.objects.get(pk=variant.pk).stock_quantity, 3)
 
     def test_invalid_signature_environment_account_and_payload_are_rejected_before_storage(self):
         body = webhook_body(
@@ -622,7 +680,7 @@ class PaymentWebhookTests(PaymentAPITestBase):
         self.gateway.create_handler = lambda payload, key: provider_order(
             payload, amount="1.00", order_id="ORD01ADMININC01"
         )
-        self.create_card_attempt(order, installments=2)
+        self.create_card_attempt(order, installments=1)
         self.gateway.create_handler = lambda payload, key: provider_order(
             payload, order_id="ORD01ADMINOK001"
         )
@@ -661,7 +719,7 @@ class PaymentWebhookTests(PaymentAPITestBase):
         self.assertNotIn("52998224725", json.dumps(incident_body))
         evidence = incident_body["results"][0]["evidence"]
         self.assertEqual(evidence["provider_order_id"], "ORD01ADMININC01")
-        self.assertEqual(evidence["attempt_total_amount"], "126.00")
+        self.assertEqual(evidence["attempt_total_amount"], "122.40")
         self.assertEqual(evidence["provider_total_amount"], "1.00")
 
     def _store_signed_event(self, remote, *, action="order.processed"):

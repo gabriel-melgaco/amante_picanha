@@ -203,8 +203,10 @@ describe('ManagementPayments', () => {
           provider_order_id: 'ORD01PAIDDIFF01',
           provider_status: 'processed',
           provider_status_detail: 'accredited',
-          attempt_total_amount: '230.58',
-          provider_total_paid_amount: '213.50',
+          attempt_total_amount: '83.19',
+          provider_total_paid_amount: '92.53',
+          payment_amount: '83.19',
+          payment_paid_amount: '92.52',
           installments_cost: '',
         },
       }],
@@ -212,9 +214,12 @@ describe('ManagementPayments', () => {
     render(<ManagementPayments />)
     expect(await screen.findByText(/amount_mismatch · Pedido/)).toBeInTheDocument()
     expect(screen.getByText(/Pedido MP: ORD01PAIDDIFF01/)).toBeInTheDocument()
-    expect(screen.getByText(/Total esperado: 230.58/)).toBeInTheDocument()
-    expect(screen.getByText(/Total pago no MP: 213.50/)).toBeInTheDocument()
-    expect(screen.getByText(/Custo do parcelamento: não informado/)).toBeInTheDocument()
+    expect(screen.getByText(/Total aceito pelo comprador: 83.19/)).toBeInTheDocument()
+    expect(screen.getByText(/Total pago no MP: 92.53/)).toBeInTheDocument()
+    expect(screen.getByText(/Responsável pelo custo MP.*não informado/)).toBeInTheDocument()
+    expect(screen.getByText(/Diferença total MP − valor aceito: \+R\$\s*9,34/)).toBeInTheDocument()
+    expect(screen.getByText(/Diferença transação paga − valor aceito: \+R\$\s*9,33/)).toBeInTheDocument()
+    expect(screen.getByText(/Diferença total MP − transação paga: \+R\$\s*0,01/)).toBeInTheDocument()
     expect(screen.getByText(/Próximo passo seguro:/)).toBeInTheDocument()
     expect(screen.getByText(/Não cobre novamente nem cancele automaticamente/)).toBeInTheDocument()
   })

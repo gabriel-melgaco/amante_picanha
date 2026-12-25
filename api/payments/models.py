@@ -11,8 +11,7 @@ class PaymentSettings(models.Model):
     card_enabled = models.BooleanField(default=False)
     pix_enabled = models.BooleanField(default=False)
     max_installments = models.PositiveSmallIntegerField(default=0)
-    # Explicitly verified seller account policy: seller absorbs Mercado Pago
-    # financing interest; without it, installments > 1 stay blocked.
+    # Historical operator declaration; it does not verify MP's buyer total.
     seller_absorbs_installments = models.BooleanField(default=False)
     # Separate, explicit authorization for the store's own buyer surcharge
     # configured in PaymentInstallmentRate. It is never MP financing interest.

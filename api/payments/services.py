@@ -594,7 +594,8 @@ def public_payment_options(order, *, now=None):
                 }
             )
             continue
-        if number > 1 and not settings_obj.seller_absorbs_installments:
+        # The settings checkbox cannot prove the final amount charged by MP.
+        if number > 1:
             options["card"]["blocked_installments"].append(
                 {
                     "installments": number,
@@ -1132,6 +1133,9 @@ def classify_remote_order(attempt, order, runtime, data, *, source, now=None):
                 remote_installments, bool
             ):
                 evidence["installments"] = remote_installments
+        payment_amount = _parse_remote_money(payment.get("amount"))
+        if payment_amount is not None:
+            evidence["payment_amount"] = _money(payment_amount)
         payment_paid = _parse_remote_money(payment.get("paid_amount"))
         if payment_paid is not None:
             evidence["payment_paid_amount"] = _money(payment_paid)
@@ -1176,9 +1180,6 @@ def classify_remote_order(attempt, order, runtime, data, *, source, now=None):
                 "installments_cost_unverified",
             )
 
-    payment_amount = _parse_remote_money(payment.get("amount"))
-    if payment_amount is not None:
-        evidence["payment_amount"] = _money(payment_amount)
     if payment_amount is None or payment_amount != Decimal(attempt.total_amount):
         return incident("amount_mismatch", "payment_amount_mismatch")
     raw_payment_paid = payment.get("paid_amount")
@@ -2544,10 +2545,10 @@ def create_payment_attempt(user, order_id, data, *, now=None, gateway=None):
                 "installment_unavailable",
                 "Escolha uma quantidade de parcelas configurada.",
             )
-        if installments > 1 and not settings_obj.seller_absorbs_installments:
+        if installments > 1:
             raise PaymentConflict(
                 "installment_interest_unverified",
-                "As parcelas com juros do Mercado Pago não estão confirmadas como absorvidas pela loja.",
+                "O valor final do parcelamento no Mercado Pago ainda não foi comprovado antes do aceite.",
             )
         rate_percent = rates[installments]
         plan = compute_plan(order.total, rate_percent, installments)

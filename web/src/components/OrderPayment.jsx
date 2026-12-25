@@ -35,7 +35,7 @@ function PaymentIcon({ name }) {
 }
 const BLOCKED_MESSAGES = {
   seller_installment_interest_unverified:
-    'Parcelas acima de 1x ficam bloqueadas até a loja confirmar que a conta Mercado Pago absorve os juros do parcelamento.',
+    'Parcelas acima de 1x estão suspensas até a loja validar o custo de financiamento e o valor final cobrado pelo Mercado Pago.',
   amount_limit: 'Esta parcela excede o limite de valor permitido.',
 }
 
@@ -299,7 +299,7 @@ function paymentErrorMessage(result) {
     case 'installment_unavailable':
       return 'Escolha uma quantidade de parcelas disponível.'
     case 'installment_interest_unverified':
-      return 'As parcelas acima de 1x ficam bloqueadas até a loja confirmar que a conta Mercado Pago absorve os juros do parcelamento.'
+      return 'Parcelas acima de 1x estão suspensas até a loja validar o custo de financiamento e o valor final cobrado pelo Mercado Pago.'
     case 'operation_conflict':
       return 'Esta operação já foi usada com outra intenção.'
     case 'rate_limited':

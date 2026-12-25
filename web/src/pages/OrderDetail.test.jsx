@@ -621,7 +621,7 @@ describe('Detalhe do pedido', () => {
     })
     renderDetail()
     expect(
-      (await screen.findAllByText(/valor pago no Mercado Pago difere do total esperado/)).length,
+      (await screen.findAllByText(/total pago no Mercado Pago difere do valor aceito no checkout/)).length,
     ).toBeGreaterThan(0)
     expect(screen.getAllByText(/A loja vai conferir o pagamento manualmente/).length).toBeGreaterThan(0)
     expect(screen.queryByText('Pagamento confirmado.')).not.toBeInTheDocument()

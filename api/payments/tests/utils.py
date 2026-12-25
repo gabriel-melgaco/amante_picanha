@@ -351,6 +351,44 @@ class PaymentAPITestBase(OrderAPITestBase):
         self.assertEqual(response.status_code, 201, response.content.decode())
         return response.json()["attempt"], payload
 
+    def historical_card_attempt(self, order, *, installments=3, rate="8.0000"):
+        operation_id = uuid.uuid4()
+        plan = compute_plan(order.total, Decimal(rate), installments)
+        return PaymentAttempt.objects.create(
+            order=order,
+            user=self.user,
+            method=PaymentAttempt.Method.CARD,
+            operation_id=operation_id,
+            intent_signature="a" * 64,
+            reference=f"AP{operation_id.hex}",
+            provider_idempotency_key=str(operation_id),
+            status=PaymentAttempt.Status.PREPARING,
+            base_amount=plan["base_amount"],
+            rate_percent=Decimal(rate),
+            surcharge_amount=plan["surcharge_amount"],
+            total_amount=plan["total_amount"],
+            installment_amount=plan["installment_amount"],
+            installments=installments,
+            settings_version=self.payment_settings.version,
+            environment=PaymentAttempt.Environment.SANDBOX,
+            credential_fingerprint=hashlib.sha256(b"TEST-access-secret").hexdigest(),
+            card_brand="visa",
+        )
+
+    def historical_card_provider_order(self, attempt, **overrides):
+        return provider_order(
+            {
+                "total_amount": str(attempt.total_amount),
+                "external_reference": attempt.reference,
+                "transactions": {"payments": [{"payment_method": {
+                    "id": attempt.card_brand,
+                    "type": "credit_card",
+                    "installments": attempt.installments,
+                }}]},
+            },
+            **overrides,
+        )
+
     def get_attempt(self, order_id, attempt_id):
         return self.client.get(
             f"/api/orders/{order_id}/payments/{attempt_id}/"

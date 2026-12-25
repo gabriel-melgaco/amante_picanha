@@ -6,7 +6,7 @@ import {
   fetchManagedPaymentSettings,
   updateManagedPaymentSettings,
 } from '../api/payments.js'
-import { formatBRL } from '../lib/cart.js'
+import { formatBRL, formatCents, priceCents } from '../lib/cart.js'
 import { paymentReviewMessage } from '../lib/paymentMessages.js'
 import AuthAlert from '../components/AuthAlert.jsx'
 import { adminErrorMessage } from '../components/managementMessages.js'
@@ -20,8 +20,8 @@ const EVIDENCE_FIELDS = [
   ['payment_status', 'Status do pagamento'],
   ['payment_status_detail', 'Detalhe do pagamento'],
   ['installments', 'Parcelas'],
-  ['installments_cost', 'Custo do parcelamento'],
-  ['attempt_total_amount', 'Total esperado'],
+  ['installments_cost', 'Responsável pelo custo MP (informado na resposta)'],
+  ['attempt_total_amount', 'Total aceito pelo comprador'],
   ['provider_total_amount', 'Total da order MP'],
   ['provider_total_paid_amount', 'Total pago no MP'],
   ['payment_amount', 'Valor da transação MP'],
@@ -59,6 +59,15 @@ function incidentEvidence(item) {
     if (value === '' && key !== 'installments_cost') continue
     rows.push([label, evidenceValue(key, value)])
   }
+  const money = value => typeof value === 'string' && /^\d+\.\d{2}$/.test(value)
+  const difference = (left, right, label) => {
+    if (!money(evidence[left]) || !money(evidence[right])) return
+    const cents = priceCents(evidence[left]) - priceCents(evidence[right])
+    rows.push([label, `${cents > 0 ? '+' : ''}${formatCents(cents)}`])
+  }
+  difference('provider_total_paid_amount', 'attempt_total_amount', 'Diferença total MP − valor aceito')
+  difference('payment_paid_amount', 'attempt_total_amount', 'Diferença transação paga − valor aceito')
+  difference('provider_total_paid_amount', 'payment_paid_amount', 'Diferença total MP − transação paga')
   if (
     item.kind === 'amount_mismatch'
     && !Object.hasOwn(evidence, 'provider_total_paid_amount')
@@ -415,9 +424,10 @@ export default function ManagementPayments() {
                 })}
               />
               <span>
-                Confirmo que a conta Mercado Pago desta loja absorve os juros de
-                parcelamento do Mercado Pago. Sem esta confirmação, parcelas acima
-                de 1x ficam bloqueadas. Isso não é o acréscimo próprio da loja.
+                Declaração administrativa: a loja pretende absorver o custo de
+                parcelamento do Mercado Pago. Esta marcação não configura a conta
+                nem comprova o preço final. Parcelas acima de 1x permanecem
+                suspensas até validação da conta e do valor cobrado ao comprador.
               </span>
             </label>
             <label className="payment-toggle">
@@ -468,8 +478,8 @@ export default function ManagementPayments() {
             )}
             {Number(form.max_installments) > 0 && !form.store_surcharge_enabled && (
               <p className="account-pending">
-                Acréscimo da loja desativado: as taxas serão salvas como 0% e o
-                comprador paga apenas o total do pedido.
+                Acréscimo da loja desativado: as taxas serão salvas como 0%.
+                Isso não elimina eventual custo de financiamento do Mercado Pago.
               </p>
             )}
             {saveError && <AuthAlert tone="error" autoFocus>{saveError}</AuthAlert>}

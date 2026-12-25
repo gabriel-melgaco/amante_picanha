@@ -204,6 +204,29 @@ afterEach(() => {
 })
 
 describe('OrderPayment idempotency and recovery', () => {
+  it('shows only the accepted card total and explains suspended installments', async () => {
+    const options = enabledOptions()
+    options.card.installments = [{
+      ...options.card.installments[0],
+      rate_percent: '2.0000',
+      surcharge_amount: '2.40',
+      total_amount: '122.40',
+      installment_amount: '122.40',
+    }]
+    options.card.blocked_installments = [{
+      installments: 2,
+      rate_percent: '5.0000',
+      reason: 'seller_installment_interest_unverified',
+    }]
+    fetchPaymentOptions.mockResolvedValueOnce({ kind: 'ok', status: 200, options })
+    renderPayment()
+    await userEvent.setup().click(await screen.findByRole('tab', { name: 'Cartão de crédito' }))
+    expect(screen.getByRole('radio', { name: /1x de R\$\s*122,40/ }).closest('label'))
+      .toHaveTextContent(/Total R\$\s*122,40.*Acréscimo da loja R\$\s*2,40/)
+    expect(screen.getByRole('checkbox', { name: /Confirmo o total de R\$\s*122,40 em 1x de R\$\s*122,40, com acréscimo da loja de R\$\s*2,40/ })).toBeInTheDocument()
+    expect(screen.getByText(/2x: Parcelas acima de 1x estão suspensas/)).toBeInTheDocument()
+    expect(screen.queryByText(/2x de/)).not.toBeInTheDocument()
+  })
   it('shows the item thumbnail and a processing screen until the payment request finishes', async () => {
     const pending = deferred()
     createPaymentAttempt.mockReturnValue(pending.promise)
