@@ -25,6 +25,7 @@ class TaskRegistrationTests(SimpleTestCase):
                 "shipping.tasks.refresh_melhor_envio_token",
                 "shipping.tasks.sync_melhor_envio_catalog",
                 "orders.tasks.expire_pending_orders",
+                "orders.tasks.dispatch_pending_order_emails",
                 "payments.tasks.reconcile_pending_payments",
                 "payments.tasks.cleanup_payment_webhook_events",
             },

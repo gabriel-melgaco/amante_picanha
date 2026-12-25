@@ -1,4 +1,4 @@
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 from django.core import mail
 from django.db import IntegrityError, transaction
@@ -11,6 +11,9 @@ from orders.notifications import (
     MAX_DELIVERY_ATTEMPTS,
     OrderEmailDeliveryError,
     deliver_order_email,
+    dispatch_pending_order_emails,
+    enqueue_order_email,
+    queue_order_email,
 )
 from orders.tests.utils import OrderAPITestBase
 
@@ -95,8 +98,8 @@ class OrderEmailTemplateTests(SimpleTestCase):
     ACCOUNTS_FRONTEND_BASE_URL="https://app.example.test",
 )
 class OrderEmailDeliveryTests(OrderAPITestBase):
-    def make_stored_order(self):
-        listing, variant = self.make_single()
+    def make_stored_order(self, **single_overrides):
+        listing, variant = self.make_single(**single_overrides)
         self.use_priced_provider(custom_price="20.00")
         quote = self.create_quote([self.single_item(listing, variant)])
         response = self.post_order(self.order_payload(quote))
@@ -104,6 +107,65 @@ class OrderEmailDeliveryTests(OrderAPITestBase):
             response.status_code, 201, response.content.decode()
         )
         return Order.objects.get(pk=response.json()["order"]["order_id"])
+
+    def test_queue_creates_one_notification_and_schedules_once(self):
+        order = self.make_stored_order()
+        with patch("orders.tasks.send_order_email.delay") as delay:
+            with self.captureOnCommitCallbacks(execute=True):
+                first = queue_order_email(
+                    order, OrderEmailNotification.Kind.CREATED
+                )
+                second = queue_order_email(
+                    order, OrderEmailNotification.Kind.CREATED
+                )
+
+        self.assertEqual(first.pk, second.pk)
+        self.assertEqual(OrderEmailNotification.objects.count(), 1)
+        notification = OrderEmailNotification.objects.get()
+        self.assertEqual(
+            notification.status, OrderEmailNotification.Status.PENDING
+        )
+        delay.assert_called_once_with(notification.pk)
+
+    def test_enqueue_failure_is_swallowed(self):
+        order = self.make_stored_order()
+        notification = OrderEmailNotification.objects.create(
+            order=order, kind=OrderEmailNotification.Kind.CREATED
+        )
+        with patch(
+            "orders.tasks.send_order_email.delay",
+            side_effect=RuntimeError("broker down"),
+        ), self.assertLogs(
+            "orders.notifications", level="WARNING"
+        ) as logs:
+            self.assertFalse(enqueue_order_email(notification.pk))
+        self.assertEqual(len(logs.records), 1)
+
+    def test_dispatch_only_queues_pending_notifications(self):
+        first_order = self.make_stored_order()
+        pending_created = OrderEmailNotification.objects.create(
+            order=first_order, kind=OrderEmailNotification.Kind.CREATED
+        )
+        pending_paid = OrderEmailNotification.objects.create(
+            order=first_order, kind=OrderEmailNotification.Kind.PAID
+        )
+        second_order = self.make_stored_order(name="Faca 2", sku="FACA-2")
+        sent = OrderEmailNotification.objects.create(
+            order=second_order, kind=OrderEmailNotification.Kind.CREATED
+        )
+        OrderEmailNotification.objects.filter(pk=sent.pk).update(
+            status=OrderEmailNotification.Status.SENT,
+            sent_at=timezone.now(),
+        )
+
+        with patch("orders.tasks.send_order_email.delay") as delay:
+            result = dispatch_pending_order_emails(limit=10)
+
+        self.assertEqual(result, {"pending": 2, "queued": 2})
+        self.assertEqual(
+            delay.call_args_list,
+            [call(pending_created.pk), call(pending_paid.pk)],
+        )
 
     def test_deliver_created_email_marks_sent_and_does_not_duplicate(self):
         order = self.make_stored_order()

@@ -148,3 +148,46 @@ def deliver_order_email(notification_id):
     if failure is not None:
         raise OrderEmailDeliveryError("order email delivery failed") from failure
     return delivered
+
+
+def enqueue_order_email(notification_id):
+    from .tasks import send_order_email
+
+    try:
+        send_order_email.delay(notification_id)
+    except Exception:
+        logger.warning(
+            "order_email_enqueue_failed",
+            extra={"notification_id": notification_id},
+        )
+        return False
+    return True
+
+
+def queue_order_email(order, kind):
+    notification, created = OrderEmailNotification.objects.get_or_create(
+        order=order, kind=kind
+    )
+    if created:
+        transaction.on_commit(
+            lambda notification_id=notification.pk: enqueue_order_email(
+                notification_id
+            )
+        )
+    return notification
+
+
+def dispatch_pending_order_emails(limit=100):
+    notification_ids = list(
+        OrderEmailNotification.objects.filter(
+            status=OrderEmailNotification.Status.PENDING
+        )
+        .order_by("created_at", "pk")
+        .values_list("pk", flat=True)[:limit]
+    )
+    queued = sum(
+        1
+        for notification_id in notification_ids
+        if enqueue_order_email(notification_id)
+    )
+    return {"pending": len(notification_ids), "queued": queued}

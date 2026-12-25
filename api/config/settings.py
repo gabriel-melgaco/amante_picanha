@@ -473,6 +473,10 @@ CELERY_BEAT_SCHEDULE = {
         'task': 'orders.tasks.expire_pending_orders',
         'schedule': 60.0,
     },
+    'orders_dispatch_pending_emails': {
+        'task': 'orders.tasks.dispatch_pending_order_emails',
+        'schedule': 60.0,
+    },
     'payments_reconcile_pending': {
         'task': 'payments.tasks.reconcile_pending_payments',
         'schedule': 60.0,

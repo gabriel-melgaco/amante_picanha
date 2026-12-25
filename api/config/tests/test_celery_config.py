@@ -54,6 +54,10 @@ class CeleryConfigTests(SimpleTestCase):
                 "orders.tasks.expire_pending_orders",
                 "expire_pending_orders",
             ),
+            "orders_dispatch_pending_emails": (
+                "orders.tasks.dispatch_pending_order_emails",
+                "dispatch_pending_order_emails",
+            ),
             "payments_reconcile_pending": (
                 "payments.tasks.reconcile_pending_payments",
                 "reconcile_pending_payments",
@@ -87,6 +91,7 @@ class CeleryConfigTests(SimpleTestCase):
             "shipping.tasks.refresh_melhor_envio_token",
             "shipping.tasks.sync_melhor_envio_catalog",
             "orders.tasks.expire_pending_orders",
+            "orders.tasks.dispatch_pending_order_emails",
             "payments.tasks.reconcile_pending_payments",
             "payments.tasks.cleanup_payment_webhook_events",
         })
@@ -104,6 +109,9 @@ class CeleryConfigTests(SimpleTestCase):
             )
         self.assertEqual(
             schedule["orders_expire_pending"]["schedule"], 60.0
+        )
+        self.assertEqual(
+            schedule["orders_dispatch_pending_emails"]["schedule"], 60.0
         )
         # Refresh must happen every 6 hours; sync once a day.
         refresh_schedule = schedule["melhor_envio_refresh_token"]["schedule"]
