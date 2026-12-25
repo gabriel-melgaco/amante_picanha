@@ -254,6 +254,22 @@ describe('orders API contracts', () => {
     expect(replay.replayed).toBe(true)
   })
 
+  it('rejects 2xx order responses with invalid detail without treating them as success', async () => {
+    for (const [status, body] of [
+      [201, { order: { ...DETAIL, total: '121.00' }, replayed: false }],
+      [200, { order: DETAIL }],
+      [200, { order: DETAIL, replayed: 'true' }],
+      [200, { order: DETAIL, replayed: true, extra: true }],
+    ]) {
+      resetAuthApiForTests()
+      mockFetch(jsonResponse(body, status))
+      expect(await createOrder(CREATE_PAYLOAD)).toEqual({
+        kind: 'invalid_response',
+        status,
+      })
+    }
+  })
+
   it('returns validated replacement quote on shipping_quote_changed', async () => {
     resetAuthApiForTests()
     mockFetch(jsonResponse({

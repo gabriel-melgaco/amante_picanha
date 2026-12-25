@@ -206,8 +206,9 @@ function orderErrorMessage(result) {
     case 'timeout':
     case 'network':
     case 'server':
-    case 'invalid_response':
       return 'Não foi possível confirmar se o pedido foi criado. Tente confirmar novamente; o carrinho foi mantido.'
+    case 'invalid_response':
+      return 'Não foi possível confirmar se o pedido foi criado. Recarregue a página e verifique o pedido pendente; o carrinho foi mantido.'
     case 'csrf':
       return 'Sua sessão de segurança expirou. Tente confirmar novamente.'
     case 'anonymous':
@@ -1162,6 +1163,7 @@ export default function Checkout({ catalogStatus, onRetryCatalog }) {
       && pendingOperation.quote_id === quoteId
       && pendingOperation.service_id === selectedServiceId
     )
+    if (pendingOperation && !matchesPending) return
     const operationId = matchesPending
       ? pendingOperation.operation_id
       : newOrderOperationId()
@@ -1184,7 +1186,9 @@ export default function Checkout({ catalogStatus, onRetryCatalog }) {
 
   async function resumePendingOrder() {
     if (submittingOrder.current || !ownerId) return
-    const intent = readOrderIntent(ownerId)
+    const intent = pendingOperation && pendingOperation.userId === ownerId
+      ? pendingOperation
+      : readOrderIntent(ownerId)
     if (!intent) {
       setPendingOperation(null)
       return
@@ -1204,6 +1208,14 @@ export default function Checkout({ catalogStatus, onRetryCatalog }) {
       && quote.phase === 'ready'
       && quote.quote
       && quote.quote.options.some(option => option.service_id === selectedServiceId)
+      && (
+        !pendingOperation
+        || (
+          pendingOperation.userId === ownerId
+          && pendingOperation.quote_id === quote.quote.quote_id
+          && pendingOperation.service_id === selectedServiceId
+        )
+      )
       && !profileWriteUncertain
       && profileSync.phase === 'idle'
       && !editingProfile

@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes, useLocation, useParams } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -2092,6 +2092,294 @@ describe('Checkout order confirmation', () => {
     }, expect.anything())
     expect(await screen.findByText(/Detalhe do pedido/)).toBeInTheDocument()
     expect(cart.clearListingCart).toHaveBeenCalledTimes(1)
+    expect(localStorage.getItem(ORDER_INTENT_KEY)).toBeNull()
+  })
+
+  it('blocks a second confirmation with a new quote while a pending intent exists and recovers the original intent', async () => {
+    const user = userEvent.setup()
+    const pendingQuoteId = '99999999-9999-4999-8999-999999999999'
+    const pendingOperationId = '22222222-2222-4222-8222-222222222222'
+    saveOrderIntent({
+      userId: 1,
+      quoteId: pendingQuoteId,
+      serviceId: 10,
+      operationId: pendingOperationId,
+    })
+    fetchAddresses.mockResolvedValue(listResponse([HOME]))
+    renderPage()
+
+    expect(await screen.findByRole('heading', { name: 'Pedido pendente de confirmação' })).toBeInTheDocument()
+    await screen.findByRole('button', { name: 'Selecionar endereço Casa' })
+    await selectAddress(user)
+    await requestReview(user)
+    await screen.findByRole('heading', { name: 'Dados revisados' })
+    await user.click(screen.getByRole('button', { name: 'Calcular frete' }))
+    await screen.findByText(/Correios — PAC/)
+    await user.click(screen.getAllByRole('radio')[0])
+
+    expect(screen.getByRole('button', { name: 'Confirmar pedido' })).toBeDisabled()
+    expect(createOrder).not.toHaveBeenCalled()
+
+    createOrder.mockResolvedValueOnce({
+      kind: 'ok',
+      status: 200,
+      replayed: true,
+      order: { order_id: ORDER_ID },
+    })
+    await user.click(screen.getByRole('button', { name: 'Verificar pedido pendente' }))
+
+    expect(createOrder).toHaveBeenCalledTimes(1)
+    expect(createOrder).toHaveBeenCalledWith({
+      quote_id: pendingQuoteId,
+      service_id: 10,
+      operation_id: pendingOperationId,
+    }, expect.anything())
+    expect(await screen.findByText(/Detalhe do pedido/)).toBeInTheDocument()
+    expect(cart.clearListingCart).toHaveBeenCalledTimes(1)
+    expect(localStorage.getItem(ORDER_INTENT_KEY)).toBeNull()
+  })
+
+  it('keeps pending intent after an invalid 2xx response body and recovers with the same operation_id', async () => {
+    const user = userEvent.setup()
+    createOrder
+      .mockResolvedValueOnce({ kind: 'invalid_response', status: 200 })
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        status: 200,
+        replayed: true,
+        order: { order_id: ORDER_ID },
+      })
+    await prepareConfirmableCart(user)
+    await user.click(screen.getByRole('button', { name: 'Confirmar pedido' }))
+
+    const firstPayload = createOrder.mock.calls[0][0]
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      /Recarregue a página e verifique o pedido pendente/,
+    )
+    expect(cart.clearListingCart).not.toHaveBeenCalled()
+    expect(screen.getByText(/Faca Teste/)).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Pedido pendente de confirmação' })).toBeInTheDocument()
+    expect(JSON.parse(localStorage.getItem(ORDER_INTENT_KEY)).operation_id).toBe(
+      firstPayload.operation_id,
+    )
+    expect(screen.queryByText(/Detalhe do pedido/)).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Verificar pedido pendente' }))
+
+    expect(createOrder).toHaveBeenCalledTimes(2)
+    expect(createOrder.mock.calls[1][0]).toEqual(firstPayload)
+    expect(await screen.findByText(/Detalhe do pedido/)).toBeInTheDocument()
+    expect(cart.clearListingCart).toHaveBeenCalledTimes(1)
+    expect(localStorage.getItem(ORDER_INTENT_KEY)).toBeNull()
+  })
+
+  it('keeps pending intent on network loss and recovers on replay 200 with the same operation_id', async () => {
+    const user = userEvent.setup()
+    createOrder
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        status: 200,
+        replayed: true,
+        order: { order_id: ORDER_ID },
+      })
+    await prepareConfirmableCart(user)
+    await user.click(screen.getByRole('button', { name: 'Confirmar pedido' }))
+
+    const firstPayload = createOrder.mock.calls[0][0]
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      /Não foi possível confirmar se o pedido foi criado/,
+    )
+    expect(cart.clearListingCart).not.toHaveBeenCalled()
+    expect(screen.getByRole('heading', { name: 'Pedido pendente de confirmação' })).toBeInTheDocument()
+    expect(JSON.parse(localStorage.getItem(ORDER_INTENT_KEY)).operation_id).toBe(
+      firstPayload.operation_id,
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Verificar pedido pendente' }))
+
+    expect(createOrder).toHaveBeenCalledTimes(2)
+    expect(createOrder.mock.calls[1][0]).toEqual(firstPayload)
+    expect(await screen.findByText(/Detalhe do pedido/)).toBeInTheDocument()
+    expect(cart.clearListingCart).toHaveBeenCalledTimes(1)
+    expect(localStorage.getItem(ORDER_INTENT_KEY)).toBeNull()
+  })
+
+  it.each([
+    [
+      { kind: 'anonymous', status: 401 },
+      'Sua sessão mudou. Entre novamente para confirmar o pedido.',
+    ],
+    [
+      { kind: 'csrf', status: 403 },
+      'Sua sessão de segurança expirou. Tente confirmar novamente.',
+    ],
+  ])('keeps the cart on definitive 401/403 refusal without leaving a pending order', async (failure, message) => {
+    const user = userEvent.setup()
+    createOrder.mockResolvedValueOnce(failure)
+    await prepareConfirmableCart(user)
+    await user.click(screen.getByRole('button', { name: 'Confirmar pedido' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(message)
+    expect(cart.clearListingCart).not.toHaveBeenCalled()
+    expect(screen.getByText(/Faca Teste/)).toBeInTheDocument()
+    expect(
+      screen.queryByRole('heading', { name: 'Pedido pendente de confirmação' }),
+    ).not.toBeInTheDocument()
+    expect(localStorage.getItem(ORDER_INTENT_KEY)).toBeNull()
+    expect(screen.queryByText(/Detalhe do pedido/)).not.toBeInTheDocument()
+  })
+
+  it('keeps pending intent on 409 in-progress and retries with the same operation_id', async () => {
+    const user = userEvent.setup()
+    createOrder
+      .mockResolvedValueOnce({
+        kind: 'operation_in_progress',
+        status: 409,
+        code: 'order_operation_in_progress',
+        retryAfter: 1,
+      })
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        status: 200,
+        replayed: true,
+        order: { order_id: ORDER_ID },
+      })
+    await prepareConfirmableCart(user)
+    await user.click(screen.getByRole('button', { name: 'Confirmar pedido' }))
+
+    const firstPayload = createOrder.mock.calls[0][0]
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'A confirmação deste pedido ainda está em andamento. Tente novamente em instantes.',
+    )
+    expect(screen.getByRole('heading', { name: 'Pedido pendente de confirmação' })).toBeInTheDocument()
+    expect(cart.clearListingCart).not.toHaveBeenCalled()
+    expect(JSON.parse(localStorage.getItem(ORDER_INTENT_KEY)).operation_id).toBe(
+      firstPayload.operation_id,
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Tentar confirmar novamente' }))
+
+    expect(createOrder).toHaveBeenCalledTimes(2)
+    expect(createOrder.mock.calls[1][0]).toEqual(firstPayload)
+    expect(await screen.findByText(/Detalhe do pedido/)).toBeInTheDocument()
+    expect(cart.clearListingCart).toHaveBeenCalledTimes(1)
+    expect(localStorage.getItem(ORDER_INTENT_KEY)).toBeNull()
+  })
+
+  it('clears pending intent and allows a new quote after definitive quote expiration', async () => {
+    const user = userEvent.setup()
+    createOrder.mockResolvedValueOnce({
+      kind: 'quote_expired',
+      status: 409,
+      code: 'shipping_quote_expired',
+    })
+    await prepareConfirmableCart(user)
+    await user.click(screen.getByRole('button', { name: 'Confirmar pedido' }))
+
+    const alerts = await screen.findAllByRole('alert')
+    expect(alerts.some(alert => /A cotação expirou/.test(alert.textContent))).toBe(true)
+    expect(cart.clearListingCart).not.toHaveBeenCalled()
+    expect(
+      screen.queryByRole('heading', { name: 'Pedido pendente de confirmação' }),
+    ).not.toBeInTheDocument()
+    expect(localStorage.getItem(ORDER_INTENT_KEY)).toBeNull()
+    expect(screen.getByRole('button', { name: 'Calcular frete novamente' })).toBeEnabled()
+    expect(createOrder).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not expose or replay another user pending intent', async () => {
+    const user = userEvent.setup()
+    auth.user = { id: 2, email: 'bia@example.invalid', display_name: 'Bia Exemplo' }
+    saveOrderIntent({
+      userId: 1,
+      quoteId: '99999999-9999-4999-8999-999999999999',
+      serviceId: 10,
+      operationId: '11111111-1111-4111-8111-111111111111',
+    })
+    fetchAddresses.mockResolvedValue(listResponse([HOME]))
+    renderPage()
+
+    await screen.findByRole('button', { name: 'Selecionar endereço Casa' })
+    expect(
+      screen.queryByRole('heading', { name: 'Pedido pendente de confirmação' }),
+    ).not.toBeInTheDocument()
+    expect(JSON.parse(localStorage.getItem(ORDER_INTENT_KEY))).toMatchObject({
+      userId: 1,
+      operation_id: '11111111-1111-4111-8111-111111111111',
+    })
+
+    await selectAddress(user)
+    await requestReview(user)
+    await screen.findByRole('heading', { name: 'Dados revisados' })
+    await user.click(screen.getByRole('button', { name: 'Calcular frete' }))
+    await screen.findByText(/Correios — PAC/)
+    await user.click(screen.getAllByRole('radio')[0])
+    await user.click(screen.getByRole('button', { name: 'Confirmar pedido' }))
+
+    expect(await screen.findByText(/Detalhe do pedido/)).toBeInTheDocument()
+    expect(createOrder).toHaveBeenCalledTimes(1)
+    expect(createOrder.mock.calls[0][0]).toMatchObject({
+      quote_id: CONFIRM_QUOTE_ID,
+      service_id: 10,
+    })
+    expect(createOrder.mock.calls[0][0].operation_id).not.toBe(
+      '11111111-1111-4111-8111-111111111111',
+    )
+  })
+
+  it('ignores concurrent pending-recovery clicks and sends a single POST', async () => {
+    saveOrderIntent({
+      userId: 1,
+      quoteId: '99999999-9999-4999-8999-999999999999',
+      serviceId: 10,
+      operationId: '22222222-2222-4222-8222-222222222222',
+    })
+    fetchAddresses.mockResolvedValue(listResponse([HOME]))
+    renderPage()
+    const button = await screen.findByRole('button', { name: 'Verificar pedido pendente' })
+    const pending = deferred()
+    createOrder.mockReturnValueOnce(pending.promise)
+
+    fireEvent.click(button)
+    fireEvent.click(button)
+    expect(createOrder).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      pending.resolve({
+        kind: 'ok',
+        status: 200,
+        replayed: true,
+        order: { order_id: ORDER_ID },
+      })
+      await pending.promise
+    })
+    expect(await screen.findByText(/Detalhe do pedido/)).toBeInTheDocument()
+    expect(cart.clearListingCart).toHaveBeenCalledTimes(1)
+    expect(localStorage.getItem(ORDER_INTENT_KEY)).toBeNull()
+  })
+
+  it('recovers the in-memory pending intent when storage is unavailable', async () => {
+    const user = userEvent.setup()
+    createOrder
+      .mockResolvedValueOnce({ kind: 'timeout', status: 0 })
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        status: 200,
+        replayed: true,
+        order: { order_id: ORDER_ID },
+      })
+    await prepareConfirmableCart(user)
+    await user.click(screen.getByRole('button', { name: 'Confirmar pedido' }))
+    const firstPayload = createOrder.mock.calls[0][0]
+    expect(await screen.findByRole('heading', { name: 'Pedido pendente de confirmação' })).toBeInTheDocument()
+    localStorage.removeItem(ORDER_INTENT_KEY)
+
+    await user.click(screen.getByRole('button', { name: 'Verificar pedido pendente' }))
+
+    expect(createOrder).toHaveBeenCalledTimes(2)
+    expect(createOrder.mock.calls[1][0]).toEqual(firstPayload)
+    expect(await screen.findByText(/Detalhe do pedido/)).toBeInTheDocument()
     expect(localStorage.getItem(ORDER_INTENT_KEY)).toBeNull()
   })
 
