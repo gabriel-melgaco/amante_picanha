@@ -405,7 +405,9 @@ class ManagementOrderDetailView(View):
             return error_response(
                 404, "order_not_found", "Pedido não encontrado."
             )
-        return private_json({"order": serialize_order_detail(order)})
+        return private_json(
+            {"order": serialize_order_detail(order, include_melhor_envio=True)}
+        )
 
 
 class ManagementOrderCancelView(View):
@@ -431,4 +433,6 @@ class ManagementOrderCancelView(View):
             return error_response(
                 404, "order_not_found", "Pedido não encontrado."
             )
-        return private_json({"order": serialize_order_detail(order)})
+        return private_json(
+            {"order": serialize_order_detail(order, include_melhor_envio=True)}
+        )
