@@ -31,6 +31,7 @@ function renderReturn(path) {
       <Routes>
         <Route path="/account/google/return/login" element={<GoogleReturn flow="login" />} />
         <Route path="/account/google/return/connect" element={<GoogleReturn flow="connect" />} />
+        <Route path="/" element={<p>Home</p>} />
         <Route path="/account" element={<p>Minha conta confirmada</p>} />
         <Route path="/checkout" element={<p>Checkout</p>} />
       </Routes>
@@ -61,13 +62,13 @@ describe('GoogleReturn', () => {
 
     expect(screen.getByRole('status')).toHaveTextContent(/Confirmando sua sessão/i)
     resolveRefresh({ status: 'authenticated' })
-    await screen.findByText('Minha conta confirmada')
+    await screen.findByText('Home')
   })
 
-  it('navigates to the account only after me confirms the login session', async () => {
+  it('navigates home only after me confirms the login session', async () => {
     renderReturn('/account/google/return/login')
 
-    expect(await screen.findByText('Minha conta confirmada')).toBeInTheDocument()
+    expect(await screen.findByText('Home')).toBeInTheDocument()
     expect(ensureCsrfToken).toHaveBeenCalledWith({ force: true })
   })
 

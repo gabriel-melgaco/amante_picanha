@@ -8,7 +8,7 @@ import {
   recoverPaymentOperation,
 } from '../api/payments.js'
 import { formatBRL } from '../lib/cart.js'
-import { paymentReviewMessage } from '../lib/paymentMessages.js'
+import { paymentMethodLabel, paymentReviewMessage } from '../lib/paymentMessages.js'
 import AuthAlert from './AuthAlert.jsx'
 
 const POLL_MS = 5000
@@ -1582,8 +1582,7 @@ export default function OrderPayment({
       {attempt && ACTIVE_ATTEMPT_STATUSES.has(attempt.status) && (
         <div className="payment-active">
           <p className="payment-summary">
-            {attempt.method === 'pix' ? 'Pix' : 'Cartão de crédito'} ·{' '}
-            {attempt.installments}x · Total{' '}
+            {paymentMethodLabel(attempt)} · Total{' '}
             <strong>{formatBRL(attempt.total_amount)}</strong>
             {Number(attempt.surcharge_amount) > 0 && (
               <> (acréscimo da loja {formatBRL(attempt.surcharge_amount)})</>

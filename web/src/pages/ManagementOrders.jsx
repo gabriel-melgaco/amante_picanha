@@ -495,7 +495,7 @@ export default function ManagementOrders() {
             </ul>
           )}
           {list.phase === 'ready' && list.pages > 1 && (
-            <nav className="orders-pagination" aria-label="Paginação administrativa">
+            <div className="orders-pagination" role="navigation" aria-label="Paginação administrativa">
               <button
                 className="account-secondary"
                 type="button"
@@ -513,7 +513,7 @@ export default function ManagementOrders() {
               >
                 Próxima
               </button>
-            </nav>
+            </div>
           )}
         </>
       )}

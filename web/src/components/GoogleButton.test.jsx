@@ -33,7 +33,16 @@ describe('GoogleButton', () => {
   it('posts provider, process and callback_url as a real same-origin form', () => {
     render(<GoogleButton enabled process="login" />)
 
-    const form = screen.getByRole('button', { name: 'Continuar com Google' }).closest('form')
+    const button = screen.getByRole('button', { name: 'Continuar com Google' })
+    const icon = button.querySelector('svg')
+    expect(icon).toHaveAttribute('aria-hidden', 'true')
+    expect([...icon.querySelectorAll('path')].map(path => path.getAttribute('fill'))).toEqual([
+      '#4285F4',
+      '#34A853',
+      '#FBBC05',
+      '#EA4335',
+    ])
+    const form = button.closest('form')
     expect(form).toHaveAttribute('method', 'post')
     expect(form).toHaveAttribute('action', '/api/auth/browser/v1/auth/provider/redirect')
     expect(form.querySelector('input[name="provider"]').value).toBe('google')

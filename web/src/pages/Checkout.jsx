@@ -460,7 +460,10 @@ function ReviewedData({
 
           <div className="checkout-placeholder">
             <h3 className="checkout-icon-heading"><CheckoutIcon name="card" />Pagamento</h3>
-            <p>Após confirmar o pedido, escolha Pix ou cartão na tela do pedido.</p>
+            <p>
+              Após confirmar o pedido, escolha Pix à vista ou cartão de crédito
+              à vista ou parcelado na tela do pedido.
+            </p>
           </div>
 
           <div className="checkout-finalize">
@@ -1075,6 +1078,7 @@ export default function Checkout({ catalogStatus, onRetryCatalog }) {
       setPendingOperation(null)
       setOrderSubmission({ phase: 'success', kind: null, message: '' })
       cart.clearListingCart?.()
+      window.scrollTo({ top: 0 })
       navigate(`/account/orders/${result.order.order_id}`, { replace: true })
       return
     }

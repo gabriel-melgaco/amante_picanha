@@ -370,8 +370,30 @@ describe('Detalhe do pedido', () => {
     expect(screen.getByRole('button', { name: 'Cancelar pedido' })).toBeEnabled()
   })
 
+  it('shows payment method and installment terms for a paid order', async () => {
+    const paid = paidOrder()
+    paid.payment = {
+      ...paid.payment,
+      method: 'card',
+      installments: 3,
+      rate_percent: '8.0000',
+      surcharge_amount: '8.00',
+      total_amount: '128.00',
+      installment_amount: '42.67',
+    }
+    fetchOrder.mockResolvedValue({ kind: 'ok', status: 200, order: paid })
+    renderDetail()
+
+    expect(await screen.findByRole('heading', { name: 'Pagamento' })).toBeInTheDocument()
+    expect(screen.getByText('Cartão de crédito parcelado em 3x')).toBeInTheDocument()
+    expect(screen.getByText('Parcelas').parentElement).toHaveTextContent('3x de R$ 42,67')
+    expect(screen.getByText('Status').parentElement).toHaveTextContent('Aprovado')
+    expect(screen.getByText('Total cobrado').parentElement).toHaveTextContent('R$ 128,00')
+  })
+
   it('creates Pix, shows QR only after persistence, and waits for verified approval', async () => {
     const user = userEvent.setup()
+    const scrollTo = vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
     const pendingSummary = attemptSummary()
     const pendingDetail = attemptDetail({
       pix: {
@@ -430,6 +452,8 @@ describe('Detalhe do pedido', () => {
     await waitFor(() => expect(fetchOrder).toHaveBeenCalledTimes(2))
     expect(await screen.findByText('Pago')).toBeInTheDocument()
     expect(screen.getAllByText(/Pagamento confirmado/).length).toBeGreaterThan(0)
+    expect(scrollTo).toHaveBeenCalledWith({ top: 0 })
+    scrollTo.mockRestore()
   })
 
   it('shows server installment totals, requires acknowledgment, and submits only tokenized fields', async () => {

@@ -554,7 +554,7 @@ export default function ManagementPayments() {
               ))}
             </ul>
             {attempts.pages > 1 && (
-              <nav className="orders-pagination" aria-label="Paginação de tentativas">
+              <div className="orders-pagination" role="navigation" aria-label="Paginação de tentativas">
                 <button
                   className="account-secondary"
                   type="button"
@@ -572,7 +572,7 @@ export default function ManagementPayments() {
                 >
                   Próxima
                 </button>
-              </nav>
+              </div>
             )}
           </>
         )}
@@ -640,7 +640,7 @@ export default function ManagementPayments() {
               })}
             </ul>
             {incidents.pages > 1 && (
-              <nav className="orders-pagination" aria-label="Paginação de incidentes">
+              <div className="orders-pagination" role="navigation" aria-label="Paginação de incidentes">
                 <button
                   className="account-secondary"
                   type="button"
@@ -658,7 +658,7 @@ export default function ManagementPayments() {
                 >
                   Próxima
                 </button>
-              </nav>
+              </div>
             )}
           </>
         )}

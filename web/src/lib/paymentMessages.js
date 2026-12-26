@@ -15,3 +15,10 @@ const DEFAULT_REVIEW_MESSAGE = (
 export function paymentReviewMessage(failureCode) {
   return REVIEW_MESSAGES[failureCode] ?? DEFAULT_REVIEW_MESSAGE
 }
+
+export function paymentMethodLabel(payment) {
+  if (!payment) return ''
+  if (payment.method === 'pix') return 'Pix à vista'
+  if (payment.installments <= 1) return 'Cartão de crédito à vista'
+  return `Cartão de crédito parcelado em ${payment.installments}x`
+}

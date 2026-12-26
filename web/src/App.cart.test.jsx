@@ -160,10 +160,11 @@ describe('cart regression', () => {
     await user.type(screen.getByLabelText('Senha'), 'StrongPass-123')
     await user.click(screen.getByRole('button', { name: 'Entrar' }))
 
-    expect(await screen.findByRole('heading', { name: 'Minha conta' })).toBeInTheDocument()
-    expect(screen.getByText('user@example.com')).toBeInTheDocument()
+    expect(await screen.findByText('Faca desossadeira')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Minha conta' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Abrir carrinho, 2 itens' })).toBeInTheDocument()
 
+    await user.click(screen.getByRole('button', { name: 'Minha conta' }))
     await user.click(screen.getByRole('button', { name: 'Sair' }))
 
     await screen.findByText('Faca desossadeira')

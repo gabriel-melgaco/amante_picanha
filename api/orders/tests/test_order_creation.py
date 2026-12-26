@@ -908,10 +908,12 @@ class OrderReadCancelAndAdminTests(OrderAPITestBase):
                 "item_count",
                 "created_at",
                 "reservation_expires_at",
+                "payment",
             },
         )
         self.assertEqual(summary["order_id"], order["order_id"])
         self.assertEqual(summary["item_count"], 1)
+        self.assertIsNone(summary["payment"])
         self.assertNotIn("buyer", summary)
         self.assertNotIn("delivery_address", summary)
         text = json.dumps(body)

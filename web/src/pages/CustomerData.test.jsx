@@ -488,6 +488,9 @@ describe('CustomerData editing', () => {
     await user.click(screen.getByRole('button', { name: 'Tentar de novo' }))
 
     expect(await screen.findByText(/Dados para uma futura compra estão completos/i)).toBeInTheDocument()
+    expect(
+      screen.queryByText(/Checkout, frete e pagamento ainda não estão disponíveis/i),
+    ).not.toBeInTheDocument()
     expect(screen.getByText('***.***.***-25')).toBeInTheDocument()
   })
 

@@ -19,6 +19,7 @@ function renderVerify() {
     <MemoryRouter initialEntries={['/account/verify-email']}>
       <Routes>
         <Route path="/account/verify-email" element={<VerifyEmail />} />
+        <Route path="/" element={<p>Home</p>} />
         <Route path="/account" element={<p>Conta</p>} />
         <Route path="/account/login" element={<p>Entrar</p>} />
         <Route path="/checkout" element={<p>Checkout</p>} />
@@ -83,7 +84,7 @@ describe('VerifyEmail', () => {
     expect(screen.queryByLabelText('Senha')).not.toBeInTheDocument()
   })
 
-  it('navigates to /account if the resend login returns authenticated', async () => {
+  it('navigates home if the resend login returns authenticated', async () => {
     const user = userEvent.setup()
     auth.login.mockResolvedValue({ kind: 'authenticated', status: 200 })
     renderVerify()
@@ -91,7 +92,7 @@ describe('VerifyEmail', () => {
     await user.type(screen.getByLabelText('Senha'), 'StrongPass-123')
     await user.click(screen.getByRole('button', { name: 'Reenviar confirmação' }))
 
-    await screen.findByText('Conta')
+    await screen.findByText('Home')
   })
 
   it('returns to checkout after login when the intent exists', async () => {

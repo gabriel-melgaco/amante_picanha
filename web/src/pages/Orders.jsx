@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { useAuth } from '../auth/useAuth.js'
 import { fetchOrders } from '../api/orders.js'
 import { formatBRL } from '../lib/cart.js'
+import { paymentMethodLabel } from '../lib/paymentMessages.js'
 import AccountLayout from '../components/AccountLayout.jsx'
 import AuthAlert from '../components/AuthAlert.jsx'
 
@@ -199,6 +200,20 @@ export default function Orders() {
                   {' · '}
                   Criado em {formatDateTime(order.created_at)}
                 </p>
+                <p className="order-card-meta order-card-payment">
+                  Pagamento:{' '}
+                  {order.payment ? (
+                    <>
+                      <strong>{paymentMethodLabel(order.payment)}</strong>
+                      {' · '}
+                      {order.payment.status_label}
+                    </>
+                  ) : (
+                    order.status === 'awaiting_payment'
+                      ? 'ainda não iniciado'
+                      : 'sem pagamento registrado'
+                  )}
+                </p>
                 <Link
                   className="account-link"
                   to={`/account/orders/${order.order_id}`}
@@ -210,7 +225,7 @@ export default function Orders() {
             ))}
           </ul>
           {state.pages > 1 && (
-            <nav className="orders-pagination" aria-label="Paginação dos pedidos">
+            <div className="orders-pagination" role="navigation" aria-label="Paginação dos pedidos">
               <button
                 className="account-secondary"
                 type="button"
@@ -228,7 +243,7 @@ export default function Orders() {
               >
                 Próxima
               </button>
-            </nav>
+            </div>
           )}
         </>
       )}

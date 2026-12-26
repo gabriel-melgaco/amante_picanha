@@ -40,6 +40,7 @@ const SUMMARY_KEYS = [
   'item_count',
   'created_at',
   'reservation_expires_at',
+  'payment',
 ]
 const DETAIL_KEYS = [
   'order_id',
@@ -257,7 +258,14 @@ function validCommonOrder(order, keys) {
 }
 
 export function validOrderSummary(order) {
-  return validCommonOrder(order, SUMMARY_KEYS)
+  if (!validCommonOrder(order, SUMMARY_KEYS)) return false
+  return (
+    order.payment === null
+    || (
+      validPaymentAttemptSummary(order.payment)
+      && order.payment.order_id === order.order_id
+    )
+  )
 }
 
 function validBuyer(buyer) {

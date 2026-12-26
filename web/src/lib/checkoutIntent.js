@@ -32,7 +32,7 @@ export function hasCheckoutIntent(location) {
 }
 
 export function checkoutDestination(location) {
-  return hasCheckoutIntent(location) ? CHECKOUT_PATH : '/account'
+  return hasCheckoutIntent(location) ? CHECKOUT_PATH : '/'
 }
 
 export function checkoutState(location) {

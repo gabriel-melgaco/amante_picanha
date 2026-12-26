@@ -49,8 +49,7 @@ export default function ReadinessNote({ revision }) {
   if (state.ready) {
     return (
       <p className="readiness-note" aria-live="polite">
-        Dados para uma futura compra estão completos. Checkout, frete e
-        pagamento ainda não estão disponíveis.
+        Dados para uma futura compra estão completos.
       </p>
     )
   }
@@ -61,7 +60,6 @@ export default function ReadinessNote({ revision }) {
   return (
     <p className="readiness-note" aria-live="polite">
       Para uma futura compra, ainda falta: {labels.length > 0 ? labels.join(', ') : 'concluir o cadastro'}.
-      {' '}Isso não significa que o checkout já esteja disponível.
     </p>
   )
 }

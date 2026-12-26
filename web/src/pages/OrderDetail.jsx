@@ -3,7 +3,7 @@ import { Link, useParams } from 'react-router-dom'
 import { useAuth } from '../auth/useAuth.js'
 import { cancelOrder, fetchOrder } from '../api/orders.js'
 import { formatBRL } from '../lib/cart.js'
-import { paymentReviewMessage } from '../lib/paymentMessages.js'
+import { paymentMethodLabel, paymentReviewMessage } from '../lib/paymentMessages.js'
 import AccountLayout from '../components/AccountLayout.jsx'
 import AuthAlert from '../components/AuthAlert.jsx'
 import OrderPayment from '../components/OrderPayment.jsx'
@@ -106,6 +106,34 @@ function OrderContent({
         </p>
         <p><span>Total</span><strong>{formatBRL(order.total)}</strong></p>
       </section>
+
+      {order.status !== 'awaiting_payment' && order.payment && (
+        <section className="order-detail-section" aria-labelledby="order-payment-title">
+          <h3 id="order-payment-title">Pagamento</h3>
+          <div className="order-detail-totals">
+            <p>
+              <span>Forma</span>
+              <strong>{paymentMethodLabel(order.payment)}</strong>
+            </p>
+            {order.payment.installments > 1 && (
+              <p>
+                <span>Parcelas</span>
+                <strong>
+                  {order.payment.installments}x de {formatBRL(order.payment.installment_amount)}
+                </strong>
+              </p>
+            )}
+            <p>
+              <span>Status</span>
+              <strong>{order.payment.status_label}</strong>
+            </p>
+            <p>
+              <span>Total cobrado</span>
+              <strong>{formatBRL(order.payment.total_amount)}</strong>
+            </p>
+          </div>
+        </section>
+      )}
 
       {order.status === 'awaiting_payment' && (
         <OrderPayment
@@ -236,6 +264,22 @@ export default function OrderDetail() {
   const [cancelError, setCancelError] = useState('')
   const [paymentEnabled, setPaymentEnabled] = useState(null)
   const mounted = useRef(true)
+  const previousPaymentSucceeded = useRef(false)
+  const paymentSucceeded = Boolean(
+    state.order
+    && (
+      state.order.status === 'paid'
+      || state.order.payment?.status === 'approved'
+      || state.order.payment_review_required
+    ),
+  )
+
+  useEffect(() => {
+    if (paymentSucceeded && !previousPaymentSucceeded.current) {
+      window.scrollTo({ top: 0 })
+    }
+    previousPaymentSucceeded.current = paymentSucceeded
+  }, [paymentSucceeded])
 
   useEffect(() => {
     mounted.current = true

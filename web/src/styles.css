@@ -354,7 +354,8 @@ html:has(#account-panel[open]){overflow:hidden}
 .account-divider{display:flex;align-items:center;gap:.8rem;color:var(--mut);font-size:.78rem;text-transform:uppercase;letter-spacing:.12em}
 .account-divider::before,.account-divider::after{content:"";flex:1;height:1px;background:var(--line)}
 .google-form{display:grid;margin-top:.9rem}
-.google-submit{display:inline-flex;align-items:center;justify-content:center;min-height:44px;width:100%;padding:0 1.1rem;border:1px solid var(--line);border-radius:.3rem;background:transparent;color:var(--fg);font:500 .9rem var(--font-body);cursor:pointer}
+.google-submit{display:inline-flex;align-items:center;justify-content:center;gap:.6rem;min-height:44px;width:100%;padding:0 1.1rem;border:1px solid var(--line);border-radius:.3rem;background:transparent;color:var(--fg);font:500 .9rem var(--font-body);cursor:pointer}
+.google-submit svg{flex:none}
 .google-submit:hover,.google-submit:focus-visible{border-color:var(--accent);color:var(--accent)}
 .google-submit:disabled{opacity:.55;cursor:wait}
 .account-google{margin-top:1.6rem;padding-top:1.2rem;border-top:1px solid var(--line)}

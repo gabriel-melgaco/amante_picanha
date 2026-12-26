@@ -35,6 +35,32 @@ const SUMMARY = {
   item_count: 1,
   created_at: '2026-12-21T22:00:00+00:00',
   reservation_expires_at: '2026-12-21T22:30:00+00:00',
+  payment: null,
+}
+
+const PAYMENT = {
+  attempt_id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+  order_id: ORDER_ID,
+  method: 'card',
+  status: 'approved',
+  status_label: 'Aprovado',
+  installments: 3,
+  base_amount: '100.00',
+  rate_percent: '8.0000',
+  surcharge_amount: '8.00',
+  total_amount: '108.00',
+  installment_amount: '36.00',
+  environment: 'sandbox',
+  settings_version: 2,
+  provider_order_id: 'ORD01TEST',
+  provider_transaction_id: 'PAY01TEST',
+  failure_code: '',
+  created_at: '2026-12-21T22:00:00+00:00',
+  updated_at: '2026-12-21T22:00:00+00:00',
+  approved_at: '2026-12-21T22:10:00+00:00',
+  hold_expires_at: null,
+  remote_expires_at: null,
+  action_required_at: null,
 }
 
 const { item_count: orderItemCount, ...DETAIL_BASE } = SUMMARY
@@ -193,6 +219,17 @@ describe('orders API contracts', () => {
       status_label: 'Pago',
     })).toBe(true)
     expect(validOrderSummary({ ...SUMMARY, item_count: -1 })).toBe(false)
+    expect(validOrderSummary({ ...SUMMARY, payment: PAYMENT })).toBe(true)
+    expect(validOrderSummary({
+      ...SUMMARY,
+      payment: { ...PAYMENT, order_id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc' },
+    })).toBe(false)
+    expect(validOrderSummary({
+      ...SUMMARY,
+      payment: { ...PAYMENT, total_amount: '109.00' },
+    })).toBe(false)
+    expect(validOrderSummary({ ...SUMMARY, payment: {} })).toBe(false)
+    expect(validOrderSummary({ ...SUMMARY, payment: 'pix' })).toBe(false)
 
     expect(validOrderDetail(DETAIL)).toBe(true)
     expect(validOrderDetail({

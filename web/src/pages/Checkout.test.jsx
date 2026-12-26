@@ -1111,7 +1111,9 @@ describe('Checkout review', () => {
     ).toBeEnabled()
     expect(screen.getByRole('heading', { name: 'Pagamento' })).toBeInTheDocument()
     expect(
-      screen.getByText('Após confirmar o pedido, escolha Pix ou cartão na tela do pedido.'),
+      screen.getByText(
+        'Após confirmar o pedido, escolha Pix à vista ou cartão de crédito à vista ou parcelado na tela do pedido.',
+      ),
     ).toBeInTheDocument()
 
     const finalize = screen.getByRole('button', { name: 'Confirmar pedido' })
@@ -1948,6 +1950,7 @@ describe('Checkout order confirmation', () => {
 
   it('persists intent before POST, confirms once, clears only v2 cart and navigates to own detail', async () => {
     const user = userEvent.setup()
+    const scrollTo = vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
     let storedBeforePost = null
     createOrder.mockImplementationOnce(async () => {
       storedBeforePost = JSON.parse(localStorage.getItem(ORDER_INTENT_KEY))
@@ -1985,7 +1988,9 @@ describe('Checkout order confirmation', () => {
     })
     expect(localStorage.getItem(ORDER_INTENT_KEY)).toBeNull()
     expect(cart.clearListingCart).toHaveBeenCalledTimes(1)
+    expect(scrollTo).toHaveBeenCalledWith({ top: 0 })
     expect(screen.queryByRole('button', { name: /pagar/i })).not.toBeInTheDocument()
+    scrollTo.mockRestore()
   })
 
   it('blocks double confirmation while the request is pending', async () => {

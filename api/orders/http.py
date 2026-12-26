@@ -174,6 +174,7 @@ def serialize_order_summary(order, *, now=None):
         "item_count": item_count,
         "created_at": _iso(order.created_at),
         "reservation_expires_at": _iso(order.reservation_expires_at),
+        "payment": _serialize_latest_payment(order),
     }
 
 

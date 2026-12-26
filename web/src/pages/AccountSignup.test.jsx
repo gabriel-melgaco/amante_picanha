@@ -19,6 +19,7 @@ function renderSignup() {
     <MemoryRouter initialEntries={['/account/signup']}>
       <Routes>
         <Route path="/account/signup" element={<AccountSignup />} />
+        <Route path="/" element={<p>Home</p>} />
         <Route path="/account" element={<p>Conta</p>} />
         <Route path="/account/login" element={<p>Entrar</p>} />
         <Route path="/account/verify-email" element={<p>Confirme seu e-mail</p>} />

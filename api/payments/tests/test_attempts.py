@@ -127,6 +127,14 @@ class PaymentAttemptAPITests(PaymentAPITestBase):
         self.gateway.create_handler = create
         attempt, payload = self.create_pix_attempt(order)
         self.assertEqual(attempt["status"], "pending")
+        summary_response = self.client.get("/api/orders/")
+        self.assertEqual(summary_response.status_code, 200)
+        summary = summary_response.json()["results"][0]
+        self.assertEqual(summary["payment"]["attempt_id"], attempt["attempt_id"])
+        self.assertEqual(summary["payment"]["method"], "pix")
+        self.assertEqual(summary["payment"]["installments"], 1)
+        self.assertEqual(summary["payment"]["status_label"], "Pendente")
+        self.assertEqual(summary["payment"]["total_amount"], "120.00")
         self.assertNotIn("pix", attempt)
         self.assertNotIn("qr_code", json.dumps(attempt))
         self.assertEqual(

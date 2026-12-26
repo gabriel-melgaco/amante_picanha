@@ -19,6 +19,7 @@ function renderLogin(path = '/account/login') {
     <MemoryRouter initialEntries={[path]}>
       <Routes>
         <Route path="/account/login" element={<AccountLogin />} />
+        <Route path="/" element={<p>Home</p>} />
         <Route path="/account" element={<p>Conta</p>} />
         <Route path="/account/verify-email" element={<p>Confirme seu e-mail</p>} />
         <Route path="/account/signup" element={<p>Cadastro</p>} />
@@ -69,7 +70,7 @@ describe('AccountLogin', () => {
     expect(auth.login).toHaveBeenCalledTimes(1)
 
     resolveLogin({ kind: 'authenticated', status: 200 })
-    await screen.findByText('Conta')
+    await screen.findByText('Home')
   })
 
   it('navigates to verify-email on a pending 401', async () => {
@@ -128,11 +129,11 @@ describe('AccountLogin', () => {
     },
   )
 
-  it('redirects an already authenticated user to /account', async () => {
+  it('redirects an already authenticated user to home', async () => {
     auth.status = 'authenticated'
     renderLogin()
 
-    await waitFor(() => expect(screen.getByText('Conta')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText('Home')).toBeInTheDocument())
   })
 
   it('returns to the checkout after login only with the internal intent', async () => {
@@ -147,7 +148,7 @@ describe('AccountLogin', () => {
     expect(await screen.findByText('Checkout')).toBeInTheDocument()
   })
 
-  it('ignores hostile query destinations and keeps the normal account destination', async () => {
+  it('ignores hostile query destinations and redirects to home', async () => {
     const user = userEvent.setup()
     auth.login.mockResolvedValue({ kind: 'authenticated', status: 200 })
     renderLogin('/account/login?next=https%3A%2F%2Fevil.example')
@@ -155,7 +156,7 @@ describe('AccountLogin', () => {
     await fillLogin(user)
     await user.click(screen.getByRole('button', { name: 'Entrar' }))
 
-    expect(await screen.findByText('Conta')).toBeInTheDocument()
+    expect(await screen.findByText('Home')).toBeInTheDocument()
     expect(screen.queryByText('Checkout')).not.toBeInTheDocument()
   })
 

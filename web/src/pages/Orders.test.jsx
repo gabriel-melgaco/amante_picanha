@@ -33,6 +33,7 @@ function summary(overrides = {}) {
     item_count: 2,
     created_at: '2026-12-21T22:00:00+00:00',
     reservation_expires_at: '2026-12-21T22:30:00+00:00',
+    payment: null,
     ...overrides,
   }
 }
@@ -152,6 +153,59 @@ describe('Meus pedidos', () => {
     expect(await screen.findByText(/Confirme seu e-mail para ver seus pedidos/)).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Ver instruções de confirmação' }))
       .toHaveAttribute('href', '/account/verify-email')
+  })
+
+  it('shows payment method and installment terms in the order list', async () => {
+    fetchOrders.mockResolvedValue({
+      kind: 'ok',
+      status: 200,
+      count: 2,
+      page: 1,
+      pageSize: 10,
+      pages: 1,
+      results: [
+        summary({
+          status: 'paid',
+          status_label: 'Pago',
+          payment: {
+            method: 'card',
+            installments: 3,
+            status_label: 'Aprovado',
+          },
+        }),
+        summary({
+          order_id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+          status: 'paid',
+          status_label: 'Pago',
+          payment: {
+            method: 'pix',
+            installments: 1,
+            status_label: 'Aprovado',
+          },
+        }),
+      ],
+    })
+    renderOrders()
+
+    expect(await screen.findByText('Cartão de crédito parcelado em 3x')).toBeInTheDocument()
+    expect(screen.getByText('Pix à vista')).toBeInTheDocument()
+    expect(screen.getAllByText(/Aprovado/)).toHaveLength(2)
+  })
+
+  it('shows a safe payment placeholder when the order has no attempt yet', async () => {
+    fetchOrders.mockResolvedValue({
+      kind: 'ok',
+      status: 200,
+      count: 1,
+      page: 1,
+      pageSize: 10,
+      pages: 1,
+      results: [summary()],
+    })
+    renderOrders()
+
+    expect(await screen.findByText('Aguardando pagamento')).toBeInTheDocument()
+    expect(screen.getByText(/Pagamento:\s*ainda não iniciado/)).toBeInTheDocument()
   })
 
   it('never offers payment or mutation controls in the list', async () => {

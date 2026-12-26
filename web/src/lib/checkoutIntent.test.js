@@ -31,7 +31,7 @@ describe('checkout intent', () => {
 
     expect(sessionStorage.getItem(CHECKOUT_INTENT_KEY)).toBeNull()
     expect(hasCheckoutIntent({})).toBe(false)
-    expect(checkoutDestination({})).toBe('/account')
+    expect(checkoutDestination({})).toBe('/')
     expect(checkoutState({})).toBeUndefined()
   })
 
@@ -70,6 +70,6 @@ describe('checkout intent', () => {
       pathname: '/account/login',
       search: '?next=javascript%3Aalert(1)',
       state: { from: 'javascript:alert(1)' },
-    })).toBe('/account')
+    })).toBe('/')
   })
 })
