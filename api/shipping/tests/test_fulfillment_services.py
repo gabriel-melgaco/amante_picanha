@@ -2,6 +2,9 @@ from datetime import timedelta
 from decimal import Decimal
 from unittest.mock import patch
 
+from django.conf import settings
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from clients.services import create_address, confirm_client_profile
@@ -213,6 +216,15 @@ class FulfillmentTestBase(OrderAPITestBase):
             )
         )
 
+    def expected_tags(self, order, attempt, volume_index):
+        base = settings.ACCOUNTS_FRONTEND_BASE_URL.rstrip("/")
+        return [
+            {
+                "tag": cart_tag(order.pk, attempt, volume_index),
+                "url": f"{base}/account/orders/{order.pk}",
+            }
+        ]
+
 
 class CartTagAndInvoiceKeyTests(FulfillmentTestBase):
     def test_cart_tag_roundtrip_and_parse_rejects_invalid(self):
@@ -316,7 +328,7 @@ class BuildCartPayloadTests(FulfillmentTestBase):
         options = payload["options"]
         self.assertIs(options["non_commercial"], True)
         self.assertNotIn("invoice", options)
-        self.assertEqual(options["tags"], [cart_tag(order.pk, 1, 0)])
+        self.assertEqual(options["tags"], self.expected_tags(order, 1, 0))
 
         with_invoice = build_cart_payloads(order, invoice_key=INVOICE_KEY)[0]
         self.assertIs(with_invoice["options"]["non_commercial"], False)
@@ -354,11 +366,16 @@ class BuildCartPayloadTests(FulfillmentTestBase):
         )
         payloads = build_cart_payloads(order)
         self.assertEqual(len(payloads), 2)
-        tags = [payload["options"]["tags"][0] for payload in payloads]
+        tags = [payload["options"]["tags"] for payload in payloads]
         self.assertEqual(
-            tags, [cart_tag(order.pk, 1, 0), cart_tag(order.pk, 1, 1)]
+            tags,
+            [
+                self.expected_tags(order, 1, 0),
+                self.expected_tags(order, 1, 1),
+            ],
         )
-        self.assertEqual(len(set(tags)), 2)
+        tag_names = [entry[0]["tag"] for entry in tags]
+        self.assertEqual(len(set(tag_names)), 2)
         insured = sum(
             Decimal(payload["volumes"][0]["insurance_value"])
             for payload in payloads
@@ -419,6 +436,28 @@ class BuildCartPayloadTests(FulfillmentTestBase):
             caught.exception.code, "melhor_envio_volume_mapping_unavailable"
         )
 
+    def test_build_cart_payload_enforces_state_register_rules(self):
+        ShippingOrigin.objects.filter(pk=1).update(state_register="123456789")
+        non_commercial = build_cart_payloads(self.order)[0]
+        self.assertEqual(non_commercial["from"]["state_register"], "")
+        self.assertIs(non_commercial["options"]["non_commercial"], True)
+        self.assertNotIn("invoice", non_commercial["options"])
+
+        ShippingOrigin.objects.filter(pk=1).update(state_register="")
+        with self.assertRaises(MelhorEnvioDomainError) as caught:
+            build_cart_payloads(self.order, invoice_key=INVOICE_KEY)
+        self.assertEqual(
+            caught.exception.code, "melhor_envio_state_register_required"
+        )
+
+        ShippingOrigin.objects.filter(pk=1).update(state_register="123456789")
+        with_invoice = build_cart_payloads(
+            self.order, invoice_key=INVOICE_KEY
+        )[0]
+        self.assertEqual(with_invoice["from"]["state_register"], "123456789")
+        self.assertIs(with_invoice["options"]["non_commercial"], False)
+        self.assertEqual(with_invoice["options"]["invoice"], {"key": INVOICE_KEY})
+
 
 class AddToCartTests(FulfillmentTestBase):
     def two_volume_order(self):
@@ -468,7 +507,7 @@ class AddToCartTests(FulfillmentTestBase):
         self.assertEqual(result.pk, order.pk)
         self.assertEqual(cart.call_count, 1)
         payload = cart.call_args[0][0]
-        self.assertEqual(payload["options"]["tags"], [cart_tag(order.pk, 1, 1)])
+        self.assertEqual(payload["options"]["tags"], self.expected_tags(order, 1, 1))
         rows = self.shipments(order)
         self.assertEqual([row.status for row in rows], ["pending", "pending"])
         self.assertEqual(rows[0].remote_order_id, "ME-1")
@@ -502,6 +541,19 @@ class AddToCartTests(FulfillmentTestBase):
         self.assertIn("invoice_key", caught.exception.fields)
         cart.assert_not_called()
 
+    def test_add_to_cart_invoice_requires_state_register_before_provider(self):
+        Order.objects.filter(pk=self.order.pk).update(status="paid")
+        self.order.refresh_from_db()
+        ShippingOrigin.objects.filter(pk=1).update(state_register="")
+        cart = self.patch_cart([cart_info("ME-1")])
+        with self.assertRaises(MelhorEnvioDomainError) as caught:
+            add_order_to_cart(self.order.pk, invoice_key=INVOICE_KEY)
+        self.assertEqual(
+            caught.exception.code, "melhor_envio_state_register_required"
+        )
+        cart.assert_not_called()
+        self.assertEqual(self.shipments(), [])
+
     def test_add_to_cart_uncertain_requires_explicit_discard_and_new_attempt(self):
         cart = self.patch_cart(domain_error("melhor_envio_provider_timeout", 504))
         with self.assertRaises(MelhorEnvioDomainError) as caught:
@@ -532,7 +584,7 @@ class AddToCartTests(FulfillmentTestBase):
         self.assertEqual(cart.call_count, 1)
         self.assertEqual(
             cart.call_args[0][0]["options"]["tags"],
-            [cart_tag(self.order.pk, 2, 0)],
+            self.expected_tags(self.order, 2, 0),
         )
         rows = self.shipments()
         self.assertEqual([row.attempt for row in rows], [1, 2])
@@ -586,6 +638,36 @@ class AddToCartTests(FulfillmentTestBase):
         self.assertIsNotNone(lease)
         self.assertGreater(lease, timezone.now())
         self.assertLessEqual(lease, timezone.now() + timedelta(seconds=120))
+
+    def test_add_to_cart_stale_sweep_locks_shipments_before_mutation(self):
+        self.make_shipment(
+            status="cart_preparing",
+            remote_order_id=None,
+            cart_price=None,
+            lease_expires_at=timezone.now() - timedelta(seconds=1),
+        )
+        cart = self.patch_cart([cart_info("ME-1")])
+        with CaptureQueriesContext(connection) as queries:
+            with self.assertRaises(MelhorEnvioDomainError) as caught:
+                add_order_to_cart(self.order.pk)
+        self.assertEqual(caught.exception.code, "melhor_envio_cart_uncertain")
+        cart.assert_not_called()
+        sqls = [entry["sql"] for entry in queries.captured_queries]
+        lock_indexes = [
+            index
+            for index, sql in enumerate(sqls)
+            if "shipping_melhorenvioshipment" in sql.lower()
+            and "for update" in sql.lower()
+        ]
+        update_indexes = [
+            index
+            for index, sql in enumerate(sqls)
+            if sql.lstrip().upper().startswith("UPDATE")
+            and "shipping_melhorenvioshipment" in sql.lower()
+        ]
+        self.assertTrue(lock_indexes)
+        self.assertTrue(update_indexes)
+        self.assertLess(lock_indexes[0], update_indexes[0])
 
 
 class PurchaseTests(FulfillmentTestBase):
@@ -1041,13 +1123,15 @@ class ShipmentCapabilitiesTests(FulfillmentTestBase):
         self.assertEqual(capabilities["blocked_code"], "no_shipment")
         self.assertIs(capabilities["can_add_to_cart"], True)
         self.assertEqual(capabilities["attempt"], 1)
+        self.assertEqual(capabilities["invoice_key"], "")
         self.assertIs(capabilities["price_mismatch"], False)
         self.assertEqual(
             set(capabilities),
             {
-                "version", "attempt", "blocked_code", "price_mismatch",
-                "can_add_to_cart", "can_purchase", "can_generate", "can_print",
-                "can_sync", "can_discard_uncertain",
+                "version", "attempt", "invoice_key", "blocked_code",
+                "price_mismatch", "can_add_to_cart", "can_purchase",
+                "can_generate", "can_print", "can_sync",
+                "can_discard_uncertain",
             },
         )
 
@@ -1178,6 +1262,65 @@ class ShipmentCapabilitiesTests(FulfillmentTestBase):
         self.assertEqual(capabilities["version"], 5)
         self.assertIs(capabilities["can_purchase"], True)
         self.assertIs(capabilities["can_add_to_cart"], False)
+
+    def test_capabilities_include_latest_attempt_invoice_key(self):
+        self.assertEqual(shipment_capabilities(self.order)["invoice_key"], "")
+        self.make_shipment(status="pending", invoice_key=INVOICE_KEY)
+        self.assertEqual(
+            shipment_capabilities(self.order)["invoice_key"], INVOICE_KEY
+        )
+        self.make_shipment(
+            attempt=2,
+            volume_index=0,
+            status="cart_failed",
+            remote_order_id=None,
+            cart_price=None,
+        )
+        self.assertEqual(shipment_capabilities(self.order)["invoice_key"], "")
+
+
+class FulfillmentLockingTests(FulfillmentTestBase):
+    def locked_shipment_selects(self, queries):
+        return [
+            entry["sql"]
+            for entry in queries.captured_queries
+            if "shipping_melhorenvioshipment" in entry["sql"].lower()
+            and "for update" in entry["sql"].lower()
+        ]
+
+    def test_purchase_locks_shipments_before_marking_uncertain(self):
+        self.make_shipment(status="pending")
+        observed = {}
+
+        def fake(ids):
+            observed["status"] = self.shipments()[0].status
+            observed["locked"] = bool(self.locked_shipment_selects(queries))
+            return purchase_info(
+                CheckoutShipmentInfo("ME-1", "released", Decimal("20.00"))
+            )
+
+        self.patch_purchase(fake)
+        with CaptureQueriesContext(connection) as queries:
+            purchase_order_shipments(self.order.pk, confirm=True)
+        self.assertTrue(observed["locked"])
+        self.assertEqual(observed["status"], "purchase_uncertain")
+        self.assertEqual(self.shipments()[0].status, "released")
+
+    def test_generate_locks_shipments_before_marking_uncertain(self):
+        self.make_shipment(status="released")
+        observed = {}
+
+        def fake(ids):
+            observed["status"] = self.shipments()[0].status
+            observed["locked"] = bool(self.locked_shipment_selects(queries))
+            return {"ME-1": (True, "ok")}
+
+        self.patch_generate(fake)
+        with CaptureQueriesContext(connection) as queries:
+            generate_order_labels(self.order.pk)
+        self.assertTrue(observed["locked"])
+        self.assertEqual(observed["status"], "generate_uncertain")
+        self.assertEqual(self.shipments()[0].status, "generated")
 
 
 class FulfillmentEmailTests(FulfillmentTestBase):

@@ -13,6 +13,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from urllib.parse import urlsplit
 
+from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.utils import timezone
@@ -136,6 +137,22 @@ def cart_tag(order_id, attempt, volume_index):
     return f"amante:{order_id}:a{attempt}:v{volume_index}"
 
 
+def _order_url(order):
+    base = settings.ACCOUNTS_FRONTEND_BASE_URL.rstrip("/")
+    return f"{base}/account/orders/{order.pk}"
+
+
+def _active_attempt(order, *, lock):
+    queryset = order.melhor_envio_shipments.all()
+    if lock:
+        queryset = queryset.select_for_update()
+    shipments = list(queryset.order_by("attempt", "volume_index"))
+    if not shipments:
+        return 1, []
+    attempt = shipments[-1].attempt
+    return attempt, [s for s in shipments if s.attempt == attempt]
+
+
 def parse_cart_tag(tag):
     if not isinstance(tag, str):
         return None
@@ -165,13 +182,11 @@ def validate_invoice_key(raw):
 
 
 def refreshed_active_attempt(order):
-    shipments = list(
-        order.melhor_envio_shipments.order_by("attempt", "volume_index")
-    )
-    if not shipments:
-        return 1, []
-    attempt = shipments[-1].attempt
-    return attempt, [s for s in shipments if s.attempt == attempt]
+    return _active_attempt(order, lock=False)
+
+
+def _lock_active_attempt(order):
+    return _active_attempt(order, lock=True)
 
 
 def _enabled_service(order):
@@ -270,14 +285,21 @@ def _volume_mapping(order, items):
     return counts, parsed_packages
 
 
-def _sender(origin, document):
+def _sender(origin, document, *, invoice_key):
+    declared = (origin.state_register or "").strip()
+    if invoice_key:
+        if not declared:
+            raise _error("melhor_envio_state_register_required")
+        state_register = declared
+    else:
+        state_register = "ISENTO" if declared.upper() == "ISENTO" else ""
     return {
         "name": origin.sender_name,
         "phone": origin.phone,
         "email": origin.email,
         "document": document if len(document) == 11 else "",
         "company_document": document if len(document) == 14 else "",
-        "state_register": origin.state_register,
+        "state_register": state_register,
         "postal_code": origin.postal_code,
         "street": origin.street,
         "number": origin.number,
@@ -341,8 +363,9 @@ def build_cart_payloads(order, *, invoice_key="", attempt=1):
     if not items:
         raise _error("melhor_envio_volume_mapping_unavailable")
     counts, packages = _volume_mapping(order, items)
-    sender = _sender(origin, document)
+    sender = _sender(origin, document, invoice_key=invoice_key)
     recipient = _recipient(order)
+    order_url = _order_url(order)
     payloads = []
     for index, (per_line, package) in enumerate(zip(counts, packages)):
         products = [
@@ -355,7 +378,12 @@ def build_cart_payloads(order, *, invoice_key="", attempt=1):
             for line_index, quantity in sorted(per_line.items())
         ]
         options = {
-            "tags": [cart_tag(order.pk, attempt, index)],
+            "tags": [
+                {
+                    "tag": cart_tag(order.pk, attempt, index),
+                    "url": order_url,
+                }
+            ],
             "non_commercial": not invoice_key,
         }
         if invoice_key:
@@ -452,7 +480,7 @@ def add_order_to_cart(order_id, *, invoice_key="", now=None):
     with transaction.atomic():
         order = _lock_order(order.pk)
         _require_paid(order)
-        attempt, shipments = refreshed_active_attempt(order)
+        attempt, shipments = _lock_active_attempt(order)
         stale = [
             s
             for s in shipments
@@ -592,7 +620,7 @@ def discard_uncertain_cart(order_id, *, confirm, now=None):
     now = now or _now()
     with transaction.atomic():
         order = _lock_order(order_id)
-        _attempt, shipments = refreshed_active_attempt(order)
+        _attempt, shipments = _lock_active_attempt(order)
         uncertain = [s for s in shipments if s.status == "cart_uncertain"]
         if not uncertain:
             raise _error("melhor_envio_cart_not_found")
@@ -671,7 +699,7 @@ def purchase_order_shipments(order_id, *, confirm, now=None):
     with transaction.atomic():
         order = _lock_order(order.pk)
         _require_paid(order)
-        _attempt, shipments = refreshed_active_attempt(order)
+        _attempt, shipments = _lock_active_attempt(order)
         _block_uncertain_states(shipments)
         pending = [s for s in shipments if s.status == "pending"]
         if not pending:
@@ -761,7 +789,7 @@ def generate_order_labels(order_id, *, now=None):
     with transaction.atomic():
         order = _lock_order(order.pk)
         _require_paid(order)
-        _attempt, shipments = refreshed_active_attempt(order)
+        _attempt, shipments = _lock_active_attempt(order)
         _block_uncertain_states(shipments)
         released = [s for s in shipments if s.status == "released"]
         if not released:
@@ -1141,6 +1169,9 @@ def shipment_capabilities(order):
     return {
         "version": sum(s.version for s in shipments),
         "attempt": attempt,
+        "invoice_key": next(
+            (s.invoice_key for s in shipments if s.invoice_key), ""
+        ),
         "blocked_code": blocked,
         "price_mismatch": price_mismatch,
         **flags,

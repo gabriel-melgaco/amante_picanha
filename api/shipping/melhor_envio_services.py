@@ -89,6 +89,9 @@ ERROR_DETAILS = {
     "melhor_envio_origin_incomplete": (
         "Preencha o CPF/CNPJ do remetente na origem de envio."
     ),
+    "melhor_envio_state_register_required": (
+        "Informe a inscrição estadual do remetente para envio com NF-e."
+    ),
     "melhor_envio_cart_already_exists": (
         "Já existe um envio em andamento para este pedido."
     ),
@@ -139,6 +142,7 @@ ERROR_STATUS = {
     "melhor_envio_invalid_response": 502,
     "melhor_envio_order_not_paid": 409,
     "melhor_envio_origin_incomplete": 409,
+    "melhor_envio_state_register_required": 409,
     "melhor_envio_cart_already_exists": 409,
     "melhor_envio_cart_uncertain": 409,
     "melhor_envio_cart_not_found": 409,
