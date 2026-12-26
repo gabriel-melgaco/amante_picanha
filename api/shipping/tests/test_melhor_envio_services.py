@@ -1,4 +1,5 @@
 from datetime import timedelta
+from decimal import Decimal
 from unittest.mock import patch
 
 from django.db import connection as db_connection
@@ -8,6 +9,8 @@ from django.utils import timezone
 from shipping.crypto import decrypt_token
 from shipping.melhor_envio import (
     AccountInfo,
+    CartShipmentInfo,
+    CheckoutShipmentInfo,
     CompanyInfo,
     MelhorEnvioForbidden,
     MelhorEnvioInvalidGrant,
@@ -16,15 +19,23 @@ from shipping.melhor_envio import (
     MelhorEnvioServerError,
     MelhorEnvioTimeout,
     MelhorEnvioUnauthorized,
+    PurchaseInfo,
     ServiceInfo,
     TokenSet,
+    TrackingInfo,
 )
 from shipping.melhor_envio_config import OAUTH_STATE_TTL_SECONDS
 from shipping.melhor_envio_services import (
     MelhorEnvioDomainError,
+    add_melhor_envio_to_cart,
     disconnect_melhor_envio,
+    ensure_melhor_envio_quote_scope,
+    generate_melhor_envio_labels,
+    get_melhor_envio_tracking,
     get_valid_access_token,
     handle_melhor_envio_callback,
+    print_melhor_envio_labels,
+    purchase_melhor_envio_shipments,
     start_melhor_envio_authorization,
     sync_melhor_envio_catalog,
     update_melhor_envio_service,
@@ -42,6 +53,17 @@ REDIRECT = (
     "http://localhost:8000/api/management/shipping/"
     "melhor-envio/callback/"
 )
+FULL_SCOPES = (
+    "users-read",
+    "shipping-companies",
+    "shipping-calculate",
+    "cart-write",
+    "shipping-checkout",
+    "shipping-generate",
+    "shipping-print",
+    "shipping-tracking",
+)
+OLD_SCOPES = ["users-read", "shipping-companies", "shipping-calculate"]
 
 
 @override_settings(
@@ -74,7 +96,7 @@ class ServiceTestBase(TransactionTestCase):
             "external_account_id": "account-1",
             "account_name": "Conta",
             "account_email": "conta@example.com",
-            "granted_scopes": ["users-read", "shipping-companies", "shipping-calculate"],
+            "granted_scopes": list(FULL_SCOPES),
             "access_token_ciphertext": self.encrypt("fixture-access-token"),
             "refresh_token_ciphertext": self.encrypt("fixture-refresh-token"),
             "access_token_expires_at": self.now + timedelta(days=10),
@@ -101,7 +123,7 @@ class ServiceTestBase(TransactionTestCase):
             "refresh_token": "fixture-new-refresh-token",
             "expires_in": 30 * 24 * 3600,
             "refresh_expires_in": 45 * 24 * 3600,
-            "scopes": ("users-read", "shipping-companies", "shipping-calculate"),
+            "scopes": FULL_SCOPES,
         }
         values.update(overrides)
         return TokenSet(**values)
@@ -120,7 +142,12 @@ class OAuthServiceTests(ServiceTestBase):
         self.assertEqual(record["user_id"], user.pk)
         self.assertGreaterEqual(len(record["state"]), 32)
         self.assertIn(record["state"], url)
-        self.assertIn("scope=users-read+shipping-companies+shipping-calculate", url)
+        self.assertIn(
+            "scope=users-read+shipping-companies+shipping-calculate"
+            "+cart-write+shipping-checkout+shipping-generate"
+            "+shipping-print+shipping-tracking",
+            url,
+        )
         self.assertIn("client-fixture-id", url)
         self.assertNotIn("client-fixture-secret", url)
         self.assertNotIn("fixture-access-token", url)
@@ -203,7 +230,7 @@ class OAuthServiceTests(ServiceTestBase):
         self.assertEqual(connection.account_name, "Conta Teste")
         self.assertEqual(connection.account_email, "conta@example.com")
         self.assertEqual(
-            connection.granted_scopes, ["users-read", "shipping-companies", "shipping-calculate"]
+            connection.granted_scopes, list(FULL_SCOPES)
         )
         self.assertNotEqual(
             connection.access_token_ciphertext, "fixture-access-token"
@@ -318,7 +345,7 @@ class FakeOAuthClient:
             refresh_token="fixture-refresh-token",
             expires_in=30 * 24 * 3600,
             refresh_expires_in=45 * 24 * 3600,
-            scopes=("users-read", "shipping-companies", "shipping-calculate"),
+            scopes=FULL_SCOPES,
         )
 
     def get_me(self, token):
@@ -378,7 +405,7 @@ class TokenRefreshTests(ServiceTestBase):
                     refresh_token="fixture-refreshed-refresh",
                     expires_in=3600,
                     refresh_expires_in=7200,
-                    scopes=("users-read", "shipping-companies", "shipping-calculate"),
+                    scopes=FULL_SCOPES,
                 )
 
         with patch(
@@ -531,7 +558,7 @@ class TokenRefreshTests(ServiceTestBase):
                     refresh_token="fixture-recovered-refresh",
                     expires_in=3600,
                     refresh_expires_in=7200,
-                    scopes=("users-read", "shipping-companies", "shipping-calculate"),
+                    scopes=FULL_SCOPES,
                 )
 
         with patch("shipping.melhor_envio_services.MelhorEnvioClient", FakeClient):
@@ -561,7 +588,7 @@ class TokenRefreshTests(ServiceTestBase):
                     refresh_token="must-not-persist",
                     expires_in=3600,
                     refresh_expires_in=7200,
-                    scopes=("users-read", "shipping-companies", "shipping-calculate"),
+                    scopes=FULL_SCOPES,
                 )
 
         with patch("shipping.melhor_envio_services.MelhorEnvioClient", FakeClient):
@@ -753,7 +780,7 @@ class SyncServiceTests(ServiceTestBase):
                     refresh_token="fixture-retry-refresh",
                     expires_in=3600,
                     refresh_expires_in=7200,
-                    scopes=("users-read", "shipping-companies", "shipping-calculate"),
+                    scopes=FULL_SCOPES,
                 )
 
             def list_companies(self, token):
@@ -790,7 +817,7 @@ class SyncServiceTests(ServiceTestBase):
                     refresh_token="fixture-retry-refresh",
                     expires_in=3600,
                     refresh_expires_in=7200,
-                    scopes=("users-read", "shipping-companies", "shipping-calculate"),
+                    scopes=FULL_SCOPES,
                 )
 
         with patch(
@@ -942,3 +969,204 @@ class ServiceToggleAndDisconnectTests(ServiceTestBase):
         with self.assertRaises(MelhorEnvioDomainError) as caught:
             disconnect_melhor_envio({"confirm": True, "expected_version": 1})
         self.assertEqual(caught.exception.code, "melhor_envio_not_connected")
+
+
+class FakeFulfillmentClient:
+    def __init__(self, config):
+        pass
+
+    def add_to_cart(self, token, payload):
+        assert token == "fixture-access-token"
+        return CartShipmentInfo(
+            "cart-1", "proto-1", Decimal("35.79"), "pending"
+        )
+
+    def purchase_shipments(self, token, order_ids):
+        assert token == "fixture-access-token"
+        assert order_ids == ["order-1"]
+        return PurchaseInfo(
+            "purchase-1",
+            Decimal("35.79"),
+            "pending",
+            (CheckoutShipmentInfo("order-1", "pending", Decimal("35.79")),),
+        )
+
+    def generate_labels(self, token, order_ids):
+        assert token == "fixture-access-token"
+        return {"order-1": (True, "ok")}
+
+    def print_labels(self, token, order_ids, *, mode="public"):
+        assert token == "fixture-access-token"
+        return "https://sandbox.melhorenvio.com.br/imprimir/abc"
+
+    def get_tracking(self, token, order_ids):
+        assert token == "fixture-access-token"
+        return {
+            "order-1": TrackingInfo(
+                "order-1",
+                "posted",
+                "BR123456789BR",
+                "https://rastreamento.correios.com.br/app/index.php",
+                "proto-1",
+                None,
+                None,
+            )
+        }
+
+
+class FulfillmentServiceTests(ServiceTestBase):
+    def operations(self):
+        return (
+            ("cart", lambda: add_melhor_envio_to_cart({"service": 1})),
+            ("purchase", lambda: purchase_melhor_envio_shipments(["order-1"])),
+            ("generate", lambda: generate_melhor_envio_labels(["order-1"])),
+            ("print", lambda: print_melhor_envio_labels(["order-1"])),
+            ("tracking", lambda: get_melhor_envio_tracking(["order-1"])),
+        )
+
+    def test_old_scopes_mark_reauthorization_for_every_new_operation(self):
+        for name, operation in self.operations():
+            with self.subTest(operation=name):
+                MelhorEnvioConnection.objects.all().delete()
+                self.make_connection(granted_scopes=list(OLD_SCOPES))
+                with patch(
+                    "shipping.melhor_envio_services.MelhorEnvioClient"
+                ) as fake:
+                    with self.assertRaises(MelhorEnvioDomainError) as caught:
+                        operation()
+                self.assertEqual(
+                    caught.exception.code,
+                    "melhor_envio_reauthorization_required",
+                )
+                fake.assert_not_called()
+                connection = MelhorEnvioConnection.objects.get(pk=1)
+                self.assertEqual(connection.status, "reauthorization_required")
+                self.assertIsNone(connection.access_token_ciphertext)
+                self.assertIsNone(connection.refresh_token_ciphertext)
+
+    def test_ensure_quote_scope_covers_new_scopes_and_accepts_full_grant(self):
+        self.make_connection(granted_scopes=list(OLD_SCOPES))
+        with self.assertRaises(MelhorEnvioDomainError) as caught:
+            ensure_melhor_envio_quote_scope()
+        self.assertEqual(
+            caught.exception.code, "melhor_envio_reauthorization_required"
+        )
+        connection = MelhorEnvioConnection.objects.get(pk=1)
+        self.assertEqual(connection.status, "reauthorization_required")
+        self.assertIsNone(connection.access_token_ciphertext)
+
+        MelhorEnvioConnection.objects.all().delete()
+        self.make_connection()
+        self.assertIsNone(ensure_melhor_envio_quote_scope())
+        connection = MelhorEnvioConnection.objects.get(pk=1)
+        self.assertEqual(connection.status, "connected")
+
+    def test_wrappers_use_connected_token_and_return_client_results(self):
+        self.make_connection()
+        with patch(
+            "shipping.melhor_envio_services.MelhorEnvioClient",
+            FakeFulfillmentClient,
+        ):
+            cart = add_melhor_envio_to_cart({"service": 1})
+            purchase = purchase_melhor_envio_shipments(["order-1"])
+            generated = generate_melhor_envio_labels(["order-1"])
+            url = print_melhor_envio_labels(["order-1"])
+            tracking = get_melhor_envio_tracking(["order-1"])
+        self.assertEqual(cart.id, "cart-1")
+        self.assertEqual(cart.price, Decimal("35.79"))
+        self.assertEqual(purchase.id, "purchase-1")
+        self.assertEqual(purchase.shipments[0].id, "order-1")
+        self.assertEqual(generated, {"order-1": (True, "ok")})
+        self.assertEqual(url, "https://sandbox.melhorenvio.com.br/imprimir/abc")
+        self.assertEqual(tracking["order-1"].status, "posted")
+        connection = MelhorEnvioConnection.objects.get(pk=1)
+        self.assertEqual(connection.status, "connected")
+
+    def test_wrappers_map_provider_errors_and_require_connection(self):
+        for exc, code in (
+            (MelhorEnvioTimeout("t"), "melhor_envio_provider_timeout"),
+            (MelhorEnvioInvalidResponse("bad"), "melhor_envio_invalid_response"),
+            (MelhorEnvioForbidden("f"), "melhor_envio_reauthorization_required"),
+        ):
+            with self.subTest(code=code):
+                MelhorEnvioConnection.objects.all().delete()
+                self.make_connection()
+
+                class FailingClient:
+                    def __init__(self, config):
+                        pass
+
+                    def purchase_shipments(self, token, order_ids):
+                        raise exc
+
+                with patch(
+                    "shipping.melhor_envio_services.MelhorEnvioClient",
+                    FailingClient,
+                ):
+                    with self.assertRaises(MelhorEnvioDomainError) as caught:
+                        purchase_melhor_envio_shipments(["order-1"])
+                self.assertEqual(caught.exception.code, code)
+                connection = MelhorEnvioConnection.objects.get(pk=1)
+                if code == "melhor_envio_reauthorization_required":
+                    self.assertEqual(
+                        connection.status, "reauthorization_required"
+                    )
+                    self.assertIsNone(connection.access_token_ciphertext)
+                else:
+                    self.assertEqual(connection.status, "connected")
+                    self.assertEqual(connection.last_error_code, code)
+
+        MelhorEnvioConnection.objects.all().delete()
+        with patch(
+            "shipping.melhor_envio_services.MelhorEnvioClient"
+        ) as fake:
+            with self.assertRaises(MelhorEnvioDomainError) as caught:
+                add_melhor_envio_to_cart({})
+        self.assertEqual(caught.exception.code, "melhor_envio_not_connected")
+        fake.assert_not_called()
+
+    def test_wrappers_fail_closed_when_disabled(self):
+        with override_settings(MELHOR_ENVIO_ENABLED=False):
+            with self.assertRaises(MelhorEnvioDomainError) as caught:
+                add_melhor_envio_to_cart({})
+        self.assertEqual(caught.exception.code, "melhor_envio_disabled")
+
+    def test_purchase_refreshes_once_on_401_and_retries(self):
+        self.make_connection()
+        calls = {"refresh": 0, "purchase": 0}
+
+        class UnauthorizedOnceClient:
+            def __init__(self, config):
+                pass
+
+            def refresh_token(self, refresh_token):
+                calls["refresh"] += 1
+                return TokenSet(
+                    access_token="fixture-retry-access",
+                    refresh_token="fixture-retry-refresh",
+                    expires_in=3600,
+                    refresh_expires_in=7200,
+                    scopes=FULL_SCOPES,
+                )
+
+            def purchase_shipments(self, token, order_ids):
+                calls["purchase"] += 1
+                if token == "fixture-access-token":
+                    raise MelhorEnvioUnauthorized("expired")
+                return PurchaseInfo(
+                    "purchase-1", Decimal("35.79"), "pending", ()
+                )
+
+        with patch(
+            "shipping.melhor_envio_services.MelhorEnvioClient",
+            UnauthorizedOnceClient,
+        ):
+            result = purchase_melhor_envio_shipments(["order-1"])
+        self.assertEqual(result.id, "purchase-1")
+        self.assertEqual(calls, {"refresh": 1, "purchase": 2})
+        connection = MelhorEnvioConnection.objects.get(pk=1)
+        self.assertEqual(connection.status, "connected")
+        self.assertEqual(
+            decrypt_token(connection.access_token_ciphertext),
+            "fixture-retry-access",
+        )

@@ -16,6 +16,11 @@ REQUIRED_SCOPES = (
     "users-read",
     "shipping-companies",
     "shipping-calculate",
+    "cart-write",
+    "shipping-checkout",
+    "shipping-generate",
+    "shipping-print",
+    "shipping-tracking",
 )
 OAUTH_AUTHORIZE_PATH = "/oauth/authorize"
 OAUTH_TOKEN_PATH = "/oauth/token"
@@ -23,6 +28,11 @@ ME_PATH = "/api/v2/me"
 COMPANIES_PATH = "/api/v2/me/shipment/companies"
 SERVICES_PATH = "/api/v2/me/shipment/services"
 CALCULATE_PATH = "/api/v2/me/shipment/calculate"
+CART_PATH = "/api/v2/me/cart"
+CHECKOUT_PATH = "/api/v2/me/shipment/checkout"
+GENERATE_PATH = "/api/v2/me/shipment/generate"
+PRINT_PATH = "/api/v2/me/shipment/print"
+TRACKING_PATH = "/api/v2/me/shipment/tracking"
 SCOPE_PATTERN = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
 DEFAULT_ACCESS_TOKEN_LIFETIME_SECONDS = 30 * 24 * 60 * 60

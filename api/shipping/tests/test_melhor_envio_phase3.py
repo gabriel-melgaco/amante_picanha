@@ -10,9 +10,18 @@ from urllib.parse import parse_qs, urlsplit
 
 from shipping.crypto import decrypt_token, encrypt_token
 from shipping.melhor_envio import (
+    CartShipmentInfo,
+    CheckoutShipmentInfo,
     MelhorEnvioClient,
     MelhorEnvioInvalidResponse,
+    MelhorEnvioNetworkError,
+    MelhorEnvioRateLimited,
+    MelhorEnvioServerError,
+    MelhorEnvioTimeout,
     MelhorEnvioUnauthorized,
+    MelhorEnvioUnprocessable,
+    PurchaseInfo,
+    TrackingInfo,
     parse_shipping_quote_response,
 )
 from shipping.melhor_envio_config import (
@@ -74,22 +83,33 @@ class FakeResponse:
 
 
 class ScopeExpansionTests(SimpleTestCase):
-    def test_required_scopes_add_only_shipping_calculate(self):
+    def test_required_scopes_cover_catalog_and_fulfillment(self):
         self.assertEqual(
             REQUIRED_SCOPES,
-            ("users-read", "shipping-companies", "shipping-calculate"),
+            (
+                "users-read",
+                "shipping-companies",
+                "shipping-calculate",
+                "cart-write",
+                "shipping-checkout",
+                "shipping-generate",
+                "shipping-print",
+                "shipping-tracking",
+            ),
         )
 
-    def test_authorization_url_requests_shipping_calculate(self):
+    def test_authorization_url_requests_all_fulfillment_scopes(self):
         client = MelhorEnvioClient(make_config())
         url = client.authorization_url("state-fixture-123")
         query = parse_qs(urlsplit(url).query)
         self.assertEqual(
             query["scope"],
-            ["users-read shipping-companies shipping-calculate"],
+            [
+                "users-read shipping-companies shipping-calculate "
+                "cart-write shipping-checkout shipping-generate "
+                "shipping-print shipping-tracking"
+            ],
         )
-        self.assertNotIn("cart", url)
-        self.assertNotIn("label", url)
 
 
 class ShippingQuoteClientTests(SimpleTestCase):
@@ -186,6 +206,380 @@ class ShippingQuoteClientTests(SimpleTestCase):
         )
         with self.assertRaises(MelhorEnvioInvalidResponse):
             self.client.calculate_shipping("fixture-token", {})
+
+
+class FulfillmentClientTests(SimpleTestCase):
+    def setUp(self):
+        super().setUp()
+        self.session = requests.Session()
+        self.client = MelhorEnvioClient(make_config(), session=self.session)
+        patcher = patch.object(self.session, "request")
+        self.request = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def operations(self, token):
+        return (
+            lambda: self.client.add_to_cart(token, {}),
+            lambda: self.client.purchase_shipments(token, ["order-1"]),
+            lambda: self.client.generate_labels(token, ["order-1"]),
+            lambda: self.client.print_labels(token, ["order-1"]),
+            lambda: self.client.get_tracking(token, ["order-1"]),
+        )
+
+    def assert_post(self, path, expected_body=None):
+        args, kwargs = self.request.call_args
+        self.assertEqual(args[0], "POST")
+        self.assertEqual(
+            args[1], f"https://sandbox.melhorenvio.com.br{path}"
+        )
+        self.assertEqual(kwargs["headers"]["Accept"], "application/json")
+        self.assertEqual(kwargs["headers"]["Content-Type"], "application/json")
+        self.assertEqual(
+            kwargs["headers"]["Authorization"], "Bearer fixture-token"
+        )
+        self.assertEqual(
+            kwargs["headers"]["User-Agent"],
+            "Amante Picanha (suporte@example.com)",
+        )
+        self.assertFalse(kwargs["allow_redirects"])
+        self.assertEqual(kwargs["timeout"], (2.0, 5.0))
+        if expected_body is not None:
+            self.assertEqual(json.loads(kwargs["data"]), expected_body)
+        return kwargs
+
+    def test_add_to_cart_posts_json_and_parses_created_shipment(self):
+        self.request.return_value = FakeResponse(201, {
+            "id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+            "protocol": "99999999",
+            "price": "35.79",
+            "status": "pending",
+        })
+        payload = {
+            "service": 1,
+            "volumes": [
+                {"insurance": Decimal("120.00"), "weight": Decimal("1.250")}
+            ],
+        }
+        result = self.client.add_to_cart("fixture-token", payload)
+        self.assertEqual(
+            result,
+            CartShipmentInfo(
+                id="a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+                protocol="99999999",
+                price=Decimal("35.79"),
+                status="pending",
+            ),
+        )
+        kwargs = self.assert_post("/api/v2/me/cart")
+        raw = kwargs["data"]
+        self.assertIsInstance(raw, bytes)
+        self.assertIn(b'"insurance":120.00', raw)
+        self.assertIn(b'"weight":1.250', raw)
+        self.assertNotIn(b'"insurance":"', raw)
+
+        for bad in (
+            {"protocol": "99999999", "price": "35.79", "status": "pending"},
+            {"id": "a1b2c3d4", "price": "35.79", "status": "pending"},
+            {"id": "a1b2c3d4", "protocol": "99999999", "status": "pending"},
+            {
+                "id": "a1b2c3d4",
+                "protocol": "99999999",
+                "price": "abc",
+                "status": "pending",
+            },
+            {
+                "id": "a1b2c3d4",
+                "protocol": "99999999",
+                "price": "-1.00",
+                "status": "pending",
+            },
+            {
+                "id": "a1b2c3d4",
+                "protocol": "99999999",
+                "price": "35.79",
+                "status": "",
+            },
+            {"id": True, "protocol": "1", "price": "1.00", "status": "x"},
+            [],
+        ):
+            with self.subTest(bad=bad):
+                self.request.return_value = FakeResponse(201, bad)
+                with self.assertRaises(MelhorEnvioInvalidResponse):
+                    self.client.add_to_cart("fixture-token", payload)
+
+    def test_purchase_shipments_posts_orders_and_parses_purchase(self):
+        self.request.return_value = FakeResponse(200, {
+            "purchase": {
+                "id": "purchase-1",
+                "total": "71.58",
+                "status": "pending",
+                "orders": [
+                    {"id": "order-1", "status": "pending", "price": "35.79"},
+                    {"id": "order-2", "status": "pending", "price": "35.79"},
+                ],
+            },
+        })
+        result = self.client.purchase_shipments(
+            "fixture-token", ["order-1", "order-2"]
+        )
+        self.assertEqual(
+            result,
+            PurchaseInfo(
+                id="purchase-1",
+                total=Decimal("71.58"),
+                status="pending",
+                shipments=(
+                    CheckoutShipmentInfo(
+                        id="order-1", status="pending", price=Decimal("35.79")
+                    ),
+                    CheckoutShipmentInfo(
+                        id="order-2", status="pending", price=Decimal("35.79")
+                    ),
+                ),
+            ),
+        )
+        self.assert_post(
+            "/api/v2/me/shipment/checkout",
+            {"orders": ["order-1", "order-2"]},
+        )
+
+        purchase = {
+            "id": "purchase-1",
+            "total": "71.58",
+            "status": "pending",
+            "orders": [
+                {"id": "order-1", "status": "pending", "price": "35.79"}
+            ],
+        }
+        bad_bodies = [
+            {},
+            {"purchase": {}},
+            {"purchase": {**purchase, "orders": []}},
+            {"purchase": {
+                **purchase,
+                "orders": [
+                    {"id": "order-1", "status": "pending", "price": "35.79"},
+                    {"id": "order-1", "status": "pending", "price": "35.79"},
+                ],
+            }},
+            {"purchase": {**purchase, "total": "abc"}},
+            {"purchase": {
+                key: value for key, value in purchase.items() if key != "total"
+            }},
+            {"purchase": {
+                **purchase,
+                "orders": [{"id": "order-1", "status": "pending"}],
+            }},
+            [],
+        ]
+        for bad in bad_bodies:
+            with self.subTest(bad=bad):
+                self.request.return_value = FakeResponse(200, bad)
+                with self.assertRaises(MelhorEnvioInvalidResponse):
+                    self.client.purchase_shipments(
+                        "fixture-token", ["order-1"]
+                    )
+        for bad_ids in ([], ["order-1", "order-1"], [1], "order-1", None):
+            with self.subTest(bad_ids=bad_ids):
+                self.request.reset_mock()
+                with self.assertRaises(MelhorEnvioInvalidResponse):
+                    self.client.purchase_shipments("fixture-token", bad_ids)
+                self.request.assert_not_called()
+
+    def test_generate_labels_parses_status_map_and_rejects_unknown_ids(self):
+        self.request.return_value = FakeResponse(200, {
+            "order-1": {"status": True, "message": "ok"},
+            "order-2": {"status": False, "message": "already generated"},
+            "order-extra": {"status": True, "message": "ignored"},
+        })
+        result = self.client.generate_labels(
+            "fixture-token", ["order-1", "order-2"]
+        )
+        self.assertEqual(
+            result,
+            {"order-1": (True, "ok"), "order-2": (False, "already generated")},
+        )
+        self.assert_post(
+            "/api/v2/me/shipment/generate",
+            {"orders": ["order-1", "order-2"]},
+        )
+
+        self.request.return_value = FakeResponse(200, {
+            "order-1": {"status": True},
+        })
+        self.assertEqual(
+            self.client.generate_labels("fixture-token", ["order-1"]),
+            {"order-1": (True, "")},
+        )
+
+        for bad in (
+            {"order-other": {"status": True, "message": "ok"}},
+            {"order-1": {"message": "ok"}},
+            {"order-1": {"status": "true", "message": "ok"}},
+            {"order-1": {"status": 1, "message": "ok"}},
+            {"order-1": "generated"},
+            [],
+        ):
+            with self.subTest(bad=bad):
+                self.request.return_value = FakeResponse(200, bad)
+                with self.assertRaises(MelhorEnvioInvalidResponse):
+                    self.client.generate_labels("fixture-token", ["order-1"])
+
+    def test_print_labels_requires_generated_and_validates_provider_url(self):
+        url = "https://sandbox.melhorenvio.com.br/imprimir/abc"
+        self.request.return_value = FakeResponse(200, {"url": url})
+        result = self.client.print_labels(
+            "fixture-token", ["order-1", "order-2"]
+        )
+        self.assertEqual(result, url)
+        self.assert_post(
+            "/api/v2/me/shipment/print",
+            {"mode": "public", "orders": ["order-1", "order-2"]},
+        )
+
+        self.request.return_value = FakeResponse(200, {"url": url})
+        self.client.print_labels("fixture-token", ["order-1"], mode="private")
+        self.assertEqual(
+            json.loads(self.request.call_args.kwargs["data"])["mode"],
+            "private",
+        )
+        self.request.reset_mock()
+        with self.assertRaises(MelhorEnvioInvalidResponse):
+            self.client.print_labels("fixture-token", ["order-1"], mode="pdf")
+        self.request.assert_not_called()
+
+        for bad_url in (
+            "https://evil.example/imprimir/abc",
+            "http://sandbox.melhorenvio.com.br.evil.example/imprimir/abc",
+            "javascript:alert(1)",
+            "ftp://sandbox.melhorenvio.com.br/imprimir/abc",
+            "https://u:p@sandbox.melhorenvio.com.br/imprimir/abc",
+            "https://sandbox.melhorenvio.com.br/" + "a" * 2000,
+            "",
+            None,
+            123,
+        ):
+            with self.subTest(bad_url=bad_url):
+                self.request.return_value = FakeResponse(
+                    200, {"url": bad_url}
+                )
+                with self.assertRaises(MelhorEnvioInvalidResponse):
+                    self.client.print_labels("fixture-token", ["order-1"])
+        self.request.return_value = FakeResponse(200, {})
+        with self.assertRaises(MelhorEnvioInvalidResponse):
+            self.client.print_labels("fixture-token", ["order-1"])
+
+    def test_get_tracking_parses_map_and_rejects_malformed(self):
+        self.request.return_value = FakeResponse(200, {
+            "order-1": {
+                "status": "posted",
+                "tracking": "BR123456789BR",
+                "url": "https://rastreamento.correios.com.br/app/index.php",
+                "protocol": "99999999",
+                "posted_at": "2026-12-20T10:00:00Z",
+                "delivered_at": None,
+            },
+        })
+        result = self.client.get_tracking("fixture-token", ["order-1"])
+        self.assertEqual(
+            result,
+            {
+                "order-1": TrackingInfo(
+                    id="order-1",
+                    status="posted",
+                    tracking_code="BR123456789BR",
+                    tracking_url=(
+                        "https://rastreamento.correios.com.br/app/index.php"
+                    ),
+                    protocol="99999999",
+                    posted_at="2026-12-20T10:00:00Z",
+                    delivered_at=None,
+                )
+            },
+        )
+        self.assert_post(
+            "/api/v2/me/shipment/tracking", {"orders": ["order-1"]}
+        )
+
+        entry = {
+            "status": "posted",
+            "tracking": "BR123456789BR",
+            "url": "https://rastreamento.correios.com.br/app/index.php",
+            "protocol": "99999999",
+            "posted_at": "2026-12-20T10:00:00Z",
+            "delivered_at": None,
+        }
+        bad_entries = [
+            {**entry, "status": ""},
+            {**entry, "status": 5},
+            {**entry, "tracking": ""},
+            {**entry, "url": "javascript:alert(1)"},
+            {**entry, "url": "ftp://example.com/x"},
+            {**entry, "protocol": ""},
+            {**entry, "posted_at": 123},
+            {key: value for key, value in entry.items() if key != "tracking"},
+            "posted",
+        ]
+        for bad in bad_entries:
+            with self.subTest(bad=bad):
+                self.request.return_value = FakeResponse(
+                    200, {"order-1": bad}
+                )
+                with self.assertRaises(MelhorEnvioInvalidResponse):
+                    self.client.get_tracking("fixture-token", ["order-1"])
+        for bad_map in ({}, {"order-other": entry}, []):
+            with self.subTest(bad_map=bad_map):
+                self.request.return_value = FakeResponse(200, bad_map)
+                with self.assertRaises(MelhorEnvioInvalidResponse):
+                    self.client.get_tracking("fixture-token", ["order-1"])
+
+        self.request.return_value = FakeResponse(200, {
+            "order-1": {**entry, "status": " posted\n", "delivered_at": ""},
+        })
+        parsed = self.client.get_tracking("fixture-token", ["order-1"])
+        self.assertEqual(parsed["order-1"].status, "posted")
+        self.assertIsNone(parsed["order-1"].delivered_at)
+
+    def test_new_methods_require_token_and_map_http_errors(self):
+        for operation in self.operations(""):
+            with self.assertRaises(MelhorEnvioUnauthorized):
+                operation()
+        self.request.assert_not_called()
+
+        for status, exc_type in (
+            (401, MelhorEnvioUnauthorized),
+            (422, MelhorEnvioUnprocessable),
+            (429, MelhorEnvioRateLimited),
+            (500, MelhorEnvioServerError),
+        ):
+            for operation in self.operations("fixture-token"):
+                with self.subTest(status=status, operation=operation):
+                    self.request.return_value = FakeResponse(
+                        status,
+                        {"message": "provider-secret-detail"},
+                        {"Retry-After": "90"} if status == 429 else {},
+                    )
+                    with self.assertRaises(exc_type) as caught:
+                        operation()
+                    self.assertNotIn(
+                        "provider-secret-detail", str(caught.exception)
+                    )
+                    if status == 429:
+                        self.assertEqual(
+                            caught.exception.retry_after_seconds, 90
+                        )
+
+        for error, exc_type in (
+            (requests.Timeout("raw-detail"), MelhorEnvioTimeout),
+            (requests.ConnectionError("raw-detail"), MelhorEnvioNetworkError),
+        ):
+            for operation in self.operations("fixture-token"):
+                with self.subTest(error=error, operation=operation):
+                    self.request.side_effect = error
+                    with self.assertRaises(exc_type) as caught:
+                        operation()
+                    self.assertNotIn("raw-detail", str(caught.exception))
+        self.request.side_effect = None
 
 
 def service_item(**overrides):

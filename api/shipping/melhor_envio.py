@@ -10,14 +10,19 @@ import requests
 
 from .melhor_envio_config import (
     CALCULATE_PATH,
+    CART_PATH,
+    CHECKOUT_PATH,
     COMPANIES_PATH,
     DEFAULT_ACCESS_TOKEN_LIFETIME_SECONDS,
     DEFAULT_REFRESH_TOKEN_LIFETIME_SECONDS,
+    GENERATE_PATH,
     ME_PATH,
     OAUTH_AUTHORIZE_PATH,
     OAUTH_TOKEN_PATH,
+    PRINT_PATH,
     REQUIRED_SCOPES,
     SERVICES_PATH,
+    TRACKING_PATH,
 )
 
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
@@ -126,6 +131,40 @@ class ServiceInfo:
     company_external_id: int
     type: str
     range: str
+
+
+@dataclass(frozen=True)
+class CartShipmentInfo:
+    id: str
+    protocol: str
+    price: Decimal
+    status: str
+
+
+@dataclass(frozen=True)
+class CheckoutShipmentInfo:
+    id: str
+    status: str
+    price: Decimal
+
+
+@dataclass(frozen=True)
+class PurchaseInfo:
+    id: str
+    total: Decimal
+    status: str
+    shipments: tuple[CheckoutShipmentInfo, ...]
+
+
+@dataclass(frozen=True)
+class TrackingInfo:
+    id: str
+    status: str
+    tracking_code: str
+    tracking_url: str
+    protocol: str
+    posted_at: str | None
+    delivered_at: str | None
 
 
 def _clean_text(value, maximum):
@@ -502,6 +541,123 @@ def parse_shipping_quote_response(data, *, expected_insurance):
     return result
 
 
+def _parse_external_id(value):
+    if isinstance(value, str):
+        cleaned = value.strip()
+        if ACCOUNT_ID_PATTERN.fullmatch(cleaned):
+            return cleaned
+    elif _is_int(value):
+        return str(value)
+    return None
+
+
+def _order_id_list(order_ids):
+    if (
+        not isinstance(order_ids, (list, tuple))
+        or not 1 <= len(order_ids) <= MAX_ITEMS
+    ):
+        raise MelhorEnvioInvalidResponse("Requisição inválida.")
+    seen = set()
+    for item in order_ids:
+        if not isinstance(item, str) or not ACCOUNT_ID_PATTERN.fullmatch(item):
+            raise MelhorEnvioInvalidResponse("Requisição inválida.")
+        if item in seen:
+            raise MelhorEnvioInvalidResponse("Requisição inválida.")
+        seen.add(item)
+    return list(order_ids)
+
+
+def _parse_cart_shipment(data):
+    if not isinstance(data, dict):
+        raise MelhorEnvioInvalidResponse("Resposta inválida.")
+    shipment_id = _parse_external_id(data.get("id"))
+    protocol = _clean_text(data.get("protocol"), 64)
+    price = _parse_quote_money(data.get("price"))
+    status = _clean_text(data.get("status"), 64)
+    if shipment_id is None or not protocol or price is None or not status:
+        raise MelhorEnvioInvalidResponse("Resposta inválida.")
+    return CartShipmentInfo(
+        id=shipment_id, protocol=protocol, price=price, status=status
+    )
+
+
+def _parse_purchase(data):
+    if not isinstance(data, dict) or not isinstance(data.get("purchase"), dict):
+        raise MelhorEnvioInvalidResponse("Resposta inválida.")
+    purchase = data["purchase"]
+    purchase_id = _parse_external_id(purchase.get("id"))
+    total = _parse_quote_money(purchase.get("total"))
+    status = _clean_text(purchase.get("status"), 64)
+    raw_orders = purchase.get("orders")
+    if (
+        purchase_id is None
+        or total is None
+        or not status
+        or not isinstance(raw_orders, list)
+        or not 1 <= len(raw_orders) <= MAX_ITEMS
+    ):
+        raise MelhorEnvioInvalidResponse("Resposta inválida.")
+    shipments = []
+    seen = set()
+    for item in raw_orders:
+        if not isinstance(item, dict):
+            raise MelhorEnvioInvalidResponse("Resposta inválida.")
+        order_id = _parse_external_id(item.get("id"))
+        order_status = _clean_text(item.get("status"), 64)
+        price = _parse_quote_money(item.get("price"))
+        if (
+            order_id is None
+            or order_id in seen
+            or not order_status
+            or price is None
+        ):
+            raise MelhorEnvioInvalidResponse("Resposta inválida.")
+        seen.add(order_id)
+        shipments.append(
+            CheckoutShipmentInfo(id=order_id, status=order_status, price=price)
+        )
+    return PurchaseInfo(
+        id=purchase_id,
+        total=total,
+        status=status,
+        shipments=tuple(shipments),
+    )
+
+
+def _parse_tracking_entry(order_id, entry):
+    if not isinstance(entry, dict):
+        raise MelhorEnvioInvalidResponse("Resposta inválida.")
+    status = _clean_text(entry.get("status"), 64)
+    tracking_code = _clean_text(entry.get("tracking"), 64)
+    protocol = _clean_text(entry.get("protocol"), 64)
+    tracking_url = entry.get("url")
+    if (
+        not status
+        or not tracking_code
+        or not protocol
+        or not _valid_http_url(tracking_url)
+    ):
+        raise MelhorEnvioInvalidResponse("Resposta inválida.")
+    timestamps = {}
+    for key in ("posted_at", "delivered_at"):
+        value = entry.get(key)
+        if value is None:
+            timestamps[key] = None
+        elif isinstance(value, str):
+            timestamps[key] = _clean_text(value, 64)
+        else:
+            raise MelhorEnvioInvalidResponse("Resposta inválida.")
+    return TrackingInfo(
+        id=order_id,
+        status=status,
+        tracking_code=tracking_code,
+        tracking_url=tracking_url,
+        protocol=protocol,
+        posted_at=timestamps["posted_at"],
+        delivered_at=timestamps["delivered_at"],
+    )
+
+
 class MelhorEnvioClient:
     def __init__(self, config, *, session=None):
         self.config = config
@@ -705,7 +861,7 @@ class MelhorEnvioClient:
         self._raise_for_status(response)
         raise MelhorEnvioInvalidResponse("Resposta inválida.")
 
-    def calculate_shipping(self, access_token, payload):
+    def _api_post(self, path, access_token, payload, *, success_statuses=(200, 201)):
         token = _token_string(access_token)
         if token is None:
             raise MelhorEnvioUnauthorized("Token ausente.")
@@ -715,20 +871,76 @@ class MelhorEnvioClient:
             raise MelhorEnvioInvalidResponse("Requisição inválida.") from None
         response = self._perform(
             "POST",
-            CALCULATE_PATH,
+            path,
             headers=self._headers(token, json_body=True),
             data=body,
         )
-        if response.status_code == 200:
-            data = self._json_body(response)
-            if isinstance(data, dict) and "id" in data:
-                # Sandbox returns a bare service object when only one is quoted.
-                data = [data]
-            if not isinstance(data, list) or len(data) > MAX_QUOTE_ITEMS:
-                raise MelhorEnvioInvalidResponse("Resposta inválida.")
-            return data
+        if response.status_code in success_statuses:
+            return self._json_body(response)
         self._raise_for_status(response)
         raise MelhorEnvioInvalidResponse("Resposta inválida.")
+
+    def calculate_shipping(self, access_token, payload):
+        data = self._api_post(
+            CALCULATE_PATH, access_token, payload, success_statuses=(200,)
+        )
+        if isinstance(data, dict) and "id" in data:
+            # Sandbox returns a bare service object when only one is quoted.
+            data = [data]
+        if not isinstance(data, list) or len(data) > MAX_QUOTE_ITEMS:
+            raise MelhorEnvioInvalidResponse("Resposta inválida.")
+        return data
+
+    def add_to_cart(self, access_token, payload):
+        data = self._api_post(CART_PATH, access_token, payload)
+        return _parse_cart_shipment(data)
+
+    def purchase_shipments(self, access_token, order_ids):
+        ids = _order_id_list(order_ids)
+        data = self._api_post(CHECKOUT_PATH, access_token, {"orders": ids})
+        return _parse_purchase(data)
+
+    def generate_labels(self, access_token, order_ids):
+        ids = _order_id_list(order_ids)
+        data = self._api_post(GENERATE_PATH, access_token, {"orders": ids})
+        if not isinstance(data, dict) or len(data) > MAX_ITEMS:
+            raise MelhorEnvioInvalidResponse("Resposta inválida.")
+        result = {}
+        for order_id in ids:
+            entry = data.get(order_id)
+            if not isinstance(entry, dict) or not isinstance(
+                entry.get("status"), bool
+            ):
+                raise MelhorEnvioInvalidResponse("Resposta inválida.")
+            message = _clean_text(entry.get("message"), 255) or ""
+            result[order_id] = (entry["status"], message)
+        return result
+
+    def print_labels(self, access_token, order_ids, *, mode="public"):
+        ids = _order_id_list(order_ids)
+        if mode not in ("public", "private"):
+            raise MelhorEnvioInvalidResponse("Requisição inválida.")
+        data = self._api_post(
+            PRINT_PATH, access_token, {"mode": mode, "orders": ids}
+        )
+        if not isinstance(data, dict):
+            raise MelhorEnvioInvalidResponse("Resposta inválida.")
+        url = data.get("url")
+        if not _valid_http_url(url, maximum=2000):
+            raise MelhorEnvioInvalidResponse("Resposta inválida.")
+        if urlsplit(url).hostname != urlsplit(self.config.base_url).hostname:
+            raise MelhorEnvioInvalidResponse("Resposta inválida.")
+        return url
+
+    def get_tracking(self, access_token, order_ids):
+        ids = _order_id_list(order_ids)
+        data = self._api_post(TRACKING_PATH, access_token, {"orders": ids})
+        if not isinstance(data, dict) or len(data) > MAX_ITEMS:
+            raise MelhorEnvioInvalidResponse("Resposta inválida.")
+        return {
+            order_id: _parse_tracking_entry(order_id, data.get(order_id))
+            for order_id in ids
+        }
 
     def _perform(self, method, path, *, headers, data=None):
         url = f"{self.config.base_url}{path}"

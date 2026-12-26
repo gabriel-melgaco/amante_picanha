@@ -190,6 +190,11 @@ class QuoteAPITestBase(APITestCase):
                 "users-read",
                 "shipping-companies",
                 "shipping-calculate",
+                "cart-write",
+                "shipping-checkout",
+                "shipping-generate",
+                "shipping-print",
+                "shipping-tracking",
             ],
             access_token_ciphertext=encrypt_token("fixture-quote-access"),
             refresh_token_ciphertext=encrypt_token("fixture-quote-refresh"),
@@ -1227,6 +1232,26 @@ class QuoteTokenRefreshTests(QuoteAPITestBase):
         self.assertIsNone(connection.access_token_ciphertext)
         self.assertIsNone(connection.refresh_token_ciphertext)
 
+    def test_previous_three_scope_connection_blocks_quote(self):
+        listing, variant = self.make_single()
+        MelhorEnvioConnection.objects.filter(pk=1).update(
+            granted_scopes=[
+                "users-read", "shipping-companies", "shipping-calculate"
+            ]
+        )
+        self.patch_provider([provider_service()])
+        response = self.post_quote(self.single_payload(listing, variant))
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(
+            response.json()["code"],
+            "melhor_envio_reauthorization_required",
+        )
+        self.assertEqual(self.calls, [])
+        connection = MelhorEnvioConnection.objects.get(pk=1)
+        self.assertEqual(connection.status, "reauthorization_required")
+        self.assertIsNone(connection.access_token_ciphertext)
+        self.assertIsNone(connection.refresh_token_ciphertext)
+
     def test_expired_access_token_refreshes_and_quotes(self):
         listing, variant = self.make_single()
         now = timezone.now()
@@ -1252,6 +1277,11 @@ class QuoteTokenRefreshTests(QuoteAPITestBase):
                         "users-read",
                         "shipping-companies",
                         "shipping-calculate",
+                        "cart-write",
+                        "shipping-checkout",
+                        "shipping-generate",
+                        "shipping-print",
+                        "shipping-tracking",
                     ),
                 )
 
@@ -1310,6 +1340,11 @@ class QuoteTokenRefreshTests(QuoteAPITestBase):
                         "users-read",
                         "shipping-companies",
                         "shipping-calculate",
+                        "cart-write",
+                        "shipping-checkout",
+                        "shipping-generate",
+                        "shipping-print",
+                        "shipping-tracking",
                     ),
                 )
 

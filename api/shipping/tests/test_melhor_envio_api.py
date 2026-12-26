@@ -45,7 +45,16 @@ class FakeOAuthClient:
             refresh_token="fixture-callback-refresh-token",
             expires_in=30 * 24 * 3600,
             refresh_expires_in=45 * 24 * 3600,
-            scopes=("users-read", "shipping-companies", "shipping-calculate"),
+            scopes=(
+                "users-read",
+                "shipping-companies",
+                "shipping-calculate",
+                "cart-write",
+                "shipping-checkout",
+                "shipping-generate",
+                "shipping-print",
+                "shipping-tracking",
+            ),
         )
 
     def get_me(self, token):
@@ -133,7 +142,16 @@ class MelhorEnvioAPITests(APITestCase):
             "external_account_id": "account-api",
             "account_name": "Conta API",
             "account_email": "api@example.com",
-            "granted_scopes": ["users-read", "shipping-companies", "shipping-calculate"],
+            "granted_scopes": [
+                "users-read",
+                "shipping-companies",
+                "shipping-calculate",
+                "cart-write",
+                "shipping-checkout",
+                "shipping-generate",
+                "shipping-print",
+                "shipping-tracking",
+            ],
             "access_token_ciphertext": encrypt_token(
                 "fixture-api-access-token"
             ),
@@ -291,7 +309,17 @@ class MelhorEnvioAPITests(APITestCase):
             "email": "api@example.com",
         })
         self.assertEqual(
-            payload["granted_scopes"], ["users-read", "shipping-companies", "shipping-calculate"]
+            payload["granted_scopes"],
+            [
+                "users-read",
+                "shipping-companies",
+                "shipping-calculate",
+                "cart-write",
+                "shipping-checkout",
+                "shipping-generate",
+                "shipping-print",
+                "shipping-tracking",
+            ],
         )
         self.assertEqual(payload["version"], 0)
         self.assert_contains_no_secrets(connection_response)
@@ -300,6 +328,36 @@ class MelhorEnvioAPITests(APITestCase):
         conflict = self.csrf_post(AUTHORIZE_URL, token=token)
         self.assertEqual(conflict.status_code, 409)
         self.assertEqual(conflict.json()["code"], "melhor_envio_already_connected")
+
+    def test_old_scope_connection_shows_reauthorization_and_authorize_asks_new_scopes(self):
+        self.make_admin()
+        self.connected(granted_scopes=[
+            "users-read", "shipping-companies", "shipping-calculate"
+        ])
+        response = self.client.get(CONNECTION_URL)
+        self.assertEqual(response.status_code, 200)
+        connection = response.json()["connection"]
+        self.assertEqual(connection["status"], "reauthorization_required")
+        self.assertEqual(
+            connection["last_error_code"],
+            "melhor_envio_reauthorization_required",
+        )
+        self.assert_contains_no_secrets(response)
+
+        token = self.csrf_token()
+        response = self.csrf_post(AUTHORIZE_URL, token=token)
+        self.assertEqual(response.status_code, 200)
+        url = response.json()["authorization_url"]
+        for scope in (
+            "cart-write",
+            "shipping-checkout",
+            "shipping-generate",
+            "shipping-print",
+            "shipping-tracking",
+        ):
+            self.assertIn(scope, url)
+        self.assertNotIn("client-api-secret", url)
+        self.assert_contains_no_secrets(response)
 
     def test_callback_denied_provider_error_and_anonymous_are_safe(self):
         user = self.make_admin()

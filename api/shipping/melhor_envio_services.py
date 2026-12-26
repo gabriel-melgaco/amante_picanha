@@ -334,7 +334,7 @@ def get_valid_access_token():
 
 
 def ensure_melhor_envio_quote_scope():
-    """Fail before quotation work if a stored connection lacks new scopes."""
+    """Fail before quotation/fulfillment work if stored scopes are insufficient."""
     connection = MelhorEnvioConnection.objects.filter(pk=1).first()
     if connection is None:
         return
@@ -353,6 +353,51 @@ def calculate_melhor_envio_shipping(payload):
     _require_connected_connection(config)
     return _call_authenticated(
         lambda client, token: client.calculate_shipping(token, payload)
+    )
+
+
+def add_melhor_envio_to_cart(payload):
+    """Create a cart shipment; no transaction should be open."""
+    config = _require_config()
+    _require_connected_connection(config)
+    return _call_authenticated(
+        lambda client, token: client.add_to_cart(token, payload)
+    )
+
+
+def purchase_melhor_envio_shipments(order_ids):
+    """Checkout cart shipments; no transaction should be open."""
+    config = _require_config()
+    _require_connected_connection(config)
+    return _call_authenticated(
+        lambda client, token: client.purchase_shipments(token, order_ids)
+    )
+
+
+def generate_melhor_envio_labels(order_ids):
+    """Generate labels for purchased shipments; no transaction should be open."""
+    config = _require_config()
+    _require_connected_connection(config)
+    return _call_authenticated(
+        lambda client, token: client.generate_labels(token, order_ids)
+    )
+
+
+def print_melhor_envio_labels(order_ids):
+    """Get the provider print URL; no transaction should be open."""
+    config = _require_config()
+    _require_connected_connection(config)
+    return _call_authenticated(
+        lambda client, token: client.print_labels(token, order_ids)
+    )
+
+
+def get_melhor_envio_tracking(order_ids):
+    """Fetch tracking events; no transaction should be open."""
+    config = _require_config()
+    _require_connected_connection(config)
+    return _call_authenticated(
+        lambda client, token: client.get_tracking(token, order_ids)
     )
 
 
