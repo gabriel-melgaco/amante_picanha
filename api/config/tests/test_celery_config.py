@@ -50,6 +50,10 @@ class CeleryConfigTests(SimpleTestCase):
                 "shipping.tasks.sync_melhor_envio_catalog",
                 "melhor_envio_sync_catalog",
             ),
+            "melhor_envio_cleanup_webhooks": (
+                "shipping.tasks.cleanup_melhor_envio_webhook_events",
+                "cleanup_melhor_envio_webhook_events",
+            ),
             "orders_expire_pending": (
                 "orders.tasks.expire_pending_orders",
                 "expire_pending_orders",
@@ -90,6 +94,7 @@ class CeleryConfigTests(SimpleTestCase):
         self.assertEqual(scheduled_names, {
             "shipping.tasks.refresh_melhor_envio_token",
             "shipping.tasks.sync_melhor_envio_catalog",
+            "shipping.tasks.cleanup_melhor_envio_webhook_events",
             "orders.tasks.expire_pending_orders",
             "orders.tasks.dispatch_pending_order_emails",
             "payments.tasks.reconcile_pending_payments",

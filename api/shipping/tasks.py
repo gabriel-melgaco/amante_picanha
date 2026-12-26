@@ -8,6 +8,7 @@ from .melhor_envio_services import (
     get_valid_access_token,
     sync_melhor_envio_catalog as sync_catalog,
 )
+from .webhook_services import apply_webhook_event, cleanup_webhook_events
 
 MAX_TASK_RETRIES = 3
 RETRY_BASE_SECONDS = 60
@@ -104,3 +105,35 @@ def sync_melhor_envio_catalog(self):
         return sync_catalog()
 
     return _execute(self, action)
+
+
+@shared_task(
+    bind=True,
+    name="shipping.tasks.process_melhor_envio_webhook_event",
+    max_retries=MAX_TASK_RETRIES,
+)
+def process_melhor_envio_webhook_event(self, event_id):
+    try:
+        return apply_webhook_event(event_id)
+    except DatabaseError as exc:
+        raise self.retry(
+            countdown=RETRY_BASE_SECONDS,
+            exc=exc,
+            max_retries=MAX_TASK_RETRIES,
+        ) from None
+
+
+@shared_task(
+    bind=True,
+    name="shipping.tasks.cleanup_melhor_envio_webhook_events",
+    max_retries=MAX_TASK_RETRIES,
+)
+def cleanup_melhor_envio_webhook_events(self):
+    try:
+        return cleanup_webhook_events()
+    except DatabaseError as exc:
+        raise self.retry(
+            countdown=RETRY_BASE_SECONDS,
+            exc=exc,
+            max_retries=MAX_TASK_RETRIES,
+        ) from None

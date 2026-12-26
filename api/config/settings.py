@@ -248,6 +248,16 @@ MELHOR_ENVIO_TOKEN_ENCRYPTION_KEYS = MELHOR_ENVIO['MELHOR_ENVIO_TOKEN_ENCRYPTION
 MELHOR_ENVIO_CONNECT_TIMEOUT_SECONDS = MELHOR_ENVIO['MELHOR_ENVIO_CONNECT_TIMEOUT_SECONDS']
 MELHOR_ENVIO_READ_TIMEOUT_SECONDS = MELHOR_ENVIO['MELHOR_ENVIO_READ_TIMEOUT_SECONDS']
 del MELHOR_ENVIO
+# Melhor Envio webhook intake limits and retention.
+MELHOR_ENVIO_WEBHOOK_MAX_BODY_BYTES = int(
+    os.environ.get('MELHOR_ENVIO_WEBHOOK_MAX_BODY_BYTES', '65536')
+)
+MELHOR_ENVIO_WEBHOOK_RETENTION_DAYS = int(
+    os.environ.get('MELHOR_ENVIO_WEBHOOK_RETENTION_DAYS', '30')
+)
+MELHOR_ENVIO_WEBHOOK_MAX_ATTEMPTS = int(
+    os.environ.get('MELHOR_ENVIO_WEBHOOK_MAX_ATTEMPTS', '5')
+)
 
 # Mercado Pago Orders API. Disabled by default in every environment; secrets
 # stay server-side and are empty while disabled.
@@ -468,6 +478,10 @@ CELERY_BEAT_SCHEDULE = {
     'melhor_envio_sync_catalog': {
         'task': 'shipping.tasks.sync_melhor_envio_catalog',
         'schedule': crontab(minute=15, hour=3),
+    },
+    'melhor_envio_cleanup_webhooks': {
+        'task': 'shipping.tasks.cleanup_melhor_envio_webhook_events',
+        'schedule': crontab(minute=45, hour=4),
     },
     'orders_expire_pending': {
         'task': 'orders.tasks.expire_pending_orders',

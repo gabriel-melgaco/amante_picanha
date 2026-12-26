@@ -18,10 +18,13 @@ pública no host.
   PostgreSQL). O worker registra as tarefas de pagamento
   (`payments.tasks.process_payment_webhook_event`,
   `payments.tasks.reconcile_pending_payments` e
-  `payments.tasks.cleanup_payment_webhook_events`) e o beat mantém os
-  agendamentos de pagamento, além da manutenção do token OAuth do Melhor
-  Envio, sincronização diária do catálogo e expiração de pedidos. Não há
-  tarefas automáticas de cobrança, reembolso ou etiqueta.
+  `payments.tasks.cleanup_payment_webhook_events`), recebe os webhooks
+  assinados do Melhor Envio (`shipping.tasks.process_melhor_envio_webhook_event`)
+  e limpa os eventos antigos (`shipping.tasks.cleanup_melhor_envio_webhook_events`).
+  O beat mantém os agendamentos de pagamento, a limpeza diária dos webhooks do
+  Melhor Envio, a manutenção do token OAuth, a sincronização diária do catálogo
+  e a expiração de pedidos. Não há tarefas automáticas de cobrança, reembolso ou
+  etiqueta.
 - `db`: PostgreSQL 17 com o volume `pgdata`.
 - `minio` e `minio-init`: storage S3 das imagens/objetos.
 - `cloudflared`: opcional, no profile `tunnel`, conecta o hostname público ao
@@ -150,6 +153,18 @@ desativado. Para habilitar:
    locais e mantém o histórico de transportadoras/serviços marcado como
    indisponível. O Melhor Envio não documenta endpoint de revogação de token:
    se precisar revogar o acesso, faça-o também no painel do Melhor Envio.
+8. **Webhooks**: cadastre no painel do Melhor Envio a URL pública
+   `https://<domínio-público>/api/shipping/webhooks/melhor-envio/`. O endpoint
+   é público, sem sessão/CSRF, aceita apenas `POST` com `Content-Type:
+   application/json` e exige o header `X-ME-Signature` (HMAC-SHA256 do corpo
+   bruto com `MELHOR_ENVIO_CLIENT_SECRET`, em base64 ou hexadecimal). Com a
+   integração desligada ou incompleta ele responde 503 e não grava eventos.
+   `MELHOR_ENVIO_WEBHOOK_MAX_BODY_BYTES` (padrão 65536) limita o corpo,
+   `MELHOR_ENVIO_WEBHOOK_RETENTION_DAYS` (padrão 30) define a retenção de
+   eventos processados/ignorados removidos pela tarefa diária
+   `shipping.tasks.cleanup_melhor_envio_webhook_events` e
+   `MELHOR_ENVIO_WEBHOOK_MAX_ATTEMPTS` (padrão 5) limita as tentativas de
+   processamento.
 
 A Fase 3 expõe a cotação autenticada em `POST /api/shipping/quotes/` (com
 CSRF, limite de corpo, rate limit por usuário/IP e leitura proprietária em

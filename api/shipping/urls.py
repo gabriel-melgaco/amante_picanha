@@ -1,10 +1,15 @@
 from django.urls import path
 
-from . import quote_views
+from . import quote_views, webhook_views
 
 app_name = "shipping"
 
 urlpatterns = [
+    path(
+        "webhooks/melhor-envio/",
+        webhook_views.MelhorEnvioWebhookView.as_view(),
+        name="melhor_envio_webhook",
+    ),
     path(
         "quotes/",
         quote_views.ShippingQuoteListCreateView.as_view(),
