@@ -388,3 +388,32 @@ e o valor retornados são persistidos em `purchase_price`, o aviso
 - Em produção, garantir saldo na carteira do Melhor Envio antes da primeira
   compra. Em sandbox, observar a instabilidade conhecida da rota de
   carrinho.
+
+## Status de implementação
+
+Implementado em 2026-12-26 na branch `feat/melhor-envio-fulfillment`
+(Tasks 1–10), com cliente, modelos/migrations, serviços de fulfillment,
+webhook assinado + tasks/limpeza, e-mails de postagem/entrega, API/serializer
+administrativo e seção no detalhe do pedido no frontend. A documentação
+operacional, as variáveis de webhook e o roteiro de teste manual estão em
+`deploy/README.md` (seção "Melhor Envio: compra de etiqueta e webhooks") e
+`deploy/.env.example`.
+
+Decisões finais:
+
+- Compra, geração e impressão são sempre ações administrativas explícitas;
+  não há tarefa periódica de compra/cobrança/cancelamento de etiqueta nem
+  emissão de NF-e/DC-e.
+- `cart_uncertain` não é repetido automaticamente e exige conferência manual
+  no painel do Melhor Envio seguida da ação explícita de liberar nova
+  tentativa; `purchase_uncertain`/`generate_uncertain` são resolvidos por
+  `sync` ou webhook.
+- O webhook é cadastrado manualmente pelo operador na Área Dev do mesmo
+  aplicativo que gera etiquetas, na URL pública
+  `https://<host>/api/shipping/webhooks/melhor-envio/`.
+- A validação real contra sandbox/produção permanece manual: o CI usa
+  cliente fake e não há credenciais/saldo. Pré-requisitos: escopos novos +
+  reconexão da conta, documento do remetente (e inscrição estadual quando
+  com NF-e), saldo da carteira em produção, URL pública do webhook acessível
+  e backend de e-mail real; observar a instabilidade conhecida do sandbox em
+  `/api/v2/me/cart`.

@@ -136,13 +136,16 @@ desativado. Para habilitar:
    backend falhar fechado no boot com mensagem sem imprimir segredos. As únicas
    URLs usadas são as fixas de `sandbox` (`https://sandbox.melhorenvio.com.br`)
    e `production` (`https://melhorenvio.com.br`).
-5. Scopes solicitados: somente `users-read`, `shipping-companies` e
-   `shipping-calculate`. Tokens emitidos antes da Fase 3 não recebem o novo
-   scope automaticamente: o painel mostra **Reautorização necessária** e a
-   conta precisa ser reautorizada antes de cotar. `celery-worker` e
-   `celery-beat` precisam estar ativos para renovar tokens antes do vencimento
-   e sincronizar o catálogo; os tokens ficam cifrados no banco e nunca são
-   enviados ao frontend ou aos argumentos das tarefas.
+5. Scopes solicitados: `users-read`, `shipping-companies`,
+   `shipping-calculate`, `cart-write`, `shipping-checkout`,
+   `shipping-generate`, `shipping-print` e `shipping-tracking`. Tokens
+   emitidos antes das novas fases não recebem os novos escopos
+   automaticamente: o painel mostra **Reautorização necessária** e a conta
+   precisa ser reautorizada (botão **Reautorizar**) antes de cotar, comprar
+   frete ou gerar etiqueta. `celery-worker` e `celery-beat` precisam estar
+   ativos para renovar tokens antes do vencimento e sincronizar o catálogo;
+   os tokens ficam cifrados no banco e nunca são enviados ao frontend ou aos
+   argumentos das tarefas.
 6. A administradora com grant explícito acessa `/management/shipping`, clica em
    **Conectar**, autoriza no Melhor Envio e é redirecionada de volta à mesma
    tela. A sincronização cria transportadoras/serviços novos como
@@ -188,6 +191,122 @@ estoque é gravado e o carrinho do Melhor Envio não é usado. A tarefa periódi
 reservas vencidas de forma idempotente. `ORDERS_API_MAX_BODY_BYTES`,
 `ORDERS_OPERATION_LEASE_SECONDS`, `ORDERS_OPERATION_WAIT_SECONDS` e
 `ORDERS_EXPIRY_BATCH_SIZE` são opcionais.
+
+### Melhor Envio: compra de etiqueta e webhooks
+
+No detalhe do pedido administrativo (`/management/orders`), pedidos pagos
+podem ser levados até a etiqueta emitida pelo Melhor Envio: informar
+opcionalmente a chave da NF-e (44 dígitos) e **Adicionar ao carrinho**,
+**Comprar frete** com confirmação explícita do valor, **Gerar etiqueta** e
+**Obter link de impressão**. A compra e a geração **não são automáticas**:
+nenhuma tarefa ou mudança de status paga frete ou gera etiqueta, não há
+cobrança/reembolso automático de etiqueta e não há cancelamento de etiqueta
+nem emissão de NF-e/DC-e pelo sistema. A compra debita o saldo da carteira
+do Melhor Envio e só acontece com `confirm: true` no diálogo de confirmação.
+
+Pré-requisitos manuais:
+
+1. **Escopos e reconexão**: no aplicativo da Área Dev, adicione os escopos
+   `cart-write`, `shipping-checkout`, `shipping-generate`, `shipping-print`
+   e `shipping-tracking` (além dos já usados `users-read`,
+   `shipping-companies` e `shipping-calculate`). Depois reconecte a conta em
+   `/management/shipping`: uma conexão com os escopos antigos aparece como
+   **Reautorização necessária** e bloqueia as ações de envio até clicar em
+   **Reautorizar**.
+2. **Webhook**: em **Integrações > Área Dev**, no mesmo aplicativo que gera
+   as etiquetas, cadastre manualmente a URL pública
+   `https://<host>/api/shipping/webhooks/melhor-envio/` (hostname público da
+   API/site, acessível pelo Melhor Envio). O endpoint é público, sem
+   sessão/CSRF, e exige `X-ME-Signature` (HMAC-SHA256 do corpo bruto com
+   `MELHOR_ENVIO_CLIENT_SECRET`, em base64 ou hexadecimal). O sistema não
+   cadastra o webhook pelo painel. Eventos `order.posted` e `order.delivered`
+   disparam os e-mails "Pedido enviado" e "Pedido entregue"; os demais apenas
+   atualizam o estado do envio.
+3. **Documento do remetente**: na página **Frete**, preencha CPF (11 dígitos)
+   ou CNPJ (14 dígitos) em **CPF/CNPJ**; é obrigatório para criar o envio.
+   Inscrição estadual e CNAE são opcionais. Com NF-e (chave informada por
+   pedido), preencha a inscrição estadual quando aplicável; sem chave, o
+   envio usa declaração de conteúdo (`non_commercial: true`, sem
+   `options.invoice`).
+4. **Saldo**: em produção, garanta saldo suficiente na carteira do Melhor
+   Envio antes da primeira compra; sem saldo o provedor recusa o checkout. O
+   valor confirmado vem do preço salvo ao adicionar ao carrinho; se o valor
+   cobrado divergir, o envio continua liberado para etiqueta com o aviso
+   `price_mismatch` e não há nova compra automática.
+5. **Sandbox**: a rota `/api/v2/me/cart` tem instabilidade conhecida com OAuth
+   no sandbox (pode exigir agência padrão configurada). Os testes
+   automatizados usam cliente fake; a validação real do fluxo completo pode
+   exigir sandbox com a rota operacional ou produção com envio de baixo valor
+   e cancelamento manual no painel do Melhor Envio.
+
+Variáveis da integração (opcionais, com defaults no backend; também em
+`deploy/.env.example`):
+
+- `MELHOR_ENVIO_WEBHOOK_MAX_BODY_BYTES` (`65536`): limite do corpo JSON do
+  webhook.
+- `MELHOR_ENVIO_WEBHOOK_RETENTION_DAYS` (`30`): retenção de eventos
+  processados/ignorados, removidos diariamente por
+  `shipping.tasks.cleanup_melhor_envio_webhook_events` (o beat precisa estar
+  ativo).
+- `MELHOR_ENVIO_WEBHOOK_MAX_ATTEMPTS` (`5`): máximo de tentativas de
+  processamento de um evento pelo worker.
+
+Comportamento de incerteza e volumes:
+
+- Um pedido com múltiplos volumes gera uma chamada de carrinho por volume
+  (transportadoras como Correios, J&T, Loggi, Total Express e iMile não
+  aceitam vários volumes em uma única chamada), com estado agregado no
+  detalhe do pedido.
+- Timeout/erro de rede após enviar o carrinho deixa o envio em
+  `cart_uncertain` e a chamada **não** é repetida automaticamente. Confira o
+  carrinho no painel do Melhor Envio; só depois de confirmar que não há envio
+  criado use **Liberar nova tentativa (confirmei que não há envio no
+  carrinho)**, que arquiva a tentativa e cria outra.
+- `purchase_uncertain` e `generate_uncertain` são resolvidos com **Atualizar
+  status** (`sync`, consulta `/me/shipment/tracking` e também reavalia os
+  e-mails) ou pelo webhook; não repita compra/geração antes de sincronizar.
+  Eventos de postagem/entrega recebidos por `sync` também disparam os e-mails
+  do pedido.
+- Itens do carrinho expiram em 7 dias no Melhor Envio; tentativa cancelada ou
+  expirada pode ser refeita com nova tentativa.
+- O link de impressão usa `mode: "public"` (link público temporário do
+  provedor) e não é persistido no banco. Erros exibidos são códigos
+  sanitizados; a mensagem bruta do provedor não é mostrada.
+
+Comandos de verificação:
+
+```bash
+cd api && python manage.py check && python manage.py makemigrations --check --dry-run && python manage.py test shipping orders --noinput
+cd web && npm test -- --run && npm run lint && npm run build
+git diff --check
+```
+
+Roteiro de teste manual (sandbox, ou produção com envio de baixo valor e
+cancelamento manual no painel do Melhor Envio):
+
+1. Configure o `.env`, reautorize a conta em `/management/shipping`, confira
+   os escopos concedidos na tela e cadastre a URL do webhook no aplicativo.
+2. Na página **Frete**, salve CPF/CNPJ do remetente (e inscrição estadual se
+   for testar com NF-e).
+3. Escolha um pedido pago de teste em `/management/orders`, preencha ou deixe
+   vazia a chave da NF-e e clique em **Adicionar ao carrinho**; confira
+   protocolo, preço e estado `pending`.
+4. Clique em **Comprar frete** e confirme o débito na carteira; verifique o
+   saldo debitado no Melhor Envio e o estado `released`.
+5. Clique em **Gerar etiqueta**; a geração é assíncrona no provedor. Use
+   **Atualizar status** se necessário e depois **Obter link de impressão**.
+6. Aguarde os eventos de postagem/entrega (ou force o ciclo em sandbox) e
+   confira os e-mails "Pedido enviado"/"Pedido entregue"; com webhook
+   cadastrado e HTTPS público ativo, o estado deve atualizar sem clique
+   manual.
+7. Em produção, cancele manualmente a etiqueta/pedido de teste no painel do
+   Melhor Envio; o sistema não cancela etiquetas.
+
+Limitações de verificação manual: o sandbox pode falhar em
+`/api/v2/me/cart`; o webhook só é entregue se a URL pública estiver
+cadastrada e acessível; o fluxo real depende de agência/contrato e saldo da
+conta; e-mails dependem do backend de e-mail configurado (em
+desenvolvimento o backend dummy não envia).
 
 ## Subir a aplicação (primeira instalação ou ensaio)
 
