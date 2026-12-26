@@ -42,6 +42,9 @@ const origin = {
   state: 'SP',
   phone: '(11) 99999-9999',
   email: 'expedicao@example.com',
+  document: '52998224725',
+  state_register: 'ISENTO',
+  economic_activity_code: '4687701',
   version: 0,
   created_at: '2026-12-19T12:00:00+00:00',
   updated_at: '2026-12-19T12:00:00+00:00',
@@ -180,7 +183,7 @@ describe('shipping management API', () => {
     fetchMock.mockResolvedValueOnce(jsonResponse({
       origin: { ...origin, postal_code: '01310100' },
     }))
-    const result = await saveShippingOrigin({
+    const payload = {
       expected_version: 0,
       sender_name: origin.sender_name,
       postal_code: '01310-100',
@@ -192,11 +195,41 @@ describe('shipping management API', () => {
       state: 'sp',
       phone: origin.phone,
       email: origin.email,
-    })
+      document: origin.document,
+      state_register: origin.state_register,
+      economic_activity_code: origin.economic_activity_code,
+    }
+    const result = await saveShippingOrigin(payload)
     expect(result.kind).toBe('ok')
     expect(result.origin.postal_code).toBe('01310100')
     expect(fetchMock.mock.calls[1][0]).toBe(ENDPOINTS.origin)
     expect(fetchMock.mock.calls[1][1].method).toBe('PUT')
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual(payload)
+  })
+
+  it('rejects origin responses without the sender document contract', async () => {
+    for (const field of ['document', 'state_register', 'economic_activity_code']) {
+      const missing = { ...origin }
+      delete missing[field]
+      fetchMock.mockResolvedValueOnce(jsonResponse({ origin: missing }))
+      await expect(fetchShippingOrigin()).resolves.toEqual({
+        kind: 'invalid_response',
+        status: 200,
+      })
+    }
+    for (const overrides of [
+      { document: '123' },
+      { state_register: 'ISEN TO' },
+      { economic_activity_code: 'abc' },
+    ]) {
+      fetchMock.mockResolvedValueOnce(jsonResponse({
+        origin: { ...origin, ...overrides },
+      }))
+      await expect(fetchShippingOrigin()).resolves.toEqual({
+        kind: 'invalid_response',
+        status: 200,
+      })
+    }
   })
 
   it('creates and updates boxes with versioned payloads', async () => {

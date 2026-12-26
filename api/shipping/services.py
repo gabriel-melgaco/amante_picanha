@@ -25,6 +25,9 @@ ORIGIN_FIELDS = frozenset(
         "state",
         "phone",
         "email",
+        "document",
+        "state_register",
+        "economic_activity_code",
     }
 )
 BOX_FIELDS = frozenset(
@@ -43,6 +46,9 @@ DECIMAL_PATTERN = re.compile(r"^(0|[1-9][0-9]*)(?:\.([0-9]+))?$")
 EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 STATE_PATTERN = re.compile(r"^[A-Z]{2}$")
 POSTAL_PATTERN = re.compile(r"^[0-9]{5}-?[0-9]{3}$")
+DOCUMENT_PATTERN = re.compile(r"^(?:[0-9]{11}|[0-9]{14})$")
+STATE_REGISTER_PATTERN = re.compile(r"^[A-Za-z0-9-]{1,30}$")
+ECONOMIC_ACTIVITY_CODE_PATTERN = re.compile(r"^[0-9]{1,16}$")
 MAX_VERSION = 2**31 - 1
 
 
@@ -244,7 +250,12 @@ def _validate_origin_payload(changes):
         raise ShippingValidationError(
             {"non_field_errors": ["Campo desconhecido."]}
         )
-    required = ORIGIN_FIELDS - {"complement"}
+    required = ORIGIN_FIELDS - {
+        "complement",
+        "document",
+        "state_register",
+        "economic_activity_code",
+    }
     missing = required - set(changes)
     if missing:
         raise ShippingValidationError(
@@ -267,7 +278,58 @@ def _validate_origin_payload(changes):
         ),
         "city": _text(changes["city"], "city", maximum=120),
         "phone": _text(changes["phone"], "phone", maximum=32),
+        "document": _text(
+            changes.get("document", ""),
+            "document",
+            maximum=14,
+            required=False,
+        ),
+        "state_register": _text(
+            changes.get("state_register", ""),
+            "state_register",
+            maximum=30,
+            required=False,
+        ),
+        "economic_activity_code": _text(
+            changes.get("economic_activity_code", ""),
+            "economic_activity_code",
+            maximum=16,
+            required=False,
+        ),
     }
+    if clean["document"] and not DOCUMENT_PATTERN.fullmatch(
+        clean["document"]
+    ):
+        raise ShippingValidationError(
+            {
+                "document": [
+                    "Informe CPF (11 dígitos) ou CNPJ (14 dígitos), somente números."
+                ]
+            }
+        )
+    if clean["state_register"] and not STATE_REGISTER_PATTERN.fullmatch(
+        clean["state_register"]
+    ):
+        raise ShippingValidationError(
+            {
+                "state_register": [
+                    "Use letras, números e hífen (até 30 caracteres)."
+                ]
+            }
+        )
+    if (
+        clean["economic_activity_code"]
+        and not ECONOMIC_ACTIVITY_CODE_PATTERN.fullmatch(
+            clean["economic_activity_code"]
+        )
+    ):
+        raise ShippingValidationError(
+            {
+                "economic_activity_code": [
+                    "Informe somente números (até 16 dígitos)."
+                ]
+            }
+        )
     postal = changes["postal_code"]
     if not isinstance(postal, str) or not POSTAL_PATTERN.fullmatch(postal.strip()):
         raise ShippingValidationError(

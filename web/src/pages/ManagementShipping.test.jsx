@@ -63,6 +63,9 @@ const origin = {
   state: 'SP',
   phone: '(11) 99999-9999',
   email: 'expedicao@example.com',
+  document: '52998224725',
+  state_register: 'ISENTO',
+  economic_activity_code: '4687701',
   version: 2,
   created_at: '2026-12-19T12:00:00+00:00',
   updated_at: '2026-12-19T12:00:00+00:00',
@@ -134,7 +137,11 @@ beforeEach(() => {
   })
 })
 
-async function fillOrigin(user) {
+async function fillOrigin(user, {
+  document = '52998224725',
+  stateRegister = '',
+  economicActivityCode = '',
+} = {}) {
   await user.type(screen.getByLabelText('Nome do remetente'), 'Amante da Picanha')
   await user.type(screen.getByLabelText('CEP'), '01310-100')
   await user.type(screen.getByLabelText('Logradouro'), 'Avenida Paulista')
@@ -145,6 +152,18 @@ async function fillOrigin(user) {
   await user.type(screen.getByLabelText('UF'), 'sp')
   await user.type(screen.getByLabelText('Telefone'), '(11) 99999-9999')
   await user.type(screen.getByLabelText('E-mail'), 'expedicao@example.com')
+  if (document) {
+    await user.type(screen.getByLabelText('Documento (CPF/CNPJ)'), document)
+  }
+  if (stateRegister) {
+    await user.type(
+      screen.getByLabelText('Inscrição estadual (opcional)'),
+      stateRegister,
+    )
+  }
+  if (economicActivityCode) {
+    await user.type(screen.getByLabelText('CNAE (opcional)'), economicActivityCode)
+  }
 }
 
 async function fillNewBox(user) {
@@ -212,10 +231,55 @@ describe('ManagementShipping', () => {
       state: 'SP',
       phone: '(11) 99999-9999',
       email: 'expedicao@example.com',
+      document: '52998224725',
+      state_register: '',
+      economic_activity_code: '',
     }))
     expect(await screen.findByText('Origem cadastrada.')).toBeInTheDocument()
     expect(screen.getByLabelText('CEP')).toHaveValue('01310100')
     expect(screen.queryByText('Nenhuma origem cadastrada.')).not.toBeInTheDocument()
+  })
+
+  it('saves sender document and optional registration fields', async () => {
+    saveShippingOrigin.mockResolvedValue(okOrigin({
+      version: 0,
+      document: '12345678901234',
+      state_register: '123456789-0',
+      economic_activity_code: '4687701',
+    }))
+    const user = userEvent.setup()
+    render(<ManagementShipping />)
+    await screen.findByRole('heading', { name: 'Origem' })
+    expect(screen.getByText(/necessário para emitir envio/i)).toBeInTheDocument()
+    await fillOrigin(user, {
+      document: '12345678901234',
+      stateRegister: '123456789-0',
+      economicActivityCode: '4687701',
+    })
+    await user.click(screen.getByRole('button', { name: 'Salvar origem' }))
+
+    await waitFor(() => expect(saveShippingOrigin).toHaveBeenCalledWith(
+      expect.objectContaining({
+        document: '12345678901234',
+        state_register: '123456789-0',
+        economic_activity_code: '4687701',
+      }),
+    ))
+  })
+
+  it('rejects locally invalid document lengths and keeps optional fields blank', async () => {
+    const user = userEvent.setup()
+    render(<ManagementShipping />)
+    await screen.findByRole('heading', { name: 'Origem' })
+    await fillOrigin(user, { document: '123' })
+    expect(screen.getByLabelText('Inscrição estadual (opcional)')).toHaveValue('')
+    expect(screen.getByLabelText('CNAE (opcional)')).toHaveValue('')
+    await user.click(screen.getByRole('button', { name: 'Salvar origem' }))
+
+    expect(await screen.findByText(
+      'Informe CPF (11 dígitos) ou CNPJ (14 dígitos), somente números.',
+    )).toBeInTheDocument()
+    expect(saveShippingOrigin).not.toHaveBeenCalled()
   })
 
   it('updates an existing origin using its current version', async () => {

@@ -34,6 +34,25 @@ const ORIGIN_FIELDS = [
   { name: 'state', label: 'UF', maxLength: 2, required: true, placeholder: 'SP' },
   { name: 'phone', label: 'Telefone', maxLength: 32, required: true },
   { name: 'email', label: 'E-mail', maxLength: 254, required: true, type: 'email' },
+  {
+    name: 'document',
+    label: 'Documento (CPF/CNPJ)',
+    maxLength: 14,
+    required: false,
+    hint: 'Necessário para emitir envio.',
+  },
+  {
+    name: 'state_register',
+    label: 'Inscrição estadual (opcional)',
+    maxLength: 30,
+    required: false,
+  },
+  {
+    name: 'economic_activity_code',
+    label: 'CNAE (opcional)',
+    maxLength: 16,
+    required: false,
+  },
 ]
 
 const MELHOR_ENVIO_CALLBACK_MESSAGES = {
@@ -271,6 +290,23 @@ function validateOrigin(form) {
     }
     if (name === 'email' && value && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(value)) {
       errors.email = 'Informe um e-mail válido.'
+    }
+    if (name === 'document' && value && !/^(?:\d{11}|\d{14})$/.test(value)) {
+      errors.document = 'Informe CPF (11 dígitos) ou CNPJ (14 dígitos), somente números.'
+    }
+    if (
+      name === 'state_register'
+      && value
+      && !/^[A-Za-z0-9-]{1,30}$/.test(value)
+    ) {
+      errors.state_register = 'Use letras, números e hífen (até 30 caracteres).'
+    }
+    if (
+      name === 'economic_activity_code'
+      && value
+      && !/^\d{1,16}$/.test(value)
+    ) {
+      errors.economic_activity_code = 'Informe somente números (até 16 dígitos).'
     }
     payload[name] = name === 'state' ? value.toUpperCase() : value
   }
@@ -1235,6 +1271,7 @@ export default function ManagementShipping({ navigate } = {}) {
                 type={field.type ?? 'text'}
                 inputMode={field.name === 'postal_code' ? 'numeric' : undefined}
                 placeholder={field.placeholder}
+                hint={field.hint}
                 value={originForm[field.name] ?? ''}
                 onChange={event => updateOriginField(field.name, event.target.value)}
                 error={fieldText(originErrors[field.name])}

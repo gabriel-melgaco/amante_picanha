@@ -51,6 +51,11 @@ class ShippingOrigin(SingletonModel):
     state = models.CharField(max_length=2)
     phone = models.CharField(max_length=32)
     email = models.EmailField(max_length=254)
+    document = models.CharField(max_length=14, blank=True, default="")
+    state_register = models.CharField(max_length=30, blank=True, default="")
+    economic_activity_code = models.CharField(
+        max_length=16, blank=True, default=""
+    )
     version = models.PositiveIntegerField(default=0)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)

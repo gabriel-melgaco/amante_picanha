@@ -137,6 +137,74 @@ class ShippingOriginServiceTests(TestCase):
                     )
                 self.assertIn(field, caught.exception.fields)
 
+    def test_origin_document_fields_validate_and_persist(self):
+        origin = save_shipping_origin(
+            origin_payload(
+                document="52998224725",
+                state_register="ISENTO",
+                economic_activity_code="4687701",
+            ),
+            expected_version=0,
+        )
+        self.assertEqual(origin.document, "52998224725")
+        self.assertEqual(origin.state_register, "ISENTO")
+        self.assertEqual(origin.economic_activity_code, "4687701")
+        self.assertEqual(origin.version, 0)
+
+        updated = save_shipping_origin(
+            origin_payload(
+                document="12345678901234",
+                state_register="123456789-0",
+                economic_activity_code="4687701",
+            ),
+            expected_version=0,
+        )
+        self.assertEqual(updated.document, "12345678901234")
+        self.assertEqual(updated.state_register, "123456789-0")
+        self.assertEqual(updated.economic_activity_code, "4687701")
+        self.assertEqual(updated.version, 1)
+
+        for changes, field in (
+            ({"document": "123"}, "document"),
+            ({"document": "5299822472a"}, "document"),
+            ({"state_register": "ISEN TO"}, "state_register"),
+            ({"economic_activity_code": "46877a1"}, "economic_activity_code"),
+        ):
+            with self.subTest(field=field, changes=changes):
+                with self.assertRaises(ShippingValidationError) as caught:
+                    save_shipping_origin(
+                        origin_payload(**changes),
+                        expected_version=1,
+                    )
+                self.assertIn(field, caught.exception.fields)
+
+        cleared = save_shipping_origin(
+            origin_payload(
+                document="",
+                state_register="",
+                economic_activity_code="",
+            ),
+            expected_version=1,
+        )
+        self.assertEqual(cleared.document, "")
+        self.assertEqual(cleared.state_register, "")
+        self.assertEqual(cleared.economic_activity_code, "")
+        self.assertEqual(cleared.version, 2)
+        stored = get_shipping_origin()
+        self.assertEqual(stored.document, "")
+        self.assertEqual(stored.state_register, "")
+        self.assertEqual(stored.economic_activity_code, "")
+
+    def test_origin_less_than_full_contract_still_validates_optional_fields(self):
+        origin = save_shipping_origin(origin_payload(), expected_version=0)
+        self.assertEqual(origin.document, "")
+        self.assertEqual(origin.state_register, "")
+        self.assertEqual(origin.economic_activity_code, "")
+        stored = get_shipping_origin()
+        self.assertEqual(stored.document, "")
+        self.assertEqual(stored.state_register, "")
+        self.assertEqual(stored.economic_activity_code, "")
+
 
 class DispatchBoxServiceTests(TestCase):
     def test_box_create_list_update_deactivate_and_conflict(self):

@@ -39,6 +39,9 @@ const ORIGIN_KEYS = [
   'state',
   'phone',
   'email',
+  'document',
+  'state_register',
+  'economic_activity_code',
   'version',
   'created_at',
   'updated_at',
@@ -64,6 +67,9 @@ const KG_PATTERN = /^(?:0|[1-9]\d{0,4})\.\d{3}$/
 const POSTAL_PATTERN = /^\d{8}$/
 const STATE_PATTERN = /^[A-Z]{2}$/
 const EMAIL_PATTERN = /^[^@\s]+@[^@\s]+\.[^@\s]+$/
+const DOCUMENT_PATTERN = /^(?:\d{11}|\d{14})$/
+const STATE_REGISTER_PATTERN = /^[A-Za-z0-9-]{1,30}$/
+const ECONOMIC_ACTIVITY_CODE_PATTERN = /^\d{1,16}$/
 const MAX_SORT_ORDER = 2147483647
 const MAX_VERSION = 2147483647
 const SCOPE_PATTERN = /^[A-Za-z0-9._-]{1,64}$/
@@ -194,6 +200,18 @@ function validOrigin(origin) {
     && typeof origin.phone === 'string'
     && typeof origin.email === 'string'
     && EMAIL_PATTERN.test(origin.email)
+    && typeof origin.document === 'string'
+    && (origin.document === '' || DOCUMENT_PATTERN.test(origin.document))
+    && typeof origin.state_register === 'string'
+    && (
+      origin.state_register === ''
+      || STATE_REGISTER_PATTERN.test(origin.state_register)
+    )
+    && typeof origin.economic_activity_code === 'string'
+    && (
+      origin.economic_activity_code === ''
+      || ECONOMIC_ACTIVITY_CODE_PATTERN.test(origin.economic_activity_code)
+    )
     && Number.isInteger(origin.version)
     && origin.version >= 0
     && typeof origin.created_at === 'string'

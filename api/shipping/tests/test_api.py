@@ -177,6 +177,77 @@ class ShippingManagementAPITests(APITestCase):
                 self.assertEqual(response.status_code, 400)
                 self.assertIn(field, response.json()["fields"])
 
+    def test_origin_api_returns_and_saves_document_fields(self):
+        self.make_admin()
+        expected_keys = {
+            "id",
+            "sender_name",
+            "postal_code",
+            "street",
+            "number",
+            "complement",
+            "district",
+            "city",
+            "state",
+            "phone",
+            "email",
+            "document",
+            "state_register",
+            "economic_activity_code",
+            "version",
+            "created_at",
+            "updated_at",
+        }
+        created = self.put_json(
+            self.origin_url,
+            {
+                "expected_version": 0,
+                **origin_payload(
+                    document="52998224725",
+                    state_register="ISENTO",
+                    economic_activity_code="4687701",
+                ),
+            },
+        )
+        self.assertEqual(created.status_code, 200)
+        self.assert_private(created)
+        origin = created.json()["origin"]
+        self.assertEqual(set(origin), expected_keys)
+        self.assertEqual(origin["postal_code"], "01310100")
+        self.assertEqual(origin["state"], "SP")
+        self.assertEqual(origin["document"], "52998224725")
+        self.assertEqual(origin["state_register"], "ISENTO")
+        self.assertEqual(origin["economic_activity_code"], "4687701")
+        self.assertEqual(origin["version"], 0)
+
+        legacy = self.put_json(
+            self.origin_url,
+            {"expected_version": 0, **origin_payload()},
+        )
+        self.assertEqual(legacy.status_code, 200)
+        self.assert_private(legacy)
+        legacy_origin = legacy.json()["origin"]
+        self.assertEqual(legacy_origin["version"], 1)
+        self.assertEqual(legacy_origin["document"], "")
+        self.assertEqual(legacy_origin["state_register"], "")
+        self.assertEqual(legacy_origin["economic_activity_code"], "")
+
+        invalid = self.put_json(
+            self.origin_url,
+            {
+                "expected_version": 1,
+                **origin_payload(document="123"),
+            },
+        )
+        self.assertEqual(invalid.status_code, 400)
+        self.assert_private(invalid)
+        self.assertIn("document", invalid.json()["fields"])
+
+        fetched = self.client.get(self.origin_url)
+        self.assertEqual(fetched.status_code, 200)
+        self.assert_private(fetched)
+        self.assertEqual(set(fetched.json()["origin"]), expected_keys)
+
     def test_boxes_create_list_detail_patch_deactivate_and_validation(self):
         self.make_admin()
         listed = self.client.get(self.boxes_url)
