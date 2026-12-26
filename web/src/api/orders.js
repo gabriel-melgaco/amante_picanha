@@ -17,6 +17,24 @@ export const ENDPOINTS = {
   managementCancel: id => (
     `/api/management/orders/${encodeURIComponent(id)}/cancel/`
   ),
+  managementMelhorEnvioCart: id => (
+    `/api/management/orders/${encodeURIComponent(id)}/melhor-envio/cart/`
+  ),
+  managementMelhorEnvioDiscardUncertain: id => (
+    `/api/management/orders/${encodeURIComponent(id)}/melhor-envio/discard-uncertain/`
+  ),
+  managementMelhorEnvioPurchase: id => (
+    `/api/management/orders/${encodeURIComponent(id)}/melhor-envio/purchase/`
+  ),
+  managementMelhorEnvioGenerate: id => (
+    `/api/management/orders/${encodeURIComponent(id)}/melhor-envio/generate/`
+  ),
+  managementMelhorEnvioPrint: id => (
+    `/api/management/orders/${encodeURIComponent(id)}/melhor-envio/print/`
+  ),
+  managementMelhorEnvioSync: id => (
+    `/api/management/orders/${encodeURIComponent(id)}/melhor-envio/sync/`
+  ),
 }
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
@@ -28,6 +46,24 @@ const STATUS_LABELS = {
   paid: 'Pago',
   expired: 'Expirado',
   cancelled: 'Cancelado',
+}
+const SHIPMENT_STATUS_LABELS = {
+  cart_preparing: 'Preparando carrinho',
+  cart_failed: 'Falha no carrinho',
+  cart_uncertain: 'Carrinho incerto',
+  pending: 'Pendente',
+  purchase_uncertain: 'Compra incerta',
+  released: 'Liberado',
+  generate_uncertain: 'Geração incerta',
+  generated: 'Etiqueta gerada',
+  received: 'Recebido',
+  posted: 'Postado',
+  delivered: 'Entregue',
+  cancelled: 'Cancelado',
+  undelivered: 'Não entregue',
+  paused: 'Pausado',
+  suspended: 'Suspenso',
+  expired: 'Expirado',
 }
 const SUMMARY_KEYS = [
   'order_id',
@@ -69,6 +105,38 @@ const DETAIL_KEYS = [
   'packing_algorithm_version',
   'packing_settings_version',
   'timeline',
+]
+export const MANAGEMENT_DETAIL_KEYS = [...DETAIL_KEYS, 'melhor_envio']
+const MELHOR_ENVIO_KEYS = [
+  'version',
+  'attempt',
+  'invoice_key',
+  'price_mismatch',
+  'blocked_code',
+  'can_add_to_cart',
+  'can_purchase',
+  'can_generate',
+  'can_print',
+  'can_sync',
+  'can_discard_uncertain',
+  'shipments',
+]
+const SHIPMENT_KEYS = [
+  'id',
+  'attempt',
+  'volume_index',
+  'status',
+  'status_label',
+  'remote_order_id',
+  'protocol',
+  'cart_price',
+  'purchase_price',
+  'tracking_code',
+  'tracking_url',
+  'last_error_code',
+  'status_changed_at',
+  'created_at',
+  'updated_at',
 ]
 const BUYER_KEYS = [
   'person_type',
@@ -170,11 +238,32 @@ const ERROR_KINDS = {
   melhor_envio_reauthorization_required: 'reauthorization_required',
   melhor_envio_provider_timeout: 'provider_timeout',
   melhor_envio_provider_unavailable: 'provider_unavailable',
+  melhor_envio_provider_network: 'provider_network',
   melhor_envio_invalid_response: 'provider_invalid_response',
   melhor_envio_rate_limited: 'rate_limited',
   melhor_envio_disabled: 'disabled',
   melhor_envio_not_configured: 'not_configured',
   melhor_envio_not_connected: 'not_connected',
+  melhor_envio_already_connected: 'already_connected',
+  melhor_envio_oauth_state_invalid: 'oauth_state_invalid',
+  melhor_envio_oauth_denied: 'oauth_denied',
+  melhor_envio_version_conflict: 'version_conflict',
+  melhor_envio_service_not_found: 'service_not_found',
+  melhor_envio_service_unavailable: 'service_unavailable',
+  melhor_envio_order_not_paid: 'order_not_paid',
+  melhor_envio_origin_incomplete: 'origin_incomplete',
+  melhor_envio_state_register_required: 'state_register_required',
+  melhor_envio_cart_already_exists: 'cart_already_exists',
+  melhor_envio_cart_uncertain: 'cart_uncertain',
+  melhor_envio_cart_not_found: 'cart_not_found',
+  melhor_envio_volume_mapping_unavailable: 'volume_mapping_unavailable',
+  melhor_envio_purchase_not_ready: 'purchase_not_ready',
+  melhor_envio_purchase_uncertain: 'purchase_uncertain',
+  melhor_envio_generate_not_ready: 'generate_not_ready',
+  melhor_envio_generate_uncertain: 'generate_uncertain',
+  melhor_envio_generate_failed: 'generate_failed',
+  melhor_envio_print_not_ready: 'print_not_ready',
+  melhor_envio_status_invalid: 'status_invalid',
   profile_required: 'profile_required',
   profile_incomplete: 'profile_incomplete',
   address_incomplete: 'address_incomplete',
@@ -510,8 +599,107 @@ function validTimeline(timeline, status) {
   return timeline.length === 2 && timeline[1].type === expected
 }
 
-export function validOrderDetail(order) {
-  if (!validCommonOrder(order, DETAIL_KEYS)) return false
+function validSafeUrl(value, maximum) {
+  if (
+    typeof value !== 'string'
+    || value.length === 0
+    || value.length > maximum
+    || /\s/.test(value)
+    || CONTROL_PATTERN.test(value)
+  ) {
+    return false
+  }
+  try {
+    const parsed = new URL(value)
+    return Boolean(
+      ['http:', 'https:'].includes(parsed.protocol)
+      && parsed.hostname
+      && !parsed.username
+      && !parsed.password,
+    )
+  } catch {
+    return false
+  }
+}
+
+function validPrintUrl(value) {
+  if (!validSafeUrl(value, 2000)) return false
+  const hostname = new URL(value).hostname
+  return hostname === 'melhorenvio.com.br'
+    || hostname === 'sandbox.melhorenvio.com.br'
+}
+
+function validMelhorEnvioShipment(shipment) {
+  if (!hasExactKeys(shipment, SHIPMENT_KEYS)) return false
+  return Boolean(
+    typeof shipment.id === 'string'
+    && UUID_PATTERN.test(shipment.id)
+    && Number.isSafeInteger(shipment.attempt)
+    && shipment.attempt >= 1
+    && Number.isSafeInteger(shipment.volume_index)
+    && shipment.volume_index >= 0
+    && Object.hasOwn(SHIPMENT_STATUS_LABELS, shipment.status)
+    && SHIPMENT_STATUS_LABELS[shipment.status] === shipment.status_label
+    && validText(shipment.remote_order_id, 64)
+    && validText(shipment.protocol, 64)
+    && (
+      shipment.cart_price === null
+      || moneyCents(shipment.cart_price) !== null
+    )
+    && (
+      shipment.purchase_price === null
+      || moneyCents(shipment.purchase_price) !== null
+    )
+    && validText(shipment.tracking_code, 128)
+    && (
+      shipment.tracking_url === null
+      || validSafeUrl(shipment.tracking_url, 500)
+    )
+    && validText(shipment.last_error_code, 64)
+    && validNullableTimestamp(shipment.status_changed_at)
+    && validTimestamp(shipment.created_at)
+    && validTimestamp(shipment.updated_at)
+  )
+}
+
+export function validOrderMelhorEnvio(value) {
+  if (
+    !hasExactKeys(value, MELHOR_ENVIO_KEYS)
+    || !Number.isSafeInteger(value.version)
+    || value.version < 0
+    || !Number.isSafeInteger(value.attempt)
+    || value.attempt < 1
+    || typeof value.invoice_key !== 'string'
+    || !(value.invoice_key === '' || /^[0-9]{44}$/.test(value.invoice_key))
+    || typeof value.price_mismatch !== 'boolean'
+    || !validText(value.blocked_code, 64)
+    || ![
+      'can_add_to_cart',
+      'can_purchase',
+      'can_generate',
+      'can_print',
+      'can_sync',
+      'can_discard_uncertain',
+    ].every(key => typeof value[key] === 'boolean')
+    || !Array.isArray(value.shipments)
+  ) {
+    return false
+  }
+  const volumes = new Set()
+  return value.shipments.every(shipment => {
+    if (
+      !validMelhorEnvioShipment(shipment)
+      || shipment.attempt !== value.attempt
+      || volumes.has(shipment.volume_index)
+    ) {
+      return false
+    }
+    volumes.add(shipment.volume_index)
+    return true
+  })
+}
+
+function validOrderDetailFields(order) {
   if (
     !validTimestamp(order.updated_at)
     || !validTimestamp(order.effective_expires_at)
@@ -560,6 +748,21 @@ export function validOrderDetail(order) {
     return false
   }
   return Boolean(subtotal >= 0 && shipping >= 0)
+}
+
+export function validOrderDetail(order) {
+  return Boolean(
+    validCommonOrder(order, DETAIL_KEYS)
+    && validOrderDetailFields(order),
+  )
+}
+
+export function validManagedOrderDetail(order) {
+  return Boolean(
+    validCommonOrder(order, MANAGEMENT_DETAIL_KEYS)
+    && validOrderMelhorEnvio(order.melhor_envio)
+    && validOrderDetailFields(order),
+  )
 }
 
 function codeOf(data) {
@@ -665,8 +868,8 @@ function writeFailure(result) {
   return result.kind ? result : failure(result)
 }
 
-function parseDetailResponse(result) {
-  if (!hasExactKeys(result.data, ['order']) || !validOrderDetail(result.data.order)) {
+function parseDetailResponse(result, validator = validOrderDetail) {
+  if (!hasExactKeys(result.data, ['order']) || !validator(result.data.order)) {
     return null
   }
   return result.data.order
@@ -820,7 +1023,7 @@ export async function fetchManagedOrders({
 export async function fetchManagedOrder(id, { signal } = {}) {
   const result = await requestJson(ENDPOINTS.managementOrder(id), { signal })
   if (!result.ok) return failure(result)
-  const order = parseDetailResponse(result)
+  const order = parseDetailResponse(result, validManagedOrderDetail)
   if (!order) return { kind: 'invalid_response', status: result.status }
   return { kind: 'ok', status: result.status, order }
 }
@@ -833,9 +1036,81 @@ export async function cancelManagedOrder(id, { signal } = {}) {
     { signal },
   )
   if (result.ok) {
-    const order = parseDetailResponse(result)
+    const order = parseDetailResponse(result, validManagedOrderDetail)
     if (!order) return { kind: 'invalid_response', status: result.status }
     return { kind: 'ok', status: result.status, order }
   }
   return writeFailure(result)
+}
+
+async function managementOrderAction(path, body, { signal } = {}) {
+  const result = await mutate(path, 'POST', body, { signal })
+  if (result.ok) {
+    const order = parseDetailResponse(result, validManagedOrderDetail)
+    if (!order) return { kind: 'invalid_response', status: result.status }
+    return { kind: 'ok', status: result.status, order }
+  }
+  return writeFailure(result)
+}
+
+export function addManagedOrderToMelhorEnvioCart(
+  id,
+  { invoiceKey = '', signal } = {},
+) {
+  return managementOrderAction(
+    ENDPOINTS.managementMelhorEnvioCart(id),
+    { invoice_key: invoiceKey },
+    { signal },
+  )
+}
+
+export function discardManagedOrderMelhorEnvioUncertain(id, { signal } = {}) {
+  return managementOrderAction(
+    ENDPOINTS.managementMelhorEnvioDiscardUncertain(id),
+    { confirm: true },
+    { signal },
+  )
+}
+
+export function purchaseManagedOrderMelhorEnvio(id, { signal } = {}) {
+  return managementOrderAction(
+    ENDPOINTS.managementMelhorEnvioPurchase(id),
+    { confirm: true },
+    { signal },
+  )
+}
+
+export function generateManagedOrderMelhorEnvioLabel(id, { signal } = {}) {
+  return managementOrderAction(
+    ENDPOINTS.managementMelhorEnvioGenerate(id),
+    {},
+    { signal },
+  )
+}
+
+export async function printManagedOrderMelhorEnvioLabel(id, { signal } = {}) {
+  const result = await mutate(
+    ENDPOINTS.managementMelhorEnvioPrint(id),
+    'POST',
+    {},
+    { signal },
+  )
+  if (result.ok) {
+    if (
+      !hasExactKeys(result.data, ['url'])
+      || !validPrintUrl(result.data.url)
+    ) {
+      return { kind: 'invalid_response', status: result.status }
+    }
+    return { kind: 'ok', status: result.status, url: result.data.url }
+  }
+  return writeFailure(result)
+}
+
+export function syncManagedOrderMelhorEnvio(id, { signal } = {}) {
+  return managementOrderAction(
+    ENDPOINTS.managementMelhorEnvioSync(id),
+    {},
+    { signal },
+  )
 }

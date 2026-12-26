@@ -1,14 +1,22 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetAuthApiForTests } from './accounts.js'
 import {
+  addManagedOrderToMelhorEnvioCart,
   cancelManagedOrder,
   cancelOrder,
   createOrder,
+  discardManagedOrderMelhorEnvioUncertain,
   fetchManagedOrder,
   fetchManagedOrders,
   fetchOrder,
   fetchOrders,
+  generateManagedOrderMelhorEnvioLabel,
+  printManagedOrderMelhorEnvioLabel,
+  purchaseManagedOrderMelhorEnvio,
+  syncManagedOrderMelhorEnvio,
+  validManagedOrderDetail,
   validOrderDetail,
+  validOrderMelhorEnvio,
   validOrderSummary,
 } from './orders.js'
 
@@ -161,6 +169,55 @@ const CANCELLED = {
   timeline: [
     ...DETAIL.timeline,
     { type: 'cancelled', at: DETAIL.created_at },
+  ],
+}
+
+const MELHOR_ENVIO_SHIPMENT = {
+  id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+  attempt: 1,
+  volume_index: 0,
+  status: 'pending',
+  status_label: 'Pendente',
+  remote_order_id: 'ME-API-1',
+  protocol: 'PROTO-API-1',
+  cart_price: '20.00',
+  purchase_price: null,
+  tracking_code: '',
+  tracking_url: null,
+  last_error_code: '',
+  status_changed_at: null,
+  created_at: DETAIL.created_at,
+  updated_at: DETAIL.created_at,
+}
+
+const MELHOR_ENVIO = {
+  version: 2,
+  attempt: 1,
+  invoice_key: '',
+  price_mismatch: false,
+  blocked_code: '',
+  can_add_to_cart: false,
+  can_purchase: true,
+  can_generate: false,
+  can_print: false,
+  can_sync: true,
+  can_discard_uncertain: false,
+  shipments: [MELHOR_ENVIO_SHIPMENT],
+}
+
+const MANAGED_DETAIL = {
+  ...DETAIL,
+  melhor_envio: MELHOR_ENVIO,
+}
+
+const MANAGED_CANCELLED = {
+  ...MANAGED_DETAIL,
+  status: 'cancelled',
+  status_label: 'Cancelado',
+  cancelled_at: MANAGED_DETAIL.created_at,
+  timeline: [
+    ...MANAGED_DETAIL.timeline,
+    { type: 'cancelled', at: MANAGED_DETAIL.created_at },
   ],
 }
 
@@ -415,8 +472,8 @@ describe('orders API contracts', () => {
   it('calls admin list with filters and admin detail/cancel', async () => {
     const fetchMock = mockFetch(
       jsonResponse({ count: 0, page: 1, page_size: 20, pages: 0, results: [] }),
-      jsonResponse({ order: DETAIL }),
-      jsonResponse({ order: CANCELLED }),
+      jsonResponse({ order: MANAGED_DETAIL }),
+      jsonResponse({ order: MANAGED_CANCELLED }),
     )
     const list = await fetchManagedOrders({
       page: 2,
@@ -433,7 +490,7 @@ describe('orders API contracts', () => {
     expect(url).toContain('created_from=2026-12-01')
     expect(url).toContain('created_to=2026-12-21')
 
-    expect((await fetchManagedOrder(ORDER_ID)).order).toEqual(DETAIL)
+    expect((await fetchManagedOrder(ORDER_ID)).order).toEqual(MANAGED_DETAIL)
     expect(fetchMock.mock.calls[1][0]).toBe(
       `/api/management/orders/${ORDER_ID}/`,
     )
@@ -441,5 +498,276 @@ describe('orders API contracts', () => {
     expect(fetchMock.mock.calls.at(-1)[0]).toBe(
       `/api/management/orders/${ORDER_ID}/cancel/`,
     )
+  })
+
+  it('validates melhor_envio summary and shipments strictly', () => {
+    expect(validOrderMelhorEnvio(MELHOR_ENVIO)).toBe(true)
+    expect(validManagedOrderDetail(MANAGED_DETAIL)).toBe(true)
+    expect(validManagedOrderDetail(DETAIL)).toBe(false)
+    expect(validOrderDetail(DETAIL)).toBe(true)
+    expect(validOrderDetail(MANAGED_DETAIL)).toBe(false)
+
+    const withSummary = patch => validOrderMelhorEnvio({
+      ...MELHOR_ENVIO,
+      ...patch,
+    })
+    expect(withSummary({ extra: true })).toBe(false)
+    const { can_sync: unusedCanSync, ...missingField } = MELHOR_ENVIO
+    void unusedCanSync
+    expect(validOrderMelhorEnvio(missingField)).toBe(false)
+    expect(withSummary({ price_mismatch: 'false' })).toBe(false)
+    expect(withSummary({ can_print: 1 })).toBe(false)
+    expect(withSummary({ version: -1 })).toBe(false)
+    expect(withSummary({ attempt: 0 })).toBe(false)
+    expect(withSummary({ invoice_key: 'abc' })).toBe(false)
+    expect(withSummary({
+      invoice_key: '1'.repeat(44),
+    })).toBe(true)
+    expect(withSummary({ blocked_code: 'x'.repeat(65) })).toBe(false)
+    expect(withSummary({ shipments: 'none' })).toBe(false)
+
+    const withShipment = patch => validOrderMelhorEnvio({
+      ...MELHOR_ENVIO,
+      shipments: [{ ...MELHOR_ENVIO_SHIPMENT, ...patch }],
+    })
+    expect(withShipment({ extra: true })).toBe(false)
+    const {
+      tracking_code: unusedTrackingCode,
+      ...missingShipmentField
+    } = MELHOR_ENVIO_SHIPMENT
+    void unusedTrackingCode
+    expect(validOrderMelhorEnvio({
+      ...MELHOR_ENVIO,
+      shipments: [missingShipmentField],
+    })).toBe(false)
+    expect(withShipment({ id: 'not-a-uuid' })).toBe(false)
+    expect(withShipment({ status: 'unknown' })).toBe(false)
+    expect(withShipment({ status_label: 'Outro' })).toBe(false)
+    expect(withShipment({ attempt: 2 })).toBe(false)
+    expect(withShipment({ volume_index: -1 })).toBe(false)
+    expect(withShipment({ cart_price: '20.0' })).toBe(false)
+    expect(withShipment({ purchase_price: '-1.00' })).toBe(false)
+    expect(withShipment({ purchase_price: '21.50' })).toBe(true)
+    expect(withShipment({ tracking_url: 'javascript:alert(1)' })).toBe(false)
+    expect(withShipment({
+      tracking_url: 'https://user:pass@example.com/x',
+    })).toBe(false)
+    expect(withShipment({ tracking_url: 'ftp://example.com/x' })).toBe(false)
+    expect(withShipment({
+      tracking_url: 'https://rastreio.example.com/AB123BR',
+    })).toBe(true)
+    expect(withShipment({
+      status: 'delivered',
+      status_label: 'Entregue',
+    })).toBe(true)
+    expect(withShipment({ created_at: 'not-a-date' })).toBe(false)
+    expect(withShipment({ updated_at: '2026-12-21 22:00:00' })).toBe(false)
+    expect(withShipment({ status_changed_at: 'invalid' })).toBe(false)
+    expect(withShipment({
+      status_changed_at: MELHOR_ENVIO_SHIPMENT.created_at,
+    })).toBe(true)
+    expect(withShipment({ remote_order_id: null })).toBe(false)
+    expect(withShipment({ remote_order_id: '' })).toBe(true)
+    expect(validOrderMelhorEnvio({
+      ...MELHOR_ENVIO,
+      shipments: [
+        MELHOR_ENVIO_SHIPMENT,
+        {
+          ...MELHOR_ENVIO_SHIPMENT,
+          id: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+          volume_index: 0,
+        },
+      ],
+    })).toBe(false)
+  })
+
+  it('posts management shipment actions with CSRF and parses updated order', async () => {
+    const invoiceKey = '1'.repeat(44)
+    const cases = [
+      [
+        'cart default',
+        () => addManagedOrderToMelhorEnvioCart(ORDER_ID),
+        `/api/management/orders/${ORDER_ID}/melhor-envio/cart/`,
+        { invoice_key: '' },
+        jsonResponse({ order: MANAGED_DETAIL }),
+        result => expect(result).toEqual({
+          kind: 'ok',
+          status: 200,
+          order: MANAGED_DETAIL,
+        }),
+      ],
+      [
+        'cart invoice',
+        () => addManagedOrderToMelhorEnvioCart(ORDER_ID, { invoiceKey }),
+        `/api/management/orders/${ORDER_ID}/melhor-envio/cart/`,
+        { invoice_key: invoiceKey },
+        jsonResponse({ order: MANAGED_DETAIL }),
+        result => expect(result.order).toEqual(MANAGED_DETAIL),
+      ],
+      [
+        'discard',
+        () => discardManagedOrderMelhorEnvioUncertain(ORDER_ID),
+        `/api/management/orders/${ORDER_ID}/melhor-envio/discard-uncertain/`,
+        { confirm: true },
+        jsonResponse({ order: MANAGED_DETAIL }),
+        result => expect(result.kind).toBe('ok'),
+      ],
+      [
+        'purchase',
+        () => purchaseManagedOrderMelhorEnvio(ORDER_ID),
+        `/api/management/orders/${ORDER_ID}/melhor-envio/purchase/`,
+        { confirm: true },
+        jsonResponse({ order: MANAGED_DETAIL }),
+        result => expect(result.kind).toBe('ok'),
+      ],
+      [
+        'generate',
+        () => generateManagedOrderMelhorEnvioLabel(ORDER_ID),
+        `/api/management/orders/${ORDER_ID}/melhor-envio/generate/`,
+        {},
+        jsonResponse({ order: MANAGED_DETAIL }),
+        result => expect(result.kind).toBe('ok'),
+      ],
+      [
+        'sync',
+        () => syncManagedOrderMelhorEnvio(ORDER_ID),
+        `/api/management/orders/${ORDER_ID}/melhor-envio/sync/`,
+        {},
+        jsonResponse({ order: MANAGED_DETAIL }),
+        result => expect(result.kind).toBe('ok'),
+      ],
+      [
+        'print',
+        () => printManagedOrderMelhorEnvioLabel(ORDER_ID),
+        `/api/management/orders/${ORDER_ID}/melhor-envio/print/`,
+        {},
+        jsonResponse({
+          url: 'https://sandbox.melhorenvio.com.br/etiqueta/abc',
+        }),
+        result => expect(result).toEqual({
+          kind: 'ok',
+          status: 200,
+          url: 'https://sandbox.melhorenvio.com.br/etiqueta/abc',
+        }),
+      ],
+    ]
+    for (const [name, call, expectedUrl, expectedBody, response, check] of cases) {
+      resetAuthApiForTests()
+      const fetchMock = mockFetch(response)
+      const result = await call()
+      check(result)
+      const [csrfUrl] = fetchMock.mock.calls[0]
+      expect(csrfUrl, name).toBe('/api/accounts/csrf/')
+      const [url, options] = fetchMock.mock.calls.at(-1)
+      expect(url, name).toBe(expectedUrl)
+      expect(options.method, name).toBe('POST')
+      expect(options.headers['X-CSRFToken'], name).toBe('csrf-token')
+      expect(options.headers['Content-Type'], name).toBe('application/json')
+      expect(JSON.parse(options.body), name).toEqual(expectedBody)
+    }
+  })
+
+  it('rejects malformed shipment action responses as invalid_response', async () => {
+    const invalidOrders = [
+      jsonResponse({ order: DETAIL }),
+      jsonResponse({ order: { ...MANAGED_DETAIL, extra: true } }),
+      jsonResponse({ order: MANAGED_DETAIL, extra: true }),
+      jsonResponse({}),
+    ]
+    const orderCalls = [
+      () => addManagedOrderToMelhorEnvioCart(ORDER_ID),
+      () => discardManagedOrderMelhorEnvioUncertain(ORDER_ID),
+      () => purchaseManagedOrderMelhorEnvio(ORDER_ID),
+      () => generateManagedOrderMelhorEnvioLabel(ORDER_ID),
+      () => syncManagedOrderMelhorEnvio(ORDER_ID),
+    ]
+    for (const call of orderCalls) {
+      for (const response of invalidOrders) {
+        resetAuthApiForTests()
+        mockFetch(jsonResponse(await response.json(), response.status))
+        expect(await call()).toEqual({
+          kind: 'invalid_response',
+          status: 200,
+        })
+      }
+    }
+
+    const invalidPrintBodies = [
+      {},
+      { url: 'javascript:alert(1)' },
+      { url: 'https://evil.example/etiqueta/abc' },
+      { url: 'https://user:pass@sandbox.melhorenvio.com.br/etiqueta/abc' },
+      { url: 'https://sandbox.melhorenvio.com.br/etiqueta/abc', extra: true },
+      { url: 123 },
+    ]
+    for (const body of invalidPrintBodies) {
+      resetAuthApiForTests()
+      mockFetch(jsonResponse(body))
+      expect(await printManagedOrderMelhorEnvioLabel(ORDER_ID)).toEqual({
+        kind: 'invalid_response',
+        status: 200,
+      })
+    }
+  })
+
+  it('maps shipment action failures like admin cancel', async () => {
+    const cases = [
+      [jsonResponse({ code: 'authentication_required' }, 401), 'anonymous'],
+      [jsonResponse({ code: 'csrf_failed' }, 403), 'csrf'],
+      [jsonResponse({ code: 'admin_access_denied' }, 403), 'denied'],
+      [jsonResponse({ code: 'payment_review_required' }, 409), 'review_required'],
+      [jsonResponse({ code: 'melhor_envio_reauthorization_required' }, 409), 'reauthorization_required'],
+      [jsonResponse({ code: 'melhor_envio_order_not_paid' }, 409), 'order_not_paid'],
+      [jsonResponse({ code: 'melhor_envio_origin_incomplete' }, 409), 'origin_incomplete'],
+      [jsonResponse({ code: 'melhor_envio_cart_uncertain' }, 409), 'cart_uncertain'],
+      [jsonResponse({ code: 'melhor_envio_purchase_uncertain' }, 409), 'purchase_uncertain'],
+      [jsonResponse({ code: 'melhor_envio_generate_uncertain' }, 409), 'generate_uncertain'],
+      [jsonResponse({ code: 'melhor_envio_print_not_ready' }, 409), 'print_not_ready'],
+      [jsonResponse({
+        code: 'validation_error',
+        detail: 'Dados inválidos.',
+        fields: { invoice_key: ['Informe uma chave de NF-e com 44 dígitos.'] },
+      }, 400), 'validation'],
+      [jsonResponse({ code: 'order_operation_in_progress', retry_after: 3 }, 409), 'operation_in_progress'],
+      [jsonResponse({ code: 'melhor_envio_provider_timeout' }, 504), 'provider_timeout'],
+    ]
+    for (const [response, kind] of cases) {
+      resetAuthApiForTests()
+      mockFetch(response)
+      const result = await addManagedOrderToMelhorEnvioCart(ORDER_ID)
+      expect(result.kind, JSON.stringify(response)).toBe(kind)
+      expect(result.detail).toBeDefined()
+      expect(result.code).toBeTruthy()
+    }
+
+    resetAuthApiForTests()
+    mockFetch(jsonResponse({
+      code: 'validation_error',
+      detail: 'Dados inválidos.',
+      fields: { invoice_key: ['bad'] },
+    }, 400))
+    const validation = await addManagedOrderToMelhorEnvioCart(ORDER_ID)
+    expect(validation.fields).toEqual({ invoice_key: ['bad'] })
+
+    resetAuthApiForTests()
+    mockFetch(jsonResponse({ code: 'order_operation_in_progress', retry_after: 3 }, 409))
+    expect((await syncManagedOrderMelhorEnvio(ORDER_ID)).retryAfter).toBe(3)
+
+    resetAuthApiForTests()
+    mockFetch(jsonResponse({ code: 'melhor_envio_cart_uncertain' }, 409))
+    const uncertain = await discardManagedOrderMelhorEnvioUncertain(ORDER_ID)
+    expect(uncertain).toMatchObject({
+      kind: 'cart_uncertain',
+      status: 409,
+      code: 'melhor_envio_cart_uncertain',
+    })
+
+    resetAuthApiForTests()
+    mockFetch(jsonResponse({ code: 'melhor_envio_print_not_ready' }, 409))
+    const printFailure = await printManagedOrderMelhorEnvioLabel(ORDER_ID)
+    expect(printFailure).toMatchObject({
+      kind: 'print_not_ready',
+      code: 'melhor_envio_print_not_ready',
+    })
   })
 })
