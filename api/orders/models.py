@@ -527,6 +527,8 @@ class OrderEmailNotification(models.Model):
     class Kind(models.TextChoices):
         CREATED = "order_created", "Pedido criado"
         PAID = "order_paid", "Pagamento confirmado"
+        POSTED = "order_posted", "Pedido postado"
+        DELIVERED = "order_delivered", "Pedido entregue"
 
     class Status(models.TextChoices):
         PENDING = "pending", "Pendente"
@@ -556,7 +558,14 @@ class OrderEmailNotification(models.Model):
                 name="orders_email_order_kind_once",
             ),
             models.CheckConstraint(
-                condition=Q(kind__in=("order_created", "order_paid")),
+                condition=Q(
+                    kind__in=(
+                        "order_created",
+                        "order_paid",
+                        "order_posted",
+                        "order_delivered",
+                    )
+                ),
                 name="orders_email_kind_valid",
             ),
             models.CheckConstraint(

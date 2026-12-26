@@ -321,6 +321,22 @@ class OrderEmailDeliveryTests(OrderAPITestBase):
                     order=order, kind=OrderEmailNotification.Kind.CREATED
                 )
 
+    def test_posted_and_delivered_kinds_accepted_and_invalid_rejected(self):
+        order = self.make_stored_order()
+        posted = OrderEmailNotification.objects.create(
+            order=order, kind=OrderEmailNotification.Kind.POSTED
+        )
+        delivered = OrderEmailNotification.objects.create(
+            order=order, kind=OrderEmailNotification.Kind.DELIVERED
+        )
+        self.assertEqual(posted.kind, "order_posted")
+        self.assertEqual(delivered.kind, "order_delivered")
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                OrderEmailNotification.objects.create(
+                    order=order, kind="order_invalid"
+                )
+
     def test_delivery_failure_is_recorded_and_bounded(self):
         order = self.make_stored_order()
         notification = OrderEmailNotification.objects.create(

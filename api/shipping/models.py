@@ -389,3 +389,200 @@ class ShippingQuoteOption(models.Model):
 
     def __str__(self):
         return f"Shipping quote option {self.pk}"
+
+
+class MelhorEnvioShipment(models.Model):
+    class Environment(models.TextChoices):
+        SANDBOX = "sandbox", "Sandbox"
+        PRODUCTION = "production", "Produção"
+
+    class Status(models.TextChoices):
+        CART_PREPARING = "cart_preparing", "Preparando carrinho"
+        CART_FAILED = "cart_failed", "Falha no carrinho"
+        CART_UNCERTAIN = "cart_uncertain", "Carrinho incerto"
+        PENDING = "pending", "Pendente"
+        PURCHASE_UNCERTAIN = "purchase_uncertain", "Compra incerta"
+        RELEASED = "released", "Liberado"
+        GENERATE_UNCERTAIN = "generate_uncertain", "Geração incerta"
+        GENERATED = "generated", "Etiqueta gerada"
+        RECEIVED = "received", "Recebido"
+        POSTED = "posted", "Postado"
+        DELIVERED = "delivered", "Entregue"
+        CANCELLED = "cancelled", "Cancelado"
+        UNDELIVERED = "undelivered", "Não entregue"
+        PAUSED = "paused", "Pausado"
+        SUSPENDED = "suspended", "Suspenso"
+        EXPIRED = "expired", "Expirado"
+
+    id = models.UUIDField(
+        primary_key=True, default=uuid.uuid4, editable=False
+    )
+    order = models.ForeignKey(
+        "orders.Order",
+        on_delete=models.PROTECT,
+        related_name="melhor_envio_shipments",
+    )
+    environment = models.CharField(
+        max_length=16,
+        choices=Environment.choices,
+        default=Environment.SANDBOX,
+    )
+    attempt = models.PositiveIntegerField()
+    volume_index = models.PositiveIntegerField()
+    invoice_key = models.CharField(max_length=44, blank=True, default="")
+    status = models.CharField(
+        max_length=32,
+        choices=Status.choices,
+        default=Status.CART_PREPARING,
+    )
+    remote_order_id = models.CharField(
+        max_length=64, null=True, blank=True, unique=True
+    )
+    protocol = models.CharField(max_length=64, blank=True, default="")
+    cart_price = models.DecimalField(
+        max_digits=12, decimal_places=2, null=True, blank=True
+    )
+    purchase_price = models.DecimalField(
+        max_digits=12, decimal_places=2, null=True, blank=True
+    )
+    tracking_code = models.CharField(max_length=128, blank=True, default="")
+    tracking_url = models.CharField(max_length=500, blank=True, default="")
+    last_error_code = models.CharField(max_length=64, blank=True, default="")
+    last_error_at = models.DateTimeField(null=True, blank=True)
+    status_changed_at = models.DateTimeField(null=True, blank=True)
+    lease_expires_at = models.DateTimeField(
+        null=True, blank=True, db_index=True
+    )
+    cart_requested_at = models.DateTimeField(null=True, blank=True)
+    paid_at = models.DateTimeField(null=True, blank=True)
+    generated_at = models.DateTimeField(null=True, blank=True)
+    posted_at = models.DateTimeField(null=True, blank=True)
+    delivered_at = models.DateTimeField(null=True, blank=True)
+    cancelled_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    version = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        ordering = ("order_id", "attempt", "volume_index")
+        constraints = [
+            models.UniqueConstraint(
+                fields=("order", "attempt", "volume_index"),
+                name="melhor_envio_shipment_order_attempt_volume_once",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(
+                    status__in=[
+                        "cart_preparing",
+                        "cart_failed",
+                        "cart_uncertain",
+                        "pending",
+                        "purchase_uncertain",
+                        "released",
+                        "generate_uncertain",
+                        "generated",
+                        "received",
+                        "posted",
+                        "delivered",
+                        "cancelled",
+                        "undelivered",
+                        "paused",
+                        "suspended",
+                        "expired",
+                    ]
+                ),
+                name="melhor_envio_shipment_status_valid",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(attempt__gte=1),
+                name="melhor_envio_shipment_attempt_positive",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(volume_index__gte=0),
+                name="melhor_envio_shipment_volume_nonnegative",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(cart_price__gte=0),
+                name="melhor_envio_shipment_cart_price_nonnegative",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(purchase_price__gte=0),
+                name="melhor_envio_shipment_purchase_price_nonnegative",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(remote_order_id__isnull=True)
+                    | ~models.Q(remote_order_id="")
+                ),
+                name="melhor_envio_shipment_remote_order_nonempty",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=("order", "attempt"),
+                name="me_shipment_order_attempt",
+            ),
+            models.Index(
+                fields=("status", "updated_at"),
+                name="me_shipment_status_updated",
+            ),
+        ]
+
+    def __str__(self):
+        return (
+            f"Melhor Envio shipment {self.pk} for order {self.order_id} "
+            f"({self.status})"
+        )
+
+
+class MelhorEnvioWebhookEvent(models.Model):
+    class ProcessingStatus(models.TextChoices):
+        RECEIVED = "received", "Recebido"
+        PROCESSING = "processing", "Processando"
+        PROCESSED = "processed", "Processado"
+        IGNORED = "ignored", "Ignorado"
+        FAILED = "failed", "Falhou"
+
+    id = models.UUIDField(
+        primary_key=True, default=uuid.uuid4, editable=False
+    )
+    dedupe_key = models.CharField(max_length=64, unique=True)
+    event = models.CharField(max_length=64)
+    remote_order_id = models.CharField(max_length=64, blank=True, default="")
+    status = models.CharField(max_length=32, blank=True, default="")
+    payload = models.JSONField(default=dict)
+    processing_status = models.CharField(
+        max_length=16,
+        choices=ProcessingStatus.choices,
+        default=ProcessingStatus.RECEIVED,
+    )
+    attempts = models.PositiveIntegerField(default=0)
+    last_error_code = models.CharField(max_length=64, blank=True, default="")
+    received_at = models.DateTimeField(default=timezone.now)
+    processed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ("-received_at", "-pk")
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(
+                    processing_status__in=[
+                        "received",
+                        "processing",
+                        "processed",
+                        "ignored",
+                        "failed",
+                    ]
+                ),
+                name="melhor_envio_webhook_processing_status_valid",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=("processing_status", "received_at"),
+                name="me_webhook_status_received",
+            ),
+        ]
+
+    def __str__(self):
+        return f"Melhor Envio webhook {self.event} ({self.processing_status})"
