@@ -1,5 +1,6 @@
 import re
 import uuid
+from datetime import timedelta
 from io import BytesIO
 from unittest.mock import call, patch
 
@@ -22,6 +23,7 @@ from orders.notifications import (
 )
 from orders.services import create_order
 from orders.tests.utils import OrderAPITestBase
+from shipping.models import MelhorEnvioShipment
 
 ORDER_ID = "11111111-1111-4111-8111-111111111111"
 ORDER_URL = f"https://app.example.test/account/orders/{ORDER_ID}"
@@ -46,6 +48,10 @@ class OrderEmailTemplateTests(SimpleTestCase):
             "order_url": ORDER_URL,
             "payment_deadline": "25/12/2026 às 14:30",
             "paid_at": "25/12/2026 às 14:35",
+            "tracking_code": "",
+            "tracking_url": "",
+            "posted_at": "",
+            "delivered_at": "",
             "logo_cid": "logo@inline",
         }
         context.update(overrides)
@@ -121,6 +127,100 @@ class OrderEmailTemplateTests(SimpleTestCase):
             html,
         )
 
+    def test_posted_email_text_html_and_subject(self):
+        overrides = {
+            "tracking_code": "BR123456789",
+            "tracking_url": "https://tracking.example.test/BR123456789",
+            "posted_at": "26/12/2026 às 10:00",
+        }
+        subject = self.render(
+            "orders/email/order_posted_subject.txt", **overrides
+        ).strip()
+        text = self.render(
+            "orders/email/order_posted_message.txt", **overrides
+        )
+        html = self.render(
+            "orders/email/order_posted_message.html", **overrides
+        )
+
+        self.assertEqual(
+            subject, f"Seu pedido {ORDER_ID} foi enviado — Amante Picanha"
+        )
+        for content in (text, html):
+            self.assertIn("postado", content)
+            self.assertIn("enviado", content)
+            self.assertIn("BR123456789", content)
+            self.assertIn(
+                "https://tracking.example.test/BR123456789", content
+            )
+            self.assertIn("26/12/2026 às 10:00", content)
+            self.assertIn(ORDER_ID, content)
+            self.assertIn(ORDER_URL, content)
+            self.assertIn("Amante Picanha", content)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", html)
+        self.assertNotIn("<script>", html)
+        self.assertIn("Faca &lt;Teste&gt;", html)
+        self.assertNotIn("Faca <Teste>", html)
+        self.assertIn("<script>alert(1)</script>", text)
+        self.assertIn("Faca <Teste>", text)
+        self.assertNotIn("&lt;", text)
+        self.assertNotIn("cid:", text)
+        self.assertIn("Ver meu pedido", html)
+        self.assertIn(
+            '<img src="cid:logo@inline" alt="Amante da Picanha" '
+            'width="180" height="66"',
+            html,
+        )
+
+    def test_delivered_email_text_html_and_subject(self):
+        overrides = {
+            "tracking_code": "BR987654321",
+            "tracking_url": "https://tracking.example.test/BR987654321",
+            "delivered_at": "27/12/2026 às 16:45",
+        }
+        subject = self.render(
+            "orders/email/order_delivered_subject.txt", **overrides
+        ).strip()
+        text = self.render(
+            "orders/email/order_delivered_message.txt", **overrides
+        )
+        html = self.render(
+            "orders/email/order_delivered_message.html", **overrides
+        )
+
+        self.assertEqual(
+            subject, f"Seu pedido {ORDER_ID} foi entregue — Amante Picanha"
+        )
+        for content in (text, html):
+            self.assertIn("entregue", content)
+            self.assertIn("BR987654321", content)
+            self.assertIn(
+                "https://tracking.example.test/BR987654321", content
+            )
+            self.assertIn("27/12/2026 às 16:45", content)
+            self.assertIn(ORDER_ID, content)
+            self.assertIn(ORDER_URL, content)
+            self.assertIn("Amante Picanha", content)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", html)
+        self.assertNotIn("<script>", html)
+        self.assertIn("<script>alert(1)</script>", text)
+        self.assertNotIn("&lt;", text)
+
+        text_without_tracking = self.render(
+            "orders/email/order_delivered_message.txt",
+            delivered_at="27/12/2026 às 16:45",
+        )
+        html_without_tracking = self.render(
+            "orders/email/order_delivered_message.html",
+            delivered_at="27/12/2026 às 16:45",
+        )
+        for content in (text_without_tracking, html_without_tracking):
+            self.assertIn("entregue", content)
+            self.assertNotIn("Código de rastreio", content)
+            self.assertNotIn("Acompanhe o rastreio", content)
+            self.assertIn(ORDER_ID, content)
+            self.assertIn(ORDER_URL, content)
+
 
 @override_settings(
     EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
@@ -138,6 +238,18 @@ class OrderEmailDeliveryTests(OrderAPITestBase):
         order = Order.objects.get(pk=response.json()["order"]["order_id"])
         order.email_notifications.all().delete()
         return order
+
+    def make_shipment(self, order, **overrides):
+        values = {
+            "order": order,
+            "environment": "sandbox",
+            "attempt": 1,
+            "volume_index": 0,
+            "status": "posted",
+            "remote_order_id": "ME-1",
+        }
+        values.update(overrides)
+        return MelhorEnvioShipment.objects.create(**values)
 
     def test_queue_creates_one_notification_and_schedules_once(self):
         order = self.make_stored_order()
@@ -309,6 +421,91 @@ class OrderEmailDeliveryTests(OrderAPITestBase):
             timezone.localtime(paid_at).strftime("%d/%m/%Y às %H:%M"),
             message.body,
         )
+
+    def test_deliver_posted_and_delivered_emails_use_new_kinds_and_context(
+        self,
+    ):
+        order = self.make_stored_order()
+        posted_at = timezone.now().replace(microsecond=0)
+        delivered_at = posted_at + timedelta(hours=2)
+        tracking_code = "BR123456789"
+        tracking_url = "https://tracking.example.test/BR123456789"
+        self.make_shipment(
+            order,
+            status="delivered",
+            tracking_code=tracking_code,
+            tracking_url=tracking_url,
+            posted_at=posted_at,
+            delivered_at=delivered_at,
+        )
+        cases = [
+            (
+                OrderEmailNotification.Kind.POSTED,
+                f"Seu pedido {order.pk} foi enviado — Amante Picanha",
+                "postado",
+                posted_at,
+            ),
+            (
+                OrderEmailNotification.Kind.DELIVERED,
+                f"Seu pedido {order.pk} foi entregue — Amante Picanha",
+                "entregue",
+                delivered_at,
+            ),
+        ]
+        order_url = f"https://app.example.test/account/orders/{order.pk}"
+        for kind, subject, mention, event_at in cases:
+            with self.subTest(kind=kind):
+                notification = OrderEmailNotification.objects.create(
+                    order=order, kind=kind
+                )
+                mail.outbox.clear()
+
+                self.assertTrue(deliver_order_email(notification.pk))
+                notification.refresh_from_db()
+                self.assertEqual(
+                    notification.status, OrderEmailNotification.Status.SENT
+                )
+                self.assertEqual(len(mail.outbox), 1)
+                message = mail.outbox[0]
+                self.assertEqual(message.to, [order.user.email])
+                self.assertEqual(message.subject, subject)
+                formatted_event = timezone.localtime(event_at).strftime(
+                    "%d/%m/%Y às %H:%M"
+                )
+                for content in (message.body, message.alternatives[0][0]):
+                    self.assertIn(mention, content)
+                    self.assertIn(tracking_code, content)
+                    self.assertIn(tracking_url, content)
+                    self.assertIn(formatted_event, content)
+                    self.assertIn(order_url, content)
+
+                self.assertFalse(deliver_order_email(notification.pk))
+                self.assertEqual(len(mail.outbox), 1)
+
+    def test_delivery_context_rejects_unsafe_tracking_url(self):
+        order = self.make_stored_order()
+        unsafe_urls = ["javascript:alert(1)", "not a valid url"]
+        for index, tracking_url in enumerate(unsafe_urls):
+            self.make_shipment(
+                order,
+                volume_index=index,
+                remote_order_id=f"ME-{index}",
+                tracking_url=tracking_url,
+            )
+        notification = OrderEmailNotification.objects.create(
+            order=order, kind=OrderEmailNotification.Kind.POSTED
+        )
+        mail.outbox.clear()
+
+        self.assertTrue(deliver_order_email(notification.pk))
+        self.assertEqual(len(mail.outbox), 1)
+        message = mail.outbox[0]
+        html = message.alternatives[0][0]
+        for content in (message.body, html):
+            for tracking_url in unsafe_urls:
+                self.assertNotIn(tracking_url, content)
+            self.assertNotIn("Código de rastreio", content)
+        self.assertNotIn('href="javascript:', html)
 
     def test_duplicate_notification_kind_is_rejected(self):
         order = self.make_stored_order()

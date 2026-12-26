@@ -22,6 +22,8 @@ LOGO_PATH = (
 TEMPLATE_PREFIXES = {
     OrderEmailNotification.Kind.CREATED: "orders/email/order_created",
     OrderEmailNotification.Kind.PAID: "orders/email/order_paid",
+    OrderEmailNotification.Kind.POSTED: "orders/email/order_posted",
+    OrderEmailNotification.Kind.DELIVERED: "orders/email/order_delivered",
 }
 
 
@@ -56,6 +58,11 @@ def _buyer_name(order):
 
 
 def _delivery_context(notification):
+    from shipping.fulfillment_services import (
+        _safe_tracking_url,
+        refreshed_active_attempt,
+    )
+
     from .services import effective_order_deadline
 
     order = notification.order
@@ -68,6 +75,36 @@ def _delivery_context(notification):
         }
         for item in order.items.all()
     ]
+    _attempt, shipments = refreshed_active_attempt(order)
+    active = [
+        shipment
+        for shipment in shipments
+        if shipment.status not in ("cancelled", "expired", "cart_failed")
+    ]
+    tracking_code = next(
+        (
+            shipment.tracking_code.strip()
+            for shipment in active
+            if shipment.tracking_code.strip()
+        ),
+        "",
+    )
+    tracking_url = next(
+        (
+            safe_url
+            for shipment in active
+            if (safe_url := _safe_tracking_url(shipment.tracking_url))
+        ),
+        "",
+    )
+    posted_dates = [
+        shipment.posted_at for shipment in active if shipment.posted_at
+    ]
+    delivered_dates = [
+        shipment.delivered_at
+        for shipment in active
+        if shipment.delivered_at
+    ]
     base_url = settings.ACCOUNTS_FRONTEND_BASE_URL.rstrip("/")
     return {
         "order_id": str(order.pk),
@@ -79,6 +116,14 @@ def _delivery_context(notification):
         "order_url": f"{base_url}/account/orders/{order.pk}",
         "payment_deadline": _format_datetime(effective_order_deadline(order)),
         "paid_at": _format_datetime(order.paid_at or timezone.now()),
+        "tracking_code": tracking_code,
+        "tracking_url": tracking_url,
+        "posted_at": _format_datetime(
+            max(posted_dates) if posted_dates else None
+        ),
+        "delivered_at": _format_datetime(
+            max(delivered_dates) if delivered_dates else None
+        ),
     }
 
 

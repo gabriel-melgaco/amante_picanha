@@ -1,0 +1,19 @@
+Olá{% if buyer_name %}, {{ buyer_name }}{% endif %}!
+
+Seu pedido {{ order_id }} foi postado e enviado pela Amante Picanha{% if posted_at %} em {{ posted_at }}{% endif %}.
+{% if tracking_code %}
+Código de rastreio: {{ tracking_code }}
+{% endif %}{% if tracking_url %}
+Acompanhe o rastreio: {{ tracking_url }}
+{% endif %}
+Itens:
+{% for item in items %}- {{ item.quantity }}x {{ item.name }}{% if item.variant_label %} ({{ item.variant_label }}){% endif %}: {{ item.total_price }}
+{% endfor %}
+Subtotal: {{ subtotal }}
+Frete: {{ shipping_amount }}
+Total: {{ total }}
+
+Detalhes do pedido:
+{{ order_url }}
+
+Amante Picanha
