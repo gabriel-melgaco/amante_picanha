@@ -10,11 +10,13 @@ from django.views.decorators.csrf import csrf_exempt
 
 from .http import error_response
 from .melhor_envio_config import get_melhor_envio_runtime
+from .models import MelhorEnvioWebhookEvent
 from .tasks import process_melhor_envio_webhook_event
 from .webhook_services import (
     parse_webhook_payload,
     store_webhook_event,
     verify_signature,
+    webhook_max_attempts,
 )
 
 logger = logging.getLogger(__name__)
@@ -95,7 +97,17 @@ class MelhorEnvioWebhookView(View):
                 503, "webhook_unavailable", "Webhook indisponível."
             )
 
-        if created:
+        # Provider retries must recover events whose first enqueue failed.
+        should_enqueue = created or (
+            (event.processing_status == "failed" or bool(event.last_error_code))
+            and event.processing_status
+            in (
+                MelhorEnvioWebhookEvent.ProcessingStatus.RECEIVED,
+                MelhorEnvioWebhookEvent.ProcessingStatus.FAILED,
+            )
+            and event.attempts < webhook_max_attempts()
+        )
+        if should_enqueue:
             event_id = str(event.pk)
 
             def enqueue(event_id=event_id):
@@ -105,6 +117,17 @@ class MelhorEnvioWebhookView(View):
                     logger.warning(
                         "melhor_envio_webhook_enqueue_failed",
                         extra={"event_id": event_id},
+                    )
+                    MelhorEnvioWebhookEvent.objects.filter(
+                        pk=event_id,
+                        processing_status=(
+                            MelhorEnvioWebhookEvent.ProcessingStatus.RECEIVED
+                        ),
+                    ).update(
+                        processing_status=(
+                            MelhorEnvioWebhookEvent.ProcessingStatus.FAILED
+                        ),
+                        last_error_code="queue_unavailable",
                     )
 
             transaction.on_commit(enqueue)

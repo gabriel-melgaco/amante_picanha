@@ -308,7 +308,11 @@ class WebhookEndpointTests(WebhookTestBase):
         duplicate_delay.assert_not_called()
         self.assertEqual(MelhorEnvioWebhookEvent.objects.count(), 1)
 
-        # Enqueue failures are logged without secret or payload contents.
+        # Enqueue failures are logged without secret or payload contents, and
+        # a provider retry re-enqueues the stored received event.
+        log_shipment = self.make_shipment(
+            remote_order_id="ME-LOG", status="pending"
+        )
         fresh = self.posted_payload(
             remote_id="ME-LOG",
             posted_at=timezone.now().isoformat(),
@@ -327,6 +331,30 @@ class WebhookEndpointTests(WebhookTestBase):
         self.assertNotIn(WEBHOOK_SECRET, log_text)
         self.assertNotIn("another-private@example.com", log_text)
         self.assertNotIn("BR999", log_text)
+        log_event = MelhorEnvioWebhookEvent.objects.get(
+            remote_order_id="ME-LOG"
+        )
+        self.assertEqual(log_event.processing_status, "failed")
+        self.assertEqual(log_event.last_error_code, "queue_unavailable")
+
+        with patch(
+            "shipping.webhook_views.process_melhor_envio_webhook_event.delay"
+        ) as retry_delay, self.captureOnCommitCallbacks(execute=True):
+            retry_response = self.post_webhook(fresh)
+        self.assertEqual(retry_response.status_code, 200)
+        retry_delay.assert_called_once_with(str(log_event.pk))
+        self.assertEqual(
+            MelhorEnvioWebhookEvent.objects.filter(
+                remote_order_id="ME-LOG"
+            ).count(),
+            1,
+        )
+        result = apply_webhook_event(log_event.pk)
+        self.assertEqual(result["status"], "ok")
+        log_event.refresh_from_db()
+        log_shipment.refresh_from_db()
+        self.assertEqual(log_event.processing_status, "processed")
+        self.assertEqual(log_shipment.status, "posted")
 
     def test_process_posted_and_delivered_sends_one_email_per_order(self):
         first = self.make_shipment(
@@ -578,6 +606,139 @@ class WebhookEndpointTests(WebhookTestBase):
         self.assertEqual(missing.processing_status, "ignored")
         self.assertFalse(self.delivery_notifications(self.order).exists())
 
+    def test_non_email_event_cannot_apply_posted_or_delivered(self):
+        order, shipment = self.make_order_shipment(
+            remote_order_id="ME-MISMATCH", status="pending"
+        )
+        now = timezone.now().replace(microsecond=0)
+        event, _ = self.store_event(
+            self.posted_payload(
+                event="order.pending",
+                remote_id="ME-MISMATCH",
+                status="posted",
+                posted_at=now.isoformat(),
+                created_at=now.isoformat(),
+            )
+        )
+        self.assertEqual(event.status, "pending")
+        result = apply_webhook_event(event.pk)
+        self.assertEqual(result["status"], "ok")
+        shipment.refresh_from_db()
+        self.assertEqual(shipment.status, "pending")
+        self.assertIsNone(shipment.posted_at)
+        self.assertFalse(self.delivery_notifications(order).exists())
+
+        cancelled, _ = self.store_event(
+            self.posted_payload(
+                event="order.cancelled",
+                remote_id="ME-MISMATCH",
+                status="delivered",
+                delivered_at=now.isoformat(),
+                canceled_at=now.isoformat(),
+            )
+        )
+        self.assertEqual(cancelled.status, "cancelled")
+        result = apply_webhook_event(cancelled.pk)
+        self.assertEqual(result["status"], "ok")
+        shipment.refresh_from_db()
+        self.assertEqual(shipment.status, "cancelled")
+        self.assertIsNone(shipment.delivered_at)
+        self.assertFalse(self.delivery_notifications(order).exists())
+
+    def test_stale_same_status_protocol_update_is_ignored(self):
+        now = timezone.now().replace(microsecond=0)
+        t0 = now - timedelta(hours=2)
+        t1 = now - timedelta(hours=1)
+        t2 = now - timedelta(minutes=30)
+        t3 = now - timedelta(minutes=10)
+        order, shipment = self.make_order_shipment(
+            remote_order_id="ME-PROTO", status="pending"
+        )
+        first_post, _ = self.store_event(
+            self.posted_payload(
+                remote_id="ME-PROTO",
+                protocol="PROTO-1",
+                posted_at=t1.isoformat(),
+            )
+        )
+        apply_webhook_event(first_post.pk)
+        shipment.refresh_from_db()
+        self.assertEqual(shipment.status, "posted")
+        self.assertEqual(shipment.protocol, "PROTO-1")
+        version = shipment.version
+        self.assertEqual(self.delivery_notifications(order).count(), 1)
+
+        stale_post, _ = self.store_event(
+            self.posted_payload(
+                remote_id="ME-PROTO",
+                protocol="PROTO-STALE",
+                posted_at=t0.isoformat(),
+            )
+        )
+        result = apply_webhook_event(stale_post.pk)
+        self.assertEqual(result["status"], "ok")
+        shipment.refresh_from_db()
+        self.assertEqual(shipment.status, "posted")
+        self.assertEqual(shipment.protocol, "PROTO-1")
+        self.assertEqual(shipment.version, version)
+        self.assertEqual(self.delivery_notifications(order).count(), 1)
+
+        delivered, _ = self.store_event(
+            self.posted_payload(
+                event="order.delivered",
+                remote_id="ME-PROTO",
+                status="delivered",
+                protocol="PROTO-DELIVERED",
+                delivered_at=t2.isoformat(),
+            )
+        )
+        apply_webhook_event(delivered.pk)
+        shipment.refresh_from_db()
+        self.assertEqual(shipment.status, "delivered")
+        self.assertEqual(shipment.protocol, "PROTO-DELIVERED")
+        version = shipment.version
+        self.assertEqual(self.delivery_notifications(order).count(), 2)
+
+        stale_delivered, _ = self.store_event(
+            self.posted_payload(
+                event="order.delivered",
+                remote_id="ME-PROTO",
+                status="delivered",
+                protocol="PROTO-STALE-DELIVERED",
+                delivered_at=t3.isoformat(),
+            )
+        )
+        result = apply_webhook_event(stale_delivered.pk)
+        self.assertEqual(result["status"], "ok")
+        shipment.refresh_from_db()
+        self.assertEqual(shipment.status, "delivered")
+        self.assertEqual(shipment.protocol, "PROTO-DELIVERED")
+        self.assertEqual(shipment.version, version)
+        self.assertEqual(self.delivery_notifications(order).count(), 2)
+
+    def test_tag_only_events_include_tags_in_dedupe_key(self):
+        now = timezone.now().replace(microsecond=0)
+        first_tag = cart_tag(uuid.uuid4(), 1, 0)
+        second_tag = cart_tag(uuid.uuid4(), 1, 0)
+        first_payload = self.posted_payload(
+            remote_id="",
+            tags=[first_tag],
+            posted_at=now.isoformat(),
+        )
+        second_payload = self.posted_payload(
+            remote_id="",
+            tags=[second_tag],
+            posted_at=now.isoformat(),
+        )
+        first_event, first_created = self.store_event(first_payload)
+        second_event, second_created = self.store_event(second_payload)
+        self.assertTrue(first_created)
+        self.assertTrue(second_created)
+        self.assertNotEqual(first_event.dedupe_key, second_event.dedupe_key)
+        duplicate, duplicate_created = self.store_event(first_payload)
+        self.assertFalse(duplicate_created)
+        self.assertEqual(duplicate.pk, first_event.pk)
+
     def test_out_of_order_and_terminal_events_do_not_regress_or_resend(self):
         now = timezone.now().replace(microsecond=0)
         t0 = now - timedelta(hours=2)
@@ -729,8 +890,44 @@ class WebhookEndpointTests(WebhookTestBase):
                 process_melhor_envio_webhook_event.run(str(uuid.uuid4()))
         self.assertIs(caught.exception, sentinel)
         retry.assert_called_once()
-        self.assertEqual(retry.call_args.kwargs["max_retries"], 3)
+        self.assertEqual(
+            retry.call_args.kwargs["max_retries"],
+            settings.MELHOR_ENVIO_WEBHOOK_MAX_ATTEMPTS - 1,
+        )
         self.assertGreaterEqual(retry.call_args.kwargs["countdown"], 1)
+
+        with self.settings(MELHOR_ENVIO_WEBHOOK_MAX_ATTEMPTS=2), patch(
+            "shipping.tasks.apply_webhook_event",
+            side_effect=DatabaseError("database unavailable"),
+        ), patch.object(
+            process_melhor_envio_webhook_event,
+            "retry",
+            side_effect=sentinel,
+        ) as limited_retry:
+            with self.assertRaises(RuntimeError) as limited_caught:
+                process_melhor_envio_webhook_event.run(str(uuid.uuid4()))
+        self.assertIs(limited_caught.exception, sentinel)
+        limited_retry.assert_called_once()
+        self.assertEqual(limited_retry.call_args.kwargs["max_retries"], 1)
+
+        with self.settings(MELHOR_ENVIO_WEBHOOK_MAX_ATTEMPTS=2), patch(
+            "shipping.tasks.apply_webhook_event",
+            side_effect=DatabaseError("database unavailable"),
+        ), patch.object(
+            process_melhor_envio_webhook_event, "retry"
+        ) as exhausted_retry:
+            process_melhor_envio_webhook_event.push_request(retries=1)
+            try:
+                exhausted = process_melhor_envio_webhook_event.run(
+                    str(uuid.uuid4())
+                )
+            finally:
+                process_melhor_envio_webhook_event.pop_request()
+        exhausted_retry.assert_not_called()
+        self.assertEqual(
+            exhausted,
+            {"status": "failed", "code": "webhook_retry_exhausted"},
+        )
 
         with patch(
             "shipping.tasks.apply_webhook_event",
@@ -779,6 +976,39 @@ class WebhookEndpointTests(WebhookTestBase):
         shipment.refresh_from_db()
         self.assertEqual(event.processing_status, "processed")
         self.assertEqual(shipment.status, "posted")
+
+        # Configured max attempts marks the last retryable failure as
+        # exhausted and keeps the event failed rather than stuck.
+        _exhaust_order, exhaust_shipment = self.make_order_shipment(
+            remote_order_id="ME-DB-EXHAUST", status="pending"
+        )
+        exhaust_event, _ = self.store_event(
+            self.posted_payload(
+                remote_id="ME-DB-EXHAUST",
+                posted_at=(now + timedelta(seconds=2)).isoformat(),
+            )
+        )
+        with self.settings(MELHOR_ENVIO_WEBHOOK_MAX_ATTEMPTS=2):
+            for expected_attempt, expected_code in (
+                (1, "database_error"),
+                (2, "webhook_retry_exhausted"),
+            ):
+                with patch(
+                    "shipping.webhook_services.apply_shipment_status",
+                    side_effect=DatabaseError("write failed"),
+                ):
+                    with self.assertRaises(DatabaseError):
+                        apply_webhook_event(exhaust_event.pk, now=now)
+                exhaust_event.refresh_from_db()
+                self.assertEqual(exhaust_event.attempts, expected_attempt)
+                self.assertEqual(
+                    exhaust_event.last_error_code, expected_code
+                )
+                self.assertEqual(
+                    exhaust_event.processing_status, "failed"
+                )
+        exhaust_shipment.refresh_from_db()
+        self.assertEqual(exhaust_shipment.status, "pending")
 
         old = now - timedelta(days=31)
         recent = now - timedelta(days=1)
@@ -843,6 +1073,8 @@ class WebhookServiceUnitTests(SimpleTestCase):
             secret.encode("utf-8"), body, hashlib.sha256
         ).digest()
         self.assertTrue(verify_signature(body, base64.b64encode(digest).decode(), secret))
+        unpadded = base64.b64encode(digest).decode().rstrip("=")
+        self.assertTrue(verify_signature(body, unpadded, secret))
         self.assertTrue(verify_signature(body, digest.hex(), secret))
         self.assertTrue(verify_signature(body, digest.hex().upper(), secret))
         self.assertFalse(verify_signature(body, "wrong", secret))

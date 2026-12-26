@@ -120,12 +120,18 @@ def verify_signature(raw_body, signature, secret):
             decoded_candidates.append(bytes.fromhex(candidate))
         except ValueError:
             pass
-    try:
-        base64_value = base64.b64decode(candidate, validate=True)
-    except (binascii.Error, ValueError):
-        base64_value = None
-    if base64_value is not None and len(base64_value) == 32:
-        decoded_candidates.append(base64_value)
+    base64_candidates = [candidate]
+    if len(candidate) % 4:
+        base64_candidates.append(
+            candidate + "=" * (4 - len(candidate) % 4)
+        )
+    for raw_candidate in base64_candidates:
+        try:
+            base64_value = base64.b64decode(raw_candidate, validate=True)
+        except (binascii.Error, ValueError):
+            base64_value = None
+        if base64_value is not None and len(base64_value) == 32:
+            decoded_candidates.append(base64_value)
     matched = False
     for value in decoded_candidates:
         if hmac.compare_digest(value, expected):
@@ -315,15 +321,10 @@ def _sanitize_payload(payload):
 
 
 def _effective_status(event_name, sanitized):
-    event_status = (
-        event_name[6:] if event_name.startswith("order.") else ""
-    )
+    if event_name.startswith("order."):
+        return event_name[6:]
     payload_status = sanitized.get("status", "")
-    if payload_status in KNOWN_WEBHOOK_STATUSES:
-        return payload_status
-    if event_status in KNOWN_WEBHOOK_STATUSES:
-        return event_status
-    return payload_status or event_status
+    return payload_status if isinstance(payload_status, str) else ""
 
 
 def _dedupe_key(event_name, remote_id, status, sanitized):
@@ -335,7 +336,15 @@ def _dedupe_key(event_name, remote_id, status, sanitized):
             break
     if not timestamp:
         timestamp = sanitized.get("created_at", "") or ""
-    material = "\x1f".join((event_name, remote_id, status, timestamp))
+    components = [event_name, remote_id, status, timestamp]
+    if not remote_id:
+        tags = sanitized.get("tags")
+        components.append(
+            json.dumps(tags, sort_keys=True, separators=(",", ":"))
+            if isinstance(tags, list)
+            else ""
+        )
+    material = "\x1f".join(components)
     return hashlib.sha256(material.encode("utf-8")).hexdigest()
 
 
@@ -364,7 +373,7 @@ def store_webhook_event(payload, *, now=None):
     return event, created
 
 
-def _max_attempts():
+def webhook_max_attempts():
     try:
         value = int(
             getattr(settings, "MELHOR_ENVIO_WEBHOOK_MAX_ATTEMPTS", 5)
@@ -396,7 +405,7 @@ def _record_event_failure(event_id, *, now):
             )
             event.last_error_code = (
                 "webhook_retry_exhausted"
-                if event.attempts >= _max_attempts()
+                if event.attempts >= webhook_max_attempts()
                 else "database_error"
             )
             event.save(
@@ -543,15 +552,14 @@ def _apply_webhook_event_locked(event_id, *, now):
         )
         protocol = payload.get("protocol")
         if (
-            isinstance(protocol, str)
+            changed
+            and isinstance(protocol, str)
             and protocol
-            and shipment.status == status
             and shipment.protocol != protocol[:MAX_PROTOCOL_LENGTH]
         ):
             shipment.protocol = protocol[:MAX_PROTOCOL_LENGTH]
             shipment.version += 1
             shipment.save(update_fields=["protocol", "version", "updated_at"])
-            changed = True
     if changed:
         queue_fulfillment_emails(shipment.order)
 
@@ -616,4 +624,5 @@ __all__ = [
     "parse_webhook_payload",
     "store_webhook_event",
     "verify_signature",
+    "webhook_max_attempts",
 ]
