@@ -2,6 +2,7 @@ import hashlib
 import json
 import uuid
 from datetime import timedelta
+from decimal import Decimal
 from unittest.mock import patch
 
 from django.core.cache import cache
@@ -10,6 +11,7 @@ from django.utils import timezone
 from orders.models import (
     CommercialLimitReservation,
     Order,
+    OrderEmailNotification,
     StockReservation,
 )
 from orders.services import OrderConflict, cancel_owned_order, expire_overdue_orders
@@ -18,6 +20,7 @@ from payments.gateway import PaymentProviderError, ProviderResponse
 from payments.models import (
     PaymentAttempt,
     PaymentIncident,
+    PaymentInstallmentRate,
     PaymentOperationRecovery,
 )
 from payments.services import (
@@ -579,13 +582,8 @@ class PaymentAttemptAPITests(PaymentAPITestBase):
             ).exists()
         )
 
-    def test_remote_amount_interest_or_currency_divergence_never_approves(self):
+    def test_remote_currency_reference_or_account_divergence_never_approves(self):
         cases = [
-            (
-                "amount",
-                lambda payload: provider_order(payload, amount="119.99"),
-                "amount_mismatch",
-            ),
             (
                 "currency",
                 lambda payload: provider_order(payload, currency="USD"),
@@ -629,7 +627,216 @@ class PaymentAttemptAPITests(PaymentAPITestBase):
                 self.assertEqual(StockMovement.objects.count(), 0)
                 self.assertEqual(Variant.objects.get(pk=_variant.pk).stock_quantity, 3)
 
-    def test_total_paid_amount_mismatch_requires_review_and_persists_identity(self):
+    def test_blockers_keep_blocking_even_with_accredited_amount_mismatch(self):
+        def with_total_and_paid_mismatch(remote):
+            remote["total_amount"] = "1.00"
+            remote["transactions"]["payments"][0]["paid_amount"] = "1.00"
+            return remote
+
+        cases = [
+            (
+                "failed_status",
+                lambda payload: with_total_and_paid_mismatch(
+                    provider_order(
+                        payload,
+                        status="failed",
+                        status_detail="cc_rejected_other_reason",
+                        payment_status="failed",
+                        payment_status_detail="cc_rejected_other_reason",
+                    )
+                ),
+                "amount_mismatch",
+                "total_amount_mismatch",
+            ),
+            (
+                "reference",
+                lambda payload: with_total_and_paid_mismatch(
+                    provider_order(payload, external_reference="OTHERREF")
+                ),
+                "reference_mismatch",
+                "external_reference_mismatch",
+            ),
+            (
+                "account",
+                lambda payload: with_total_and_paid_mismatch(
+                    provider_order(payload, user_id="99999")
+                ),
+                "account_mismatch",
+                "seller_account_mismatch",
+            ),
+            (
+                "currency",
+                lambda payload: with_total_and_paid_mismatch(
+                    provider_order(payload, currency="USD")
+                ),
+                "currency_mismatch",
+                "currency_not_brl",
+            ),
+            (
+                "method",
+                lambda payload: with_total_and_paid_mismatch(
+                    provider_order(
+                        payload,
+                        payment_type="bank_transfer",
+                        payment_method_id="pix",
+                    )
+                ),
+                "method_mismatch",
+                "payment_method_type_mismatch",
+            ),
+            (
+                "installments",
+                lambda payload: with_total_and_paid_mismatch(
+                    provider_order(payload, installments=2)
+                ),
+                "installment_mismatch",
+                "installments_mismatch",
+            ),
+            (
+                "buyer_financing",
+                lambda payload: with_total_and_paid_mismatch(
+                    provider_order(
+                        payload,
+                        config={
+                            "payment_method": {
+                                "installments_cost": "buyer"
+                            }
+                        },
+                    )
+                ),
+                "installment_policy_mismatch",
+                "provider_would_charge_buyer_interest",
+            ),
+        ]
+        for name, factory, expected_kind, expected_code in cases:
+            with self.subTest(name=name):
+                order, _listing, variant, _quote = self.make_payment_order()
+                installments = 3 if name == "buyer_financing" else 1
+                self.gateway.create_handler = (
+                    lambda payload, key, factory=factory: factory(payload)
+                )
+                response = self.post_attempt(
+                    order.pk,
+                    self.attempt_payload("card", installments=installments),
+                )
+                self.assertEqual(response.status_code, 201, response.content.decode())
+                attempt = response.json()["attempt"]
+                self.assertEqual(attempt["status"], "uncertain")
+                self.assertEqual(attempt["failure_code"], expected_code)
+                incident = PaymentIncident.objects.get(order=order)
+                self.assertEqual(incident.kind, expected_kind)
+                self.assertEqual(incident.detail_code, expected_code)
+                order.refresh_from_db()
+                self.assertNotEqual(order.status, Order.Status.PAID)
+                self.assertTrue(order.payment_review_required)
+                self.assertEqual(StockMovement.objects.filter(variant=variant).count(), 0)
+                self.assertEqual(Variant.objects.get(pk=variant.pk).stock_quantity, 3)
+
+    def test_processed_order_requires_accredited_transaction_to_confirm(self):
+        cases = [
+            (
+                "transaction_pending",
+                lambda payload: provider_order(
+                    payload,
+                    status="processed",
+                    status_detail="accredited",
+                    payment_status="pending",
+                    payment_status_detail="pending",
+                ),
+                "approval_transaction_not_accredited",
+            ),
+            (
+                "order_not_accredited",
+                lambda payload: provider_order(
+                    payload,
+                    status="processed",
+                    status_detail="pending",
+                    payment_status="processed",
+                    payment_status_detail="accredited",
+                ),
+                "unexpected_order_detail",
+            ),
+        ]
+        for name, factory, expected_code in cases:
+            with self.subTest(name=name):
+                order, _listing, variant, _quote = self.make_payment_order()
+                self.gateway.create_handler = (
+                    lambda payload, key, factory=factory: factory(payload)
+                )
+                response = self.post_attempt(
+                    order.pk,
+                    self.attempt_payload("card", installments=1),
+                )
+                self.assertEqual(response.status_code, 201, response.content.decode())
+                attempt = response.json()["attempt"]
+                self.assertEqual(attempt["status"], "uncertain")
+                self.assertEqual(attempt["failure_code"], expected_code)
+                incident = PaymentIncident.objects.get(order=order)
+                self.assertEqual(incident.kind, "provider_contract")
+                self.assertEqual(incident.detail_code, expected_code)
+                order.refresh_from_db()
+                self.assertNotEqual(order.status, Order.Status.PAID)
+                self.assertTrue(order.payment_review_required)
+                self.assertEqual(StockMovement.objects.filter(variant=variant).count(), 0)
+                self.assertEqual(Variant.objects.get(pk=variant.pk).stock_quantity, 3)
+
+    def test_missing_or_malformed_money_never_confirms(self):
+        def pop_field(field):
+            def mutate(remote):
+                remote.pop(field, None)
+            return mutate
+
+        def set_field(field, value):
+            def mutate(remote):
+                remote[field] = value
+            return mutate
+
+        def pop_payment_field(field):
+            def mutate(remote):
+                remote["transactions"]["payments"][0].pop(field, None)
+            return mutate
+
+        def set_payment_field(field, value):
+            def mutate(remote):
+                remote["transactions"]["payments"][0][field] = value
+            return mutate
+
+        cases = [
+            ("total_amount_missing", pop_field("total_amount"), "total_amount_mismatch"),
+            ("total_amount_malformed", set_field("total_amount", "not-money"), "total_amount_mismatch"),
+            ("total_paid_missing", pop_field("total_paid_amount"), "total_paid_amount_mismatch"),
+            ("total_paid_malformed", set_field("total_paid_amount", "not-money"), "total_paid_amount_mismatch"),
+            ("payment_amount_missing", pop_payment_field("amount"), "payment_amount_mismatch"),
+            ("payment_amount_malformed", set_payment_field("amount", "not-money"), "payment_amount_mismatch"),
+            ("payment_paid_missing", pop_payment_field("paid_amount"), "payment_paid_amount_mismatch"),
+            ("payment_paid_malformed", set_payment_field("paid_amount", "not-money"), "payment_paid_amount_mismatch"),
+        ]
+        for name, mutate, expected_code in cases:
+            with self.subTest(name=name):
+                order, _listing, variant, _quote = self.make_payment_order()
+                def create(payload, key, mutate=mutate):
+                    remote = provider_order(payload, order_id="ORD01BADMONEY001")
+                    mutate(remote)
+                    return remote
+                self.gateway.create_handler = create
+                response = self.post_attempt(
+                    order.pk,
+                    self.attempt_payload("card", installments=1),
+                )
+                self.assertEqual(response.status_code, 201, response.content.decode())
+                attempt = response.json()["attempt"]
+                self.assertEqual(attempt["status"], "uncertain")
+                self.assertEqual(attempt["failure_code"], expected_code)
+                incident = PaymentIncident.objects.get(order=order)
+                self.assertEqual(incident.kind, "amount_mismatch")
+                self.assertEqual(incident.detail_code, expected_code)
+                order.refresh_from_db()
+                self.assertNotEqual(order.status, Order.Status.PAID)
+                self.assertTrue(order.payment_review_required)
+                self.assertEqual(StockMovement.objects.filter(variant=variant).count(), 0)
+                self.assertEqual(Variant.objects.get(pk=variant.pk).stock_quantity, 3)
+
+    def test_total_paid_amount_mismatch_confirms_order_and_persists_identity(self):
         order, _listing, variant, _quote = self.make_payment_order()
         remote_holder = {}
 
@@ -652,11 +859,11 @@ class PaymentAttemptAPITests(PaymentAPITestBase):
         )
         self.assertEqual(response.status_code, 201, response.content.decode())
         attempt = response.json()["attempt"]
-        self.assertEqual(attempt["status"], "uncertain")
-        self.assertEqual(attempt["failure_code"], "total_paid_amount_mismatch")
+        self.assertEqual(attempt["status"], "approved")
+        self.assertEqual(attempt["failure_code"], "")
         self.assertEqual(attempt["provider_order_id"], "ORD01PAIDDIFF01")
         stored = PaymentAttempt.objects.get(pk=attempt["attempt_id"])
-        self.assertEqual(stored.status, PaymentAttempt.Status.UNCERTAIN)
+        self.assertEqual(stored.status, PaymentAttempt.Status.APPROVED)
         self.assertEqual(stored.provider_order_id, "ORD01PAIDDIFF01")
         self.assertEqual(stored.evidence["provider_order_id"], "ORD01PAIDDIFF01")
         self.assertEqual(
@@ -672,46 +879,69 @@ class PaymentAttemptAPITests(PaymentAPITestBase):
         self.assertEqual(stored.evidence["installments_cost"], "seller")
         self.assertEqual(stored.evidence["provider_status"], "processed")
         self.assertEqual(stored.evidence["provider_status_detail"], "accredited")
-        incident = PaymentIncident.objects.get(
-            order=order,
-            kind="amount_mismatch",
-            detail_code="total_paid_amount_mismatch",
-        )
+        incidents = {
+            incident.detail_code: incident
+            for incident in PaymentIncident.objects.filter(
+                order=order, kind="amount_mismatch"
+            )
+        }
         self.assertEqual(
-            incident.evidence.get("provider_order_id"), "ORD01PAIDDIFF01"
+            set(incidents),
+            {
+                "total_paid_amount_mismatch",
+                "payment_paid_amount_mismatch",
+            },
         )
-        self.assertEqual(
-            incident.evidence.get("provider_total_paid_amount"), "119.00"
-        )
+        for incident in incidents.values():
+            self.assertEqual(
+                incident.evidence.get("provider_order_id"),
+                "ORD01PAIDDIFF01",
+            )
+            self.assertEqual(incident.evidence.get("attempt_total_amount"), "122.40")
+            self.assertEqual(incident.evidence.get("provider_total_amount"), "122.40")
+            self.assertEqual(incident.evidence.get("provider_total_paid_amount"), "119.00")
+            self.assertEqual(incident.evidence.get("payment_amount"), "122.40")
+            self.assertEqual(incident.evidence.get("payment_paid_amount"), "119.00")
         order.refresh_from_db()
-        self.assertEqual(order.status, Order.Status.AWAITING_PAYMENT)
-        self.assertTrue(order.payment_review_required)
-        self.assertEqual(order.payment_review_reason, "amount_mismatch")
+        self.assertEqual(order.status, Order.Status.PAID)
+        self.assertFalse(order.payment_review_required)
+        self.assertEqual(order.payment_review_reason, "")
+        self.assertIsNotNone(order.paid_at)
         self.assertEqual(
-            StockReservation.objects.get(order=order).status, "active"
+            StockReservation.objects.get(order=order).status, "consumed"
         )
-        self.assertEqual(StockMovement.objects.count(), 0)
-        self.assertEqual(Variant.objects.get(pk=variant.pk).stock_quantity, 3)
+        self.assertEqual(
+            StockMovement.objects.filter(variant=variant).count(), 1
+        )
+        self.assertEqual(Variant.objects.get(pk=variant.pk).stock_quantity, 2)
+        self.assertEqual(
+            OrderEmailNotification.objects.filter(
+                order=order, kind=OrderEmailNotification.Kind.PAID
+            ).count(),
+            1,
+        )
 
         self.gateway.get_handler = lambda order_id: remote_holder["data"]
         reconciled = reconcile_attempt(
-            stored.pk, now=timezone.now() + timedelta(seconds=1)
+            stored.pk,
+            now=timezone.now() + timedelta(seconds=1),
+            include_terminal=True,
         )
-        self.assertEqual(reconciled.status, PaymentAttempt.Status.UNCERTAIN)
-        self.assertEqual(
-            reconciled.failure_code, "total_paid_amount_mismatch"
-        )
-        self.assertEqual(PaymentIncident.objects.count(), 1)
+        self.assertEqual(reconciled.status, PaymentAttempt.Status.APPROVED)
+        self.assertEqual(reconciled.failure_code, "")
+        self.assertEqual(PaymentIncident.objects.filter(order=order).count(), 2)
         blocked = self.post_attempt(
             order.pk, self.attempt_payload("card", installments=1)
         )
         self.assertEqual(blocked.status_code, 409)
-        self.assertEqual(blocked.json()["code"], "payment_review_required")
+        self.assertEqual(blocked.json()["code"], "order_already_paid")
         self.assertEqual(self.gateway.create_count, 1)
-        self.assertEqual(PaymentAttempt.objects.count(), 1)
-        self.assertEqual(StockMovement.objects.count(), 0)
+        self.assertEqual(PaymentAttempt.objects.filter(order=order).count(), 1)
+        self.assertEqual(
+            StockMovement.objects.filter(variant=variant).count(), 1
+        )
 
-    def test_sandbox_three_x_paid_mismatch_stays_uncertain_even_with_store_flag(self):
+    def test_sandbox_three_x_paid_mismatch_with_seller_cost_confirms_order(self):
         order, _listing, variant, _quote = self.make_payment_order()
         remote_holder = {}
 
@@ -732,13 +962,13 @@ class PaymentAttemptAPITests(PaymentAPITestBase):
         )
         self.assertEqual(response.status_code, 201, response.content.decode())
         attempt = response.json()["attempt"]
-        self.assertEqual(attempt["status"], "uncertain")
-        self.assertEqual(attempt["failure_code"], "total_paid_amount_mismatch")
+        self.assertEqual(attempt["status"], "approved")
+        self.assertEqual(attempt["failure_code"], "")
         self.assertEqual(attempt["provider_order_id"], "ORD01SANDBOXDIFF1")
         stored = PaymentAttempt.objects.get(pk=attempt["attempt_id"])
         self.assertEqual(stored.installments, 3)
         self.assertEqual(str(stored.total_amount), "132.00")
-        self.assertEqual(stored.status, PaymentAttempt.Status.UNCERTAIN)
+        self.assertEqual(stored.status, PaymentAttempt.Status.APPROVED)
         self.assertEqual(stored.evidence["attempt_total_amount"], "132.00")
         self.assertEqual(stored.evidence["provider_total_amount"], "132.00")
         self.assertEqual(stored.evidence["payment_amount"], "132.00")
@@ -746,39 +976,76 @@ class PaymentAttemptAPITests(PaymentAPITestBase):
         self.assertEqual(stored.evidence["payment_paid_amount"], "139.99")
         self.assertEqual(stored.evidence["installments"], 3)
         self.assertEqual(stored.evidence["installments_cost"], "seller")
-        incident = PaymentIncident.objects.get(
-            order=order,
-            kind="amount_mismatch",
-            detail_code="total_paid_amount_mismatch",
-        )
+        incidents = {
+            incident.detail_code: incident
+            for incident in PaymentIncident.objects.filter(
+                order=order, kind="amount_mismatch"
+            )
+        }
         self.assertEqual(
-            incident.evidence.get("provider_order_id"), "ORD01SANDBOXDIFF1"
+            set(incidents),
+            {
+                "total_paid_amount_mismatch",
+                "payment_paid_amount_mismatch",
+            },
         )
-        self.assertEqual(
-            incident.evidence.get("provider_total_paid_amount"), "140.00"
-        )
+        for incident in incidents.values():
+            self.assertEqual(
+                incident.evidence.get("provider_order_id"),
+                "ORD01SANDBOXDIFF1",
+            )
+            self.assertEqual(
+                incident.evidence.get("attempt_total_amount"), "132.00"
+            )
+            self.assertEqual(
+                incident.evidence.get("provider_total_amount"), "132.00"
+            )
+            self.assertEqual(
+                incident.evidence.get("provider_total_paid_amount"), "140.00"
+            )
+            self.assertEqual(
+                incident.evidence.get("payment_amount"), "132.00"
+            )
+            self.assertEqual(
+                incident.evidence.get("payment_paid_amount"), "139.99"
+            )
         order.refresh_from_db()
-        self.assertEqual(order.status, Order.Status.AWAITING_PAYMENT)
-        self.assertTrue(order.payment_review_required)
-        self.assertEqual(order.payment_review_reason, "amount_mismatch")
-        self.assertEqual(StockMovement.objects.count(), 0)
-        self.assertEqual(Variant.objects.get(pk=variant.pk).stock_quantity, 3)
+        self.assertEqual(order.status, Order.Status.PAID)
+        self.assertFalse(order.payment_review_required)
+        self.assertEqual(order.payment_review_reason, "")
+        self.assertEqual(
+            StockReservation.objects.get(order=order).status, "consumed"
+        )
+        self.assertEqual(
+            StockMovement.objects.filter(variant=variant).count(), 1
+        )
+        self.assertEqual(Variant.objects.get(pk=variant.pk).stock_quantity, 2)
+        self.assertEqual(
+            OrderEmailNotification.objects.filter(
+                order=order, kind=OrderEmailNotification.Kind.PAID
+            ).count(),
+            1,
+        )
 
         self.gateway.get_handler = lambda order_id: remote_holder["data"]
         reconciled = reconcile_attempt(
-            stored.pk, now=timezone.now() + timedelta(seconds=1)
+            stored.pk,
+            now=timezone.now() + timedelta(seconds=1),
+            include_terminal=True,
         )
-        self.assertEqual(reconciled.status, PaymentAttempt.Status.UNCERTAIN)
-        self.assertEqual(reconciled.failure_code, "total_paid_amount_mismatch")
-        self.assertEqual(PaymentIncident.objects.count(), 1)
+        self.assertEqual(reconciled.status, PaymentAttempt.Status.APPROVED)
+        self.assertEqual(reconciled.failure_code, "")
+        self.assertEqual(PaymentIncident.objects.filter(order=order).count(), 2)
         blocked = self.post_attempt(
             order.pk, self.attempt_payload("card", installments=3)
         )
         self.assertEqual(blocked.status_code, 409)
-        self.assertEqual(blocked.json()["code"], "payment_review_required")
+        self.assertEqual(blocked.json()["code"], "order_already_paid")
         self.assertEqual(self.gateway.create_count, 1)
-        self.assertEqual(PaymentAttempt.objects.count(), 1)
-        self.assertEqual(StockMovement.objects.count(), 0)
+        self.assertEqual(PaymentAttempt.objects.filter(order=order).count(), 1)
+        self.assertEqual(
+            StockMovement.objects.filter(variant=variant).count(), 1
+        )
 
     def test_three_x_buyer_interest_from_provider_never_approves_in_sandbox(self):
         order, _listing, variant, _quote = self.make_payment_order()
@@ -866,18 +1133,348 @@ class PaymentAttemptAPITests(PaymentAPITestBase):
         self.assertEqual(PaymentIncident.objects.get(order=order).kind, "installment_policy_mismatch")
         self.assertEqual(Variant.objects.get(pk=variant.pk).stock_quantity, 3)
 
-    def test_one_cent_between_order_paid_and_transaction_paid_is_not_tolerated(self):
+    def test_one_cent_between_order_paid_and_transaction_paid_is_confirmed_and_audited(self):
         order, _listing, variant, _quote = self.make_payment_order()
         legacy = self.historical_card_attempt(order)
         remote = self.historical_card_provider_order(legacy)
         remote["transactions"]["payments"][0]["paid_amount"] = "129.59"
         attempt, _ = _apply_remote_snapshot(legacy.pk, remote, source="reconcile")
-        self.assertEqual(attempt.status, PaymentAttempt.Status.UNCERTAIN)
-        self.assertEqual(attempt.failure_code, "payment_paid_amount_mismatch")
+        self.assertEqual(attempt.status, PaymentAttempt.Status.APPROVED)
+        self.assertEqual(attempt.failure_code, "")
+        self.assertEqual(attempt.evidence["attempt_total_amount"], "129.60")
+        self.assertEqual(attempt.evidence["provider_total_amount"], "129.60")
         self.assertEqual(attempt.evidence["provider_total_paid_amount"], "129.60")
+        self.assertEqual(attempt.evidence["payment_amount"], "129.60")
         self.assertEqual(attempt.evidence["payment_paid_amount"], "129.59")
-        self.assertEqual(PaymentIncident.objects.get(order=order).kind, "amount_mismatch")
+        incident = PaymentIncident.objects.get(order=order, kind="amount_mismatch")
+        self.assertEqual(incident.detail_code, "payment_paid_amount_mismatch")
+        self.assertEqual(incident.evidence["attempt_total_amount"], "129.60")
+        self.assertEqual(incident.evidence["provider_total_amount"], "129.60")
+        self.assertEqual(incident.evidence["provider_total_paid_amount"], "129.60")
+        self.assertEqual(incident.evidence["payment_amount"], "129.60")
+        self.assertEqual(incident.evidence["payment_paid_amount"], "129.59")
+        order.refresh_from_db()
+        self.assertEqual(order.status, Order.Status.PAID)
+        self.assertFalse(order.payment_review_required)
+        self.assertEqual(Variant.objects.get(pk=variant.pk).stock_quantity, 2)
+        self.assertEqual(StockMovement.objects.filter(variant=variant).count(), 1)
+        self.assertEqual(
+            OrderEmailNotification.objects.filter(
+                order=order, kind=OrderEmailNotification.Kind.PAID
+            ).count(),
+            1,
+        )
+
+    def test_regression_three_x_536_68_one_cent_paid_mismatch_confirms_and_audits(self):
+        order, _listing, variant, _quote = self.make_payment_order(
+            price="516.68", shipping="20.00"
+        )
+        PaymentInstallmentRate.objects.filter(
+            settings=self.payment_settings, installments=3
+        ).update(rate_percent="0.0000")
+
+        def create(payload, key):
+            self.assertEqual(payload["total_amount"], "536.68")
+            self.assertEqual(
+                payload["transactions"]["payments"][0]["payment_method"][
+                    "installments"
+                ],
+                3,
+            )
+            remote = provider_order(
+                payload,
+                order_id="ORD01SYNTH3X001",
+                config={"payment_method": {"installments_cost": "seller"}},
+            )
+            self.assertEqual(remote["total_amount"], "536.68")
+            self.assertEqual(remote["total_paid_amount"], "536.68")
+            self.assertEqual(
+                remote["transactions"]["payments"][0]["amount"], "536.68"
+            )
+            remote["transactions"]["payments"][0]["paid_amount"] = "536.67"
+            return remote
+
+        self.gateway.create_handler = create
+        response = self.post_attempt(
+            order.pk, self.attempt_payload("card", installments=3)
+        )
+        self.assertEqual(response.status_code, 201, response.content.decode())
+        attempt = response.json()["attempt"]
+        self.assertEqual(attempt["status"], "approved")
+        self.assertEqual(attempt["failure_code"], "")
+        self.assertEqual(attempt["provider_order_id"], "ORD01SYNTH3X001")
+        stored = PaymentAttempt.objects.get(pk=attempt["attempt_id"])
+        self.assertEqual(stored.status, PaymentAttempt.Status.APPROVED)
+        self.assertEqual(str(stored.total_amount), "536.68")
+        self.assertEqual(str(stored.installment_amount), "178.89")
+        self.assertEqual(stored.installments, 3)
+        self.assertEqual(stored.provider_order_id, "ORD01SYNTH3X001")
+        self.assertEqual(
+            stored.provider_transaction_id, "PAY01TESTTRANSACTION01"
+        )
+        expected_evidence = {
+            "attempt_total_amount": "536.68",
+            "provider_total_amount": "536.68",
+            "provider_total_paid_amount": "536.68",
+            "payment_amount": "536.68",
+            "payment_paid_amount": "536.67",
+        }
+        for key, value in expected_evidence.items():
+            self.assertEqual(stored.evidence[key], value)
+        incident = PaymentIncident.objects.get(order=order, kind="amount_mismatch")
+        self.assertEqual(incident.detail_code, "payment_paid_amount_mismatch")
+        self.assertEqual(
+            incident.evidence["provider_order_id"], "ORD01SYNTH3X001"
+        )
+        self.assertEqual(
+            incident.evidence["provider_transaction_id"],
+            "PAY01TESTTRANSACTION01",
+        )
+        for key, value in expected_evidence.items():
+            self.assertEqual(incident.evidence[key], value)
+        order.refresh_from_db()
+        self.assertEqual(order.status, Order.Status.PAID)
+        self.assertFalse(order.payment_review_required)
+        self.assertIsNotNone(order.paid_at)
+        self.assertEqual(
+            StockReservation.objects.get(order=order).status, "consumed"
+        )
+        self.assertEqual(StockMovement.objects.filter(variant=variant).count(), 1)
+        self.assertEqual(Variant.objects.get(pk=variant.pk).stock_quantity, 2)
+        self.assertEqual(
+            OrderEmailNotification.objects.filter(
+                order=order, kind=OrderEmailNotification.Kind.PAID
+            ).count(),
+            1,
+        )
+
+    def test_material_money_mismatches_less_and_more_in_each_field_still_confirm(self):
+        expected = Decimal("122.40")
+        delta = Decimal("25.00")
+        fields = {
+            "total_amount_mismatch": (
+                "provider_total_amount",
+                lambda remote, value: remote.__setitem__(
+                    "total_amount", value
+                ),
+            ),
+            "total_paid_amount_mismatch": (
+                "provider_total_paid_amount",
+                lambda remote, value: remote.__setitem__(
+                    "total_paid_amount", value
+                ),
+            ),
+            "payment_amount_mismatch": (
+                "payment_amount",
+                lambda remote, value: remote["transactions"]["payments"][0].__setitem__(
+                    "amount", value
+                ),
+            ),
+            "payment_paid_amount_mismatch": (
+                "payment_paid_amount",
+                lambda remote, value: remote["transactions"]["payments"][0].__setitem__(
+                    "paid_amount", value
+                ),
+            ),
+        }
+        for detail, (evidence_key, mutate) in fields.items():
+            for direction, amount in (
+                ("less", expected - delta),
+                ("more", expected + delta),
+            ):
+                value = format(amount, ".2f")
+                with self.subTest(detail=detail, direction=direction):
+                    order, _listing, variant, _quote = self.make_payment_order()
+                    holder = {}
+
+                    def create(
+                        payload,
+                        key,
+                        mutate=mutate,
+                        value=value,
+                        holder=holder,
+                    ):
+                        remote = provider_order(
+                            payload,
+                            order_id="ORD01MATFIELDS01",
+                            config={
+                                "payment_method": {
+                                    "installments_cost": "seller"
+                                }
+                            },
+                        )
+                        self.assertEqual(remote["total_amount"], "122.40")
+                        mutate(remote, value)
+                        holder["remote"] = remote
+                        return remote
+
+                    self.gateway.create_handler = create
+                    response = self.post_attempt(
+                        order.pk,
+                        self.attempt_payload("card", installments=1),
+                    )
+                    self.assertEqual(
+                        response.status_code, 201, response.content.decode()
+                    )
+                    attempt = response.json()["attempt"]
+                    self.assertEqual(attempt["status"], "approved")
+                    self.assertEqual(attempt["failure_code"], "")
+                    stored = PaymentAttempt.objects.get(
+                        pk=attempt["attempt_id"]
+                    )
+                    expected_evidence = {
+                        "attempt_total_amount": "122.40",
+                        "provider_total_amount": "122.40",
+                        "provider_total_paid_amount": "122.40",
+                        "payment_amount": "122.40",
+                        "payment_paid_amount": "122.40",
+                    }
+                    expected_evidence[evidence_key] = value
+                    for field, expected_value in expected_evidence.items():
+                        self.assertEqual(
+                            stored.evidence[field], expected_value
+                        )
+                    incident = PaymentIncident.objects.get(
+                        order=order, kind="amount_mismatch"
+                    )
+                    self.assertEqual(incident.detail_code, detail)
+                    for field, expected_value in expected_evidence.items():
+                        self.assertEqual(
+                            incident.evidence[field], expected_value
+                        )
+                    order.refresh_from_db()
+                    self.assertEqual(order.status, Order.Status.PAID)
+                    self.assertFalse(order.payment_review_required)
+                    self.assertEqual(
+                        StockMovement.objects.filter(variant=variant).count(),
+                        1,
+                    )
+                    self.assertEqual(
+                        Variant.objects.get(pk=variant.pk).stock_quantity, 2
+                    )
+                    attempt_again, classification = _apply_remote_snapshot(
+                        stored.pk, holder["remote"], source="reconcile"
+                    )
+                    self.assertEqual(
+                        attempt_again.status, PaymentAttempt.Status.APPROVED
+                    )
+                    self.assertEqual(classification.incident_kind, "")
+                    self.assertEqual(
+                        PaymentIncident.objects.filter(order=order).count(), 1
+                    )
+                    self.assertEqual(
+                        StockMovement.objects.filter(variant=variant).count(),
+                        1,
+                    )
+
+    def test_late_approval_with_money_mismatch_stays_late_without_fulfillment(self):
+        order, _listing, variant, _quote = self.make_payment_order()
+        captured = {}
+
+        def create(payload, key):
+            captured["payload"] = payload
+            return pix_pending_order(
+                payload, order_id="ORD01LATEMISMAT1"
+            )
+
+        self.gateway.create_handler = create
+        attempt, _payload = self.create_pix_attempt(order)
+        order.refresh_from_db()
+        hold = order.payment_hold_until
+        self.assertIsNotNone(hold)
+        remote = provider_order(
+            captured["payload"], order_id="ORD01LATEMISMAT1"
+        )
+        remote["transactions"]["payments"][0]["paid_amount"] = "119.99"
+        self.gateway.get_handler = lambda order_id: remote
+        reconcile_attempt(
+            attempt["attempt_id"], now=hold + timedelta(seconds=1)
+        )
+        stored = PaymentAttempt.objects.get(pk=attempt["attempt_id"])
+        self.assertEqual(stored.status, PaymentAttempt.Status.APPROVED)
+        self.assertEqual(stored.failure_code, "approved_after_expiry")
+        self.assertEqual(stored.evidence["payment_paid_amount"], "119.99")
+        order.refresh_from_db()
+        self.assertEqual(order.status, Order.Status.AWAITING_PAYMENT)
+        self.assertTrue(order.payment_review_required)
+        self.assertEqual(order.payment_review_reason, "late_approval")
+        self.assertTrue(
+            PaymentIncident.objects.filter(
+                order=order,
+                kind="late_approval",
+                detail_code="order_expired",
+            ).exists()
+        )
+        incident = PaymentIncident.objects.get(
+            order=order,
+            kind="amount_mismatch",
+            detail_code="payment_paid_amount_mismatch",
+        )
+        self.assertEqual(
+            incident.evidence["attempt_total_amount"], "120.00"
+        )
+        self.assertEqual(incident.evidence["provider_total_amount"], "120.00")
+        self.assertEqual(
+            incident.evidence["provider_total_paid_amount"], "120.00"
+        )
+        self.assertEqual(incident.evidence["payment_amount"], "120.00")
+        self.assertEqual(incident.evidence["payment_paid_amount"], "119.99")
+        self.assertEqual(
+            StockMovement.objects.filter(variant=variant).count(), 0
+        )
         self.assertEqual(Variant.objects.get(pk=variant.pk).stock_quantity, 3)
+        self.assertFalse(
+            OrderEmailNotification.objects.filter(
+                order=order, kind=OrderEmailNotification.Kind.PAID
+            ).exists()
+        )
+
+    def test_money_mismatch_with_compromised_stock_stays_in_review_without_stock(self):
+        order, _listing, variant, _quote = self.make_payment_order(stock=1)
+        Variant.objects.filter(pk=variant.pk).update(stock_quantity=0)
+
+        def create(payload, key):
+            remote = provider_order(
+                payload, order_id="ORD01NOSTOCKMIS1"
+            )
+            remote["transactions"]["payments"][0]["paid_amount"] = "119.99"
+            return remote
+
+        self.gateway.create_handler = create
+        response = self.post_attempt(
+            order.pk, self.attempt_payload("pix")
+        )
+        self.assertEqual(response.status_code, 201, response.content.decode())
+        attempt = response.json()["attempt"]
+        self.assertEqual(attempt["status"], "approved")
+        self.assertEqual(attempt["failure_code"], "paid_stock_unavailable")
+        stored = PaymentAttempt.objects.get(pk=attempt["attempt_id"])
+        self.assertEqual(stored.evidence["payment_paid_amount"], "119.99")
+        self.assertTrue(
+            PaymentIncident.objects.filter(
+                order=order, kind="stock_unavailable"
+            ).exists()
+        )
+        self.assertTrue(
+            PaymentIncident.objects.filter(
+                order=order,
+                kind="amount_mismatch",
+                detail_code="payment_paid_amount_mismatch",
+            ).exists()
+        )
+        order.refresh_from_db()
+        self.assertNotEqual(order.status, Order.Status.PAID)
+        self.assertTrue(order.payment_review_required)
+        self.assertEqual(order.payment_review_reason, "paid_stock_unavailable")
+        self.assertEqual(
+            StockMovement.objects.filter(variant=variant).count(), 0
+        )
+        self.assertEqual(Variant.objects.get(pk=variant.pk).stock_quantity, 0)
+        self.assertFalse(
+            OrderEmailNotification.objects.filter(
+                order=order, kind=OrderEmailNotification.Kind.PAID
+            ).exists()
+        )
 
     def test_search_http_malformed_and_transport_failures_keep_charge_blocked(self):
         order, _listing, variant, _quote = self.make_payment_order()

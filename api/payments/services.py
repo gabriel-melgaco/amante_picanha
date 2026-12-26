@@ -201,6 +201,7 @@ class Classification:
     card_brand: str = ""
     challenge_url: str = ""
     action_required: bool = False
+    monetary_mismatches: tuple = ()
 
     def sanitized_evidence(self):
         return dict(self.evidence or {})
@@ -1098,11 +1099,14 @@ def classify_remote_order(attempt, order, runtime, data, *, source, now=None):
         return incident("reference_mismatch", "external_reference_mismatch")
     safe_order_id = provider_order_id
 
+    expected_total = Decimal(attempt.total_amount)
+    monetary_mismatches = []
     remote_total = _parse_remote_money(data.get("total_amount"))
-    if remote_total is not None:
-        evidence["provider_total_amount"] = _money(remote_total)
-    if remote_total is None or remote_total != Decimal(attempt.total_amount):
+    if remote_total is None:
         return incident("amount_mismatch", "total_amount_mismatch")
+    evidence["provider_total_amount"] = _money(remote_total)
+    if remote_total != expected_total:
+        monetary_mismatches.append("total_amount_mismatch")
     if not _remote_currency_ok(data):
         return incident("currency_mismatch", "currency_not_brl")
     remote_account = data.get("user_id")
@@ -1116,6 +1120,8 @@ def classify_remote_order(attempt, order, runtime, data, *, source, now=None):
     payment, payment_error = _payment_from_remote(data)
     payment_status = ""
     payment_detail = ""
+    payment_amount = None
+    payment_paid = None
     if not payment_error and payment is not None:
         payment_status = _safe_code(payment.get("status"), "")[:32]
         payment_detail = _safe_code(payment.get("status_detail"), "")[:64]
@@ -1159,11 +1165,14 @@ def classify_remote_order(attempt, order, runtime, data, *, source, now=None):
         parsed_paid = _parse_remote_money(remote_total_paid)
         if parsed_paid is not None:
             evidence["provider_total_paid_amount"] = _money(parsed_paid)
-        if (
-            parsed_paid is None
-            or parsed_paid != Decimal(attempt.total_amount)
-        ) and remote_order_status == "processed":
+        if parsed_paid is None and remote_order_status == "processed":
             return incident("amount_mismatch", "total_paid_amount_mismatch")
+    if (
+        parsed_paid is not None
+        and parsed_paid != expected_total
+        and remote_order_status == "processed"
+    ):
+        monetary_mismatches.append("total_paid_amount_mismatch")
 
     if attempt.method == PaymentAttempt.Method.CARD and attempt.installments > 1:
         if installments_cost == "buyer":
@@ -1177,7 +1186,7 @@ def classify_remote_order(attempt, order, runtime, data, *, source, now=None):
             )
         paid_proven = (
             parsed_paid is not None
-            and parsed_paid == Decimal(attempt.total_amount)
+            and parsed_paid == expected_total
         )
         if (
             installments_cost == ""
@@ -1190,18 +1199,22 @@ def classify_remote_order(attempt, order, runtime, data, *, source, now=None):
                 "installments_cost_unverified",
             )
 
-    if payment_amount is None or payment_amount != Decimal(attempt.total_amount):
+    if payment_amount is None:
         return incident("amount_mismatch", "payment_amount_mismatch")
+    if payment_amount != expected_total:
+        monetary_mismatches.append("payment_amount_mismatch")
     raw_payment_paid = payment.get("paid_amount")
     if raw_payment_paid is not None:
         parsed_payment_paid = _parse_remote_money(raw_payment_paid)
-        if parsed_payment_paid is None or (
-            remote_order_status == "processed"
-            and parsed_payment_paid != Decimal(attempt.total_amount)
-        ):
+        if parsed_payment_paid is None:
             return incident(
                 "amount_mismatch", "payment_paid_amount_mismatch"
             )
+        if (
+            remote_order_status == "processed"
+            and parsed_payment_paid != expected_total
+        ):
+            monetary_mismatches.append("payment_paid_amount_mismatch")
     payment_method = payment.get("payment_method")
     if not isinstance(payment_method, dict):
         return incident("provider_contract", "payment_method_missing")
@@ -1288,11 +1301,29 @@ def classify_remote_order(attempt, order, runtime, data, *, source, now=None):
             failure_code=reversal_code,
         )
 
+    remote_approved = bool(
+        remote_order_status == "processed"
+        and remote_order_detail == "accredited"
+        and payment_status == "processed"
+        and payment_detail == "accredited"
+    )
+    if monetary_mismatches and not remote_approved:
+        return incident("amount_mismatch", monetary_mismatches[0])
+
     if remote_order_status == "processed":
         if remote_order_detail != "accredited":
             return incident("provider_contract", "unexpected_order_detail")
         if payment_status == "processed" and payment_detail == "accredited":
-            return result(PaymentAttempt.Status.APPROVED)
+            if parsed_paid is None:
+                return incident("amount_mismatch", "total_paid_amount_mismatch")
+            if payment_paid is None:
+                return incident(
+                    "amount_mismatch", "payment_paid_amount_mismatch"
+                )
+            return result(
+                PaymentAttempt.Status.APPROVED,
+                monetary_mismatches=tuple(monetary_mismatches),
+            )
         return incident("provider_contract", "approval_transaction_not_accredited")
 
     if remote_order_status == "action_required":
@@ -1531,6 +1562,15 @@ def _apply_classification_locked(
     runtime = get_mercado_pago_runtime()
     _sync_attempt_identity(attempt, classification)
     _merge_evidence(attempt, classification)
+    for detail in classification.monetary_mismatches:
+        _create_incident(
+            order,
+            attempt,
+            "amount_mismatch",
+            detail,
+            classification.sanitized_evidence(),
+            now=now,
+        )
     changed = True
     is_terminal_approved = attempt.status == PaymentAttempt.Status.APPROVED
 

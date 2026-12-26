@@ -10,6 +10,7 @@ from django.utils import timezone
 from orders.models import (
     CommercialLimitReservation,
     Order,
+    OrderEmailNotification,
     StockReservation,
 )
 from orders.services import cancel_owned_order, expire_overdue_orders
@@ -71,7 +72,7 @@ class PaymentWebhookTests(PaymentAPITestBase):
         remote["transactions"]["payments"][0]["payment_method"]["installment_amount"] = "30.84"
         attempt, _ = _apply_remote_snapshot(legacy.pk, remote, source="create")
         self.assertEqual(attempt.status, PaymentAttempt.Status.UNCERTAIN)
-        self.assertEqual(attempt.failure_code, "total_paid_amount_mismatch")
+        self.assertEqual(attempt.failure_code, "installments_cost_unverified")
         self.assertEqual(attempt.provider_order_id, remote_id)
         self.assertEqual(attempt.evidence["attempt_total_amount"], "83.19")
         self.assertEqual(attempt.evidence["provider_total_amount"], "83.19")
@@ -82,7 +83,14 @@ class PaymentWebhookTests(PaymentAPITestBase):
         self.assertEqual(attempt.evidence["installments"], 3)
         self.assertNotIn("installment_amount", attempt.evidence)
         self.assertEqual(PaymentIncident.objects.count(), 1)
-        self.assertEqual(PaymentIncident.objects.get().evidence["source"], "create")
+        incident = PaymentIncident.objects.get()
+        self.assertEqual(incident.kind, "installment_policy_mismatch")
+        self.assertEqual(incident.detail_code, "installments_cost_unverified")
+        self.assertEqual(incident.evidence["source"], "create")
+        self.assertEqual(incident.evidence["attempt_total_amount"], "83.19")
+        self.assertEqual(incident.evidence["provider_total_amount"], "83.19")
+        self.assertEqual(incident.evidence["provider_total_paid_amount"], "92.53")
+        self.assertEqual(incident.evidence["payment_paid_amount"], "92.52")
 
         self.gateway.get_handler = lambda order_id: remote
         body = webhook_body(remote)
@@ -95,6 +103,7 @@ class PaymentWebhookTests(PaymentAPITestBase):
         self.assertEqual(process_webhook_event(PaymentWebhookEvent.objects.get().pk)["status"], "processed")
         reconciled = reconcile_attempt(legacy.pk, now=timezone.now() + timedelta(seconds=1))
         self.assertEqual(reconciled.status, PaymentAttempt.Status.UNCERTAIN)
+        self.assertEqual(reconciled.failure_code, "installments_cost_unverified")
         self.assertEqual(reconciled.evidence["provider_total_paid_amount"], "92.53")
         self.assertEqual(reconciled.evidence["payment_paid_amount"], "92.52")
         self.assertEqual(PaymentIncident.objects.count(), 1)
@@ -106,7 +115,7 @@ class PaymentWebhookTests(PaymentAPITestBase):
         order.refresh_from_db()
         self.assertEqual(order.status, Order.Status.AWAITING_PAYMENT)
         self.assertTrue(order.payment_review_required)
-        self.assertEqual(order.payment_review_reason, "amount_mismatch")
+        self.assertEqual(order.payment_review_reason, "installment_policy_mismatch")
         self.assertEqual(StockMovement.objects.count(), 0)
         self.assertEqual(Variant.objects.get(pk=variant.pk).stock_quantity, 3)
 
@@ -312,6 +321,98 @@ class PaymentWebhookTests(PaymentAPITestBase):
         self.get_attempt(order.pk, attempt["attempt_id"])
         self.assertEqual(StockMovement.objects.count(), 1)
         self.assertEqual(Variant.objects.get(pk=variant.pk).stock_quantity, 2)
+
+    def test_amount_mismatch_webhook_reconcile_and_get_do_not_duplicate_side_effects(self):
+        order, _listing, variant, _quote = self.make_payment_order()
+        captured = {}
+
+        def create(payload, key):
+            captured["payload"] = payload
+            remote = provider_order(
+                payload,
+                order_id="ORD01WEBMISMATCH1",
+                config={"payment_method": {"installments_cost": "seller"}},
+            )
+            remote["transactions"]["payments"][0]["paid_amount"] = "119.99"
+            return remote
+
+        self.gateway.create_handler = create
+        response = self.post_attempt(
+            order.pk, self.attempt_payload("pix")
+        )
+        self.assertEqual(response.status_code, 201, response.content.decode())
+        attempt = response.json()["attempt"]
+        self.assertEqual(attempt["status"], "approved")
+        self.assertEqual(attempt["failure_code"], "")
+        approved_remote = provider_order(
+            captured["payload"],
+            order_id="ORD01WEBMISMATCH1",
+            config={"payment_method": {"installments_cost": "seller"}},
+        )
+        approved_remote["transactions"]["payments"][0]["paid_amount"] = "119.99"
+        self.gateway.get_handler = lambda order_id: approved_remote
+        order.refresh_from_db()
+        self.assertEqual(order.status, Order.Status.PAID)
+        self.assertFalse(order.payment_review_required)
+        self.assertEqual(
+            PaymentIncident.objects.filter(
+                order=order,
+                kind="amount_mismatch",
+                detail_code="payment_paid_amount_mismatch",
+            ).count(),
+            1,
+        )
+        self.assertEqual(
+            OrderEmailNotification.objects.filter(
+                order=order, kind=OrderEmailNotification.Kind.PAID
+            ).count(),
+            1,
+        )
+        self.assertEqual(
+            StockMovement.objects.filter(variant=variant).count(), 1
+        )
+        self.assertEqual(Variant.objects.get(pk=variant.pk).stock_quantity, 2)
+
+        event = self._store_signed_event(approved_remote, action="order.updated")
+        self.assertEqual(
+            process_webhook_event(event.pk)["status"], "processed"
+        )
+        self.assertEqual(
+            process_webhook_event(event.pk)["status"], "duplicate"
+        )
+        reconciled = reconcile_attempt(
+            attempt["attempt_id"],
+            include_terminal=True,
+            now=timezone.now() + timedelta(seconds=1),
+        )
+        self.assertEqual(reconciled.status, PaymentAttempt.Status.APPROVED)
+        self.assertEqual(reconciled.failure_code, "")
+        detail = self.get_attempt(order.pk, attempt["attempt_id"])
+        self.assertEqual(detail.status_code, 200)
+        self.assertEqual(detail.json()["attempt"]["status"], "approved")
+        stored = PaymentAttempt.objects.get(pk=attempt["attempt_id"])
+        self.assertEqual(stored.evidence["attempt_total_amount"], "120.00")
+        self.assertEqual(stored.evidence["provider_total_amount"], "120.00")
+        self.assertEqual(stored.evidence["provider_total_paid_amount"], "120.00")
+        self.assertEqual(stored.evidence["payment_amount"], "120.00")
+        self.assertEqual(stored.evidence["payment_paid_amount"], "119.99")
+        self.assertEqual(
+            PaymentIncident.objects.filter(order=order).count(), 1
+        )
+        self.assertEqual(
+            OrderEmailNotification.objects.filter(
+                order=order, kind=OrderEmailNotification.Kind.PAID
+            ).count(),
+            1,
+        )
+        self.assertEqual(
+            StockMovement.objects.filter(variant=variant).count(), 1
+        )
+        self.assertEqual(Variant.objects.get(pk=variant.pk).stock_quantity, 2)
+        order.refresh_from_db()
+        self.assertEqual(order.status, Order.Status.PAID)
+        self.assertFalse(order.payment_review_required)
+        self.assertEqual(order.payment_review_reason, "")
 
     def test_commercial_limit_stays_consumed_after_paid_order(self):
         order, listing, variant, _quote = self.make_payment_order(
@@ -714,10 +815,24 @@ class PaymentWebhookTests(PaymentAPITestBase):
         self.assertEqual(attempts.json()["count"], 3)
         incidents = self.client.get("/api/management/payments/incidents/")
         self.assertEqual(incidents.status_code, 200)
-        self.assertEqual(incidents.json()["count"], 1)
+        self.assertEqual(incidents.json()["count"], 4)
         incident_body = incidents.json()
         self.assertNotIn("52998224725", json.dumps(incident_body))
-        evidence = incident_body["results"][0]["evidence"]
+        results = incident_body["results"]
+        self.assertEqual(
+            {item["detail_code"] for item in results},
+            {
+                "total_amount_mismatch",
+                "total_paid_amount_mismatch",
+                "payment_amount_mismatch",
+                "payment_paid_amount_mismatch",
+            },
+        )
+        evidence = next(
+            item["evidence"]
+            for item in results
+            if item["detail_code"] == "total_amount_mismatch"
+        )
         self.assertEqual(evidence["provider_order_id"], "ORD01ADMININC01")
         self.assertEqual(evidence["attempt_total_amount"], "122.40")
         self.assertEqual(evidence["provider_total_amount"], "1.00")
