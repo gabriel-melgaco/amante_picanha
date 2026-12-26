@@ -160,8 +160,8 @@ class PurchaseInfo:
 class TrackingInfo:
     id: str
     status: str
-    tracking_code: str
-    tracking_url: str
+    tracking_code: str | None
+    tracking_url: str | None
     protocol: str
     posted_at: str | None
     delivered_at: str | None
@@ -628,16 +628,27 @@ def _parse_tracking_entry(order_id, entry):
     if not isinstance(entry, dict):
         raise MelhorEnvioInvalidResponse("Resposta inválida.")
     status = _clean_text(entry.get("status"), 64)
-    tracking_code = _clean_text(entry.get("tracking"), 64)
-    protocol = _clean_text(entry.get("protocol"), 64)
-    tracking_url = entry.get("url")
-    if (
-        not status
-        or not tracking_code
-        or not protocol
-        or not _valid_http_url(tracking_url)
-    ):
+    if not status:
         raise MelhorEnvioInvalidResponse("Resposta inválida.")
+    # Unposted shipments (pending/released/generated) may lack tracking data.
+    tracking_code = entry.get("tracking")
+    if tracking_code is not None:
+        if not isinstance(tracking_code, str):
+            raise MelhorEnvioInvalidResponse("Resposta inválida.")
+        tracking_code = _clean_text(tracking_code, 64)
+    protocol = entry.get("protocol")
+    if protocol is None:
+        protocol = ""
+    elif isinstance(protocol, str):
+        protocol = _clean_text(protocol, 64) or ""
+    else:
+        raise MelhorEnvioInvalidResponse("Resposta inválida.")
+    tracking_url = entry.get("url")
+    if tracking_url is not None:
+        if isinstance(tracking_url, str) and not tracking_url.strip():
+            tracking_url = None
+        elif not _valid_http_url(tracking_url):
+            raise MelhorEnvioInvalidResponse("Resposta inválida.")
     timestamps = {}
     for key in ("posted_at", "delivered_at"):
         value = entry.get(key)

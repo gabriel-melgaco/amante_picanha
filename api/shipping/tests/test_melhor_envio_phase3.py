@@ -512,12 +512,14 @@ class FulfillmentClientTests(SimpleTestCase):
         bad_entries = [
             {**entry, "status": ""},
             {**entry, "status": 5},
-            {**entry, "tracking": ""},
+            {**entry, "tracking": 123},
+            {**entry, "tracking": ["BR123456789BR"]},
             {**entry, "url": "javascript:alert(1)"},
             {**entry, "url": "ftp://example.com/x"},
-            {**entry, "protocol": ""},
+            {**entry, "url": 123},
+            {**entry, "protocol": 123},
             {**entry, "posted_at": 123},
-            {key: value for key, value in entry.items() if key != "tracking"},
+            {**entry, "delivered_at": True},
             "posted",
         ]
         for bad in bad_entries:
@@ -539,6 +541,51 @@ class FulfillmentClientTests(SimpleTestCase):
         parsed = self.client.get_tracking("fixture-token", ["order-1"])
         self.assertEqual(parsed["order-1"].status, "posted")
         self.assertIsNone(parsed["order-1"].delivered_at)
+
+    def test_get_tracking_accepts_unposted_shipments_without_tracking_data(self):
+        cases = [
+            {
+                "status": "pending",
+                "tracking": None,
+                "url": None,
+                "protocol": "",
+                "posted_at": None,
+                "delivered_at": None,
+            },
+            {"status": "released"},
+            {"status": "generated", "tracking": None, "protocol": None},
+            {"status": "pending", "tracking": "", "url": "", "protocol": "  "},
+        ]
+        for case in cases:
+            with self.subTest(case=case):
+                self.request.return_value = FakeResponse(
+                    200, {"order-1": case}
+                )
+                result = self.client.get_tracking("fixture-token", ["order-1"])
+                self.assertEqual(
+                    result,
+                    {
+                        "order-1": TrackingInfo(
+                            id="order-1",
+                            status=case["status"],
+                            tracking_code=None,
+                            tracking_url=None,
+                            protocol="",
+                            posted_at=None,
+                            delivered_at=None,
+                        )
+                    },
+                )
+        self.assert_post(
+            "/api/v2/me/shipment/tracking", {"orders": ["order-1"]}
+        )
+
+        # URLs are still validated when present, even before posting.
+        self.request.return_value = FakeResponse(200, {
+            "order-1": {"status": "pending", "url": "javascript:alert(1)"},
+        })
+        with self.assertRaises(MelhorEnvioInvalidResponse):
+            self.client.get_tracking("fixture-token", ["order-1"])
 
     def test_new_methods_require_token_and_map_http_errors(self):
         for operation in self.operations(""):
