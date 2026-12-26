@@ -10,6 +10,12 @@ vi.mock('../api/orders.js', () => ({
   fetchManagedOrders: vi.fn(),
   fetchManagedOrder: vi.fn(),
   cancelManagedOrder: vi.fn(),
+  addManagedOrderToMelhorEnvioCart: vi.fn(),
+  discardManagedOrderMelhorEnvioUncertain: vi.fn(),
+  purchaseManagedOrderMelhorEnvio: vi.fn(),
+  generateManagedOrderMelhorEnvioLabel: vi.fn(),
+  printManagedOrderMelhorEnvioLabel: vi.fn(),
+  syncManagedOrderMelhorEnvio: vi.fn(),
   fetchOrders: vi.fn(),
   fetchOrder: vi.fn(),
   createOrder: vi.fn(),
@@ -17,9 +23,11 @@ vi.mock('../api/orders.js', () => ({
 }))
 
 import {
+  addManagedOrderToMelhorEnvioCart,
   cancelManagedOrder,
   fetchManagedOrder,
   fetchManagedOrders,
+  syncManagedOrderMelhorEnvio,
 } from '../api/orders.js'
 
 const ORDER_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
@@ -38,6 +46,60 @@ function summary(overrides = {}) {
     reservation_expires_at: '2026-12-21T22:30:00+00:00',
     ...overrides,
   }
+}
+
+const SHIPMENT_ID = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
+
+function melhorEnvio(overrides = {}) {
+  return {
+    version: 0,
+    attempt: 1,
+    invoice_key: '',
+    price_mismatch: false,
+    blocked_code: '',
+    can_add_to_cart: false,
+    can_purchase: false,
+    can_generate: false,
+    can_print: false,
+    can_sync: false,
+    can_discard_uncertain: false,
+    shipments: [],
+    ...overrides,
+  }
+}
+
+function shipment(overrides = {}) {
+  return {
+    id: SHIPMENT_ID,
+    attempt: 1,
+    volume_index: 0,
+    status: 'pending',
+    status_label: 'Pendente',
+    remote_order_id: 'ME-API-1',
+    protocol: 'PROTO-API-1',
+    cart_price: '20.00',
+    purchase_price: null,
+    tracking_code: '',
+    tracking_url: null,
+    last_error_code: '',
+    status_changed_at: null,
+    created_at: '2026-12-21T22:00:00+00:00',
+    updated_at: '2026-12-21T22:00:00+00:00',
+    ...overrides,
+  }
+}
+
+function paidFixture(envOverrides = {}) {
+  return detail({
+    status: 'paid',
+    status_label: 'Pago',
+    paid_at: '2026-12-21T22:01:00+00:00',
+    timeline: [
+      { type: 'created', at: '2026-12-21T22:00:00+00:00' },
+      { type: 'paid', at: '2026-12-21T22:01:00+00:00' },
+    ],
+    melhor_envio: melhorEnvio(envOverrides),
+  })
 }
 
 function detail(overrides = {}) {
@@ -109,6 +171,7 @@ function detail(overrides = {}) {
     packing_algorithm_version: 'v1',
     packing_settings_version: 0,
     timeline: [{ type: 'created', at: '2026-12-21T22:00:00+00:00' }],
+    melhor_envio: melhorEnvio(),
     ...overrides,
   }
 }
@@ -211,5 +274,123 @@ describe('ManagementOrders', () => {
     )
     await userEvent.setup().click(screen.getByRole('button', { name: 'Tentar novamente' }))
     expect(await screen.findByText('Nenhum pedido encontrado.')).toBeInTheDocument()
+  })
+
+  it('adds a paid order to the Melhor Envio cart, refreshes the detail and preserves filters', async () => {
+    const user = userEvent.setup()
+    const paid = paidFixture({ can_add_to_cart: true })
+    const updated = paidFixture({
+      can_add_to_cart: false,
+      can_purchase: true,
+      can_sync: true,
+      shipments: [shipment()],
+    })
+    const synced = paidFixture({
+      can_add_to_cart: false,
+      can_generate: true,
+      can_sync: true,
+      shipments: [shipment({
+        status: 'released',
+        status_label: 'Liberado',
+        purchase_price: '20.00',
+      })],
+    })
+    fetchManagedOrders.mockResolvedValue({
+      kind: 'ok',
+      status: 200,
+      count: 1,
+      page: 1,
+      pageSize: 20,
+      pages: 1,
+      results: [summary({ status: 'paid', status_label: 'Pago' })],
+    })
+    fetchManagedOrder.mockResolvedValue({ kind: 'ok', status: 200, order: paid })
+    addManagedOrderToMelhorEnvioCart.mockResolvedValue({
+      kind: 'ok',
+      status: 200,
+      order: updated,
+    })
+    syncManagedOrderMelhorEnvio.mockResolvedValue({
+      kind: 'ok',
+      status: 200,
+      order: synced,
+    })
+
+    render(<ManagementOrders />)
+    await screen.findByRole('button', { name: `Ver detalhe do pedido ${ORDER_ID}` })
+    await user.selectOptions(screen.getByLabelText('Status'), 'paid')
+    await user.click(screen.getByRole('button', { name: 'Filtrar' }))
+    await waitFor(() => {
+      expect(fetchManagedOrders).toHaveBeenLastCalledWith(
+        expect.objectContaining({ status: 'paid' }),
+      )
+    })
+
+    await user.click(screen.getByRole('button', {
+      name: `Ver detalhe do pedido ${ORDER_ID}`,
+    }))
+    expect(await screen.findByRole('heading', { name: 'Envio pelo Melhor Envio' }))
+      .toBeInTheDocument()
+    const key = '1'.repeat(44)
+    await user.type(
+      screen.getByLabelText('Chave da NF-e (opcional, 44 dígitos)'),
+      key,
+    )
+    await user.click(screen.getByRole('button', { name: 'Adicionar ao carrinho' }))
+
+    await waitFor(() => {
+      expect(addManagedOrderToMelhorEnvioCart).toHaveBeenCalledWith(
+        ORDER_ID,
+        { invoiceKey: key },
+      )
+    })
+    expect(await screen.findByText('Pendente')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Comprar frete' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Adicionar ao carrinho' }))
+      .not.toBeInTheDocument()
+
+    await waitFor(() => {
+      expect(fetchManagedOrders.mock.calls.length).toBeGreaterThanOrEqual(3)
+      expect(fetchManagedOrders).toHaveBeenLastCalledWith(
+        expect.objectContaining({ status: 'paid' }),
+      )
+    })
+
+    await user.click(screen.getByRole('button', { name: 'Atualizar status' }))
+    expect(await screen.findByText('Liberado')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Gerar etiqueta' })).toBeInTheDocument()
+    await waitFor(() => {
+      expect(fetchManagedOrders).toHaveBeenLastCalledWith(
+        expect.objectContaining({ status: 'paid' }),
+      )
+    })
+
+    await user.click(screen.getByRole('button', { name: 'Voltar à lista' }))
+    expect(screen.getByLabelText('Status')).toHaveValue('paid')
+  })
+
+  it('shows an accessible safe alert when a shipment action fails and keeps the detail', async () => {
+    const user = userEvent.setup()
+    const paid = paidFixture({ can_add_to_cart: true })
+    fetchManagedOrder.mockResolvedValue({ kind: 'ok', status: 200, order: paid })
+    addManagedOrderToMelhorEnvioCart.mockResolvedValue({
+      kind: 'provider_unavailable',
+      status: 502,
+      code: 'melhor_envio_provider_unavailable',
+      detail: 'mensagem crua do provedor',
+    })
+
+    render(<ManagementOrders />)
+    await screen.findByRole('button', { name: `Ver detalhe do pedido ${ORDER_ID}` })
+    await user.click(screen.getByRole('button', {
+      name: `Ver detalhe do pedido ${ORDER_ID}`,
+    }))
+    await user.click(screen.getByRole('button', { name: 'Adicionar ao carrinho' }))
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(/Melhor Envio está indisponível/)
+    expect(alert.textContent).not.toContain('melhor_envio_provider_unavailable')
+    expect(alert.textContent).not.toContain('mensagem crua do provedor')
+    expect(screen.getByText('Ana Silva')).toBeInTheDocument()
   })
 })

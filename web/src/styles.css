@@ -1015,6 +1015,23 @@ body.dialog-open{overflow:hidden}
 .order-admin-snapshots section{padding:.75rem;border:1px solid var(--line);border-radius:.5rem;background:var(--surface);min-width:0;overflow-wrap:anywhere}
 .order-admin-snapshots h4{margin:0 0 .4rem;font-size:.9rem}
 .order-admin-snapshots p,.order-admin-snapshots address{margin:.2rem 0;font-style:normal;line-height:1.5}
+.admin-melhor-envio{display:grid;gap:.75rem;padding-top:1rem;border-top:1px solid var(--line);min-width:0}
+.admin-melhor-envio h4{margin:0;font-size:.95rem}
+.admin-melhor-envio__notice,.admin-melhor-envio__mismatch{margin:0;padding:.6rem .75rem;border:1px solid var(--line);border-radius:.45rem;background:var(--surface);color:var(--mut);line-height:1.5}
+.admin-melhor-envio__mismatch p{margin:0}
+.admin-melhor-envio__cart{display:grid;gap:.5rem;max-width:32rem}
+.admin-melhor-envio__cart label{display:block;margin-bottom:.3rem;font-size:.8rem;color:var(--mut)}
+.admin-melhor-envio__cart input{width:100%;min-height:44px;padding:.5rem .65rem;border:1px solid var(--line);border-radius:.45rem;background:#fff;color:#16242f;font:inherit}
+.admin-melhor-envio__cart .account-actions{margin-top:.25rem}
+.admin-melhor-envio__confirm{display:grid;gap:.5rem;padding:.75rem;border:1px solid var(--line);border-radius:.5rem;background:var(--surface)}
+.admin-melhor-envio__confirm p{margin:0}
+.admin-melhor-envio__confirm .account-actions{margin-top:.25rem}
+.admin-melhor-envio__confirm label{display:flex;align-items:center;gap:.5rem;min-height:44px}
+.shipment-list{display:grid;gap:.65rem;margin:0;padding:0;list-style:none}
+.shipment-item{display:grid;gap:.4rem;padding:.7rem;border:1px solid var(--line);border-radius:.5rem;background:rgba(21,34,46,.45);min-width:0}
+.shipment-item .field-error{margin:0}
+.admin-melhor-envio__link{margin:0}
+.admin-melhor-envio__link a{display:inline-flex;align-items:center;min-height:44px;color:var(--accent)}
 @media(max-width:560px){
   .order-detail-items>li{flex-direction:column}
   .order-admin-filters{flex-direction:column;align-items:stretch}

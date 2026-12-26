@@ -7,6 +7,7 @@ import {
 } from '../api/orders.js'
 import { formatBRL } from '../lib/cart.js'
 import { paymentReviewMessage } from '../lib/paymentMessages.js'
+import AdminMelhorEnvioShipment from '../components/AdminMelhorEnvioShipment.jsx'
 import AuthAlert from '../components/AuthAlert.jsx'
 
 const PAGE_SIZE = 20
@@ -196,6 +197,13 @@ export default function ManagementOrders() {
     if (result.kind === 'anonymous') refresh({ quiet: true })
   }
 
+  function handleOrderChange(nextOrder) {
+    if (!mounted.current) return
+    setDetail({ phase: 'ready', order: nextOrder, error: null })
+    setActionError('')
+    setAttempt(value => value + 1)
+  }
+
   return (
     <section className="account-section admin-orders" aria-labelledby="orders-admin-title">
       <div className="account-toolbar">
@@ -373,6 +381,12 @@ export default function ManagementOrders() {
                   {detail.order.paid_at && <> · Pago em {formatDateTime(detail.order.paid_at)}</>}
                 </p>
               </section>
+
+              <AdminMelhorEnvioShipment
+                order={detail.order}
+                onOrderChange={handleOrderChange}
+                onError={() => setActionError('')}
+              />
 
               {actionError && (
                 <AuthAlert tone="error" autoFocus>{actionError}</AuthAlert>
