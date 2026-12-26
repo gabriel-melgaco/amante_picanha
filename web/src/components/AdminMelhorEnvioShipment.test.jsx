@@ -242,7 +242,11 @@ describe('AdminMelhorEnvioShipment', () => {
       name: 'Confirmei que não há envio no carrinho',
     })
     const confirm = screen.getByRole('button', { name: 'Confirmar' })
+    expect(confirm).toBeDisabled()
+    await user.click(confirm)
+    expect(discardManagedOrderMelhorEnvioUncertain).not.toHaveBeenCalled()
     await user.click(checkbox)
+    expect(confirm).toBeEnabled()
     await user.click(confirm)
 
     await waitFor(() => {
@@ -287,6 +291,37 @@ describe('AdminMelhorEnvioShipment', () => {
         { invoiceKey: key },
       )
     })
+  })
+
+  it('shows a sanitized error on a pending shipment after purchase rejection', () => {
+    renderShipment(order({}, {
+      can_purchase: true,
+      shipments: [shipment({
+        status: 'pending',
+        status_label: 'Pendente',
+        last_error_code: 'melhor_envio_provider_server_error',
+      })],
+    }))
+
+    expect(screen.getByText(/erro interno/i)).toBeInTheDocument()
+    expect(screen.queryByText('melhor_envio_provider_server_error'))
+      .not.toBeInTheDocument()
+  })
+
+  it('shows a sanitized error on a released shipment after generate refusal', () => {
+    renderShipment(order({}, {
+      can_generate: true,
+      shipments: [shipment({
+        status: 'released',
+        status_label: 'Liberado',
+        last_error_code: 'melhor_envio_generate_failed',
+      })],
+    }))
+
+    expect(screen.getByText('O Melhor Envio recusou a geração da etiqueta.'))
+      .toBeInTheDocument()
+    expect(screen.queryByText('melhor_envio_generate_failed'))
+      .not.toBeInTheDocument()
   })
 
   it('confirms the purchase total inline before calling purchase', async () => {

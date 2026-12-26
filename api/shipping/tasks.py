@@ -21,6 +21,7 @@ TRANSIENT_ERROR_CODES = frozenset(
     {
         "melhor_envio_provider_timeout",
         "melhor_envio_provider_unavailable",
+        "melhor_envio_provider_server_error",
         "melhor_envio_rate_limited",
     }
 )

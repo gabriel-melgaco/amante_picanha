@@ -1198,7 +1198,7 @@ class QuoteListingAndStockTests(QuoteAPITestBase):
         for exc, status, code in (
             (MelhorEnvioTimeout, 504, "melhor_envio_provider_timeout"),
             (MelhorEnvioRateLimited, 503, "melhor_envio_rate_limited"),
-            (MelhorEnvioServerError, 502, "melhor_envio_provider_unavailable"),
+            (MelhorEnvioServerError, 502, "melhor_envio_provider_server_error"),
         ):
             with self.subTest(code=code):
                 FailingClient.error = exc

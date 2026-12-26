@@ -593,6 +593,37 @@ class AddToCartTests(FulfillmentTestBase):
         self.assertEqual(attempt, 2)
         self.assertEqual([row.pk for row in active], [rows[1].pk])
 
+    def test_add_to_cart_server_error_becomes_uncertain(self):
+        cart = self.patch_cart(
+            domain_error("melhor_envio_provider_server_error", 502)
+        )
+        with self.assertRaises(MelhorEnvioDomainError) as caught:
+            add_order_to_cart(self.order.pk)
+        self.assertEqual(caught.exception.code, "melhor_envio_cart_uncertain")
+        row = self.shipments()[0]
+        self.assertEqual(row.status, "cart_uncertain")
+        self.assertEqual(row.last_error_code, "melhor_envio_provider_server_error")
+        self.assertIsNone(row.lease_expires_at)
+        self.assertIsNotNone(row.last_error_at)
+
+        with self.assertRaises(MelhorEnvioDomainError) as caught:
+            add_order_to_cart(self.order.pk)
+        self.assertEqual(caught.exception.code, "melhor_envio_cart_uncertain")
+        self.assertEqual(cart.call_count, 1)
+
+    def test_discard_handles_expired_cart_preparing_lease(self):
+        self.make_shipment(
+            status="cart_preparing",
+            remote_order_id=None,
+            cart_price=None,
+            lease_expires_at=timezone.now() - timedelta(seconds=1),
+        )
+        discard_uncertain_cart(self.order.pk, confirm=True)
+        row = self.shipments()[0]
+        self.assertEqual(row.status, "cart_failed")
+        self.assertIsNone(row.lease_expires_at)
+        self.assertEqual(row.last_error_code, "melhor_envio_provider_timeout")
+
     def test_expired_cart_preparing_lease_becomes_uncertain_without_provider(self):
         self.make_shipment(
             status="cart_preparing",
@@ -716,6 +747,44 @@ class PurchaseTests(FulfillmentTestBase):
         self.assertIsNotNone(row.last_error_at)
         self.assertIsNone(row.purchase_price)
 
+    def test_purchase_server_error_becomes_uncertain(self):
+        self.make_shipment()
+        self.patch_purchase(
+            domain_error("melhor_envio_provider_server_error", 502)
+        )
+        with self.assertRaises(MelhorEnvioDomainError) as caught:
+            purchase_order_shipments(self.order.pk, confirm=True)
+        self.assertEqual(
+            caught.exception.code, "melhor_envio_provider_server_error"
+        )
+        row = self.shipments()[0]
+        self.assertEqual(row.status, "purchase_uncertain")
+        self.assertEqual(row.last_error_code, "melhor_envio_provider_server_error")
+        purchase = self.patch_purchase([])
+        with self.assertRaises(MelhorEnvioDomainError) as caught:
+            purchase_order_shipments(self.order.pk, confirm=True)
+        self.assertEqual(caught.exception.code, "melhor_envio_purchase_uncertain")
+        purchase.assert_not_called()
+
+    def test_purchase_success_clears_previous_error(self):
+        self.make_shipment(
+            status="pending",
+            last_error_code="melhor_envio_provider_unavailable",
+            last_error_at=timezone.now(),
+        )
+        self.patch_purchase(
+            [
+                purchase_info(
+                    CheckoutShipmentInfo("ME-1", "released", Decimal("20.00"))
+                )
+            ]
+        )
+        purchase_order_shipments(self.order.pk, confirm=True)
+        row = self.shipments()[0]
+        self.assertEqual(row.status, "released")
+        self.assertEqual(row.last_error_code, "")
+        self.assertIsNone(row.last_error_at)
+
     def test_purchase_timeout_becomes_uncertain_and_sync_resolves(self):
         self.make_shipment()
         self.patch_purchase(domain_error("melhor_envio_provider_timeout", 504))
@@ -784,6 +853,37 @@ class PurchaseTests(FulfillmentTestBase):
 
 
 class GenerateAndPrintTests(FulfillmentTestBase):
+    def test_generate_server_error_becomes_uncertain(self):
+        self.make_shipment(status="released")
+        generate = self.patch_generate(
+            domain_error("melhor_envio_provider_server_error", 502)
+        )
+        with self.assertRaises(MelhorEnvioDomainError) as caught:
+            generate_order_labels(self.order.pk)
+        self.assertEqual(
+            caught.exception.code, "melhor_envio_provider_server_error"
+        )
+        row = self.shipments()[0]
+        self.assertEqual(row.status, "generate_uncertain")
+        self.assertEqual(row.last_error_code, "melhor_envio_provider_server_error")
+        with self.assertRaises(MelhorEnvioDomainError) as caught:
+            generate_order_labels(self.order.pk)
+        self.assertEqual(caught.exception.code, "melhor_envio_generate_uncertain")
+        self.assertEqual(generate.call_count, 1)
+
+    def test_generate_success_clears_previous_error(self):
+        self.make_shipment(
+            status="released",
+            last_error_code="melhor_envio_generate_failed",
+            last_error_at=timezone.now(),
+        )
+        self.patch_generate([{"ME-1": (True, "ok")}])
+        generate_order_labels(self.order.pk)
+        row = self.shipments()[0]
+        self.assertEqual(row.status, "generated")
+        self.assertEqual(row.last_error_code, "")
+        self.assertIsNone(row.last_error_at)
+
     def test_generate_uncertain_blocks_until_sync_or_webhook(self):
         self.make_shipment(status="released")
         generate = self.patch_generate(
@@ -982,6 +1082,53 @@ class SyncAndStatusMatrixTests(FulfillmentTestBase):
         self.assertEqual(caught.exception.code, "melhor_envio_cart_uncertain")
         tracking.assert_not_called()
         self.assertEqual(self.shipments()[0].status, "cart_uncertain")
+
+    def test_sync_clears_previous_error_on_status_update(self):
+        now = timezone.now()
+        self.make_shipment(
+            status="pending",
+            last_error_code="melhor_envio_provider_unavailable",
+            last_error_at=now - timedelta(minutes=5),
+        )
+        self.patch_tracking(
+            [{"ME-1": tracking_info("ME-1", "released", tracking_code="BR123")}]
+        )
+        sync_order_shipments(self.order.pk)
+        row = self.shipments()[0]
+        self.assertEqual(row.status, "released")
+        self.assertEqual(row.last_error_code, "")
+        self.assertIsNone(row.last_error_at)
+
+    def test_apply_shipment_status_clears_error_on_success_only(self):
+        now = timezone.now()
+        shipment = self.make_shipment(
+            status="pending",
+            last_error_code="melhor_envio_provider_unavailable",
+            last_error_at=now,
+            status_changed_at=now - timedelta(minutes=10),
+        )
+        self.assertIs(
+            apply_shipment_status(shipment, status="pending", event_at=now),
+            True,
+        )
+        shipment.refresh_from_db()
+        self.assertEqual(shipment.last_error_code, "")
+        self.assertIsNone(shipment.last_error_at)
+
+        shipment.last_error_code = "melhor_envio_provider_unavailable"
+        shipment.last_error_at = now
+        shipment.save(update_fields=["last_error_code", "last_error_at"])
+        self.assertIs(
+            apply_shipment_status(
+                shipment, status="released", event_at=now - timedelta(minutes=1)
+            ),
+            False,
+        )
+        shipment.refresh_from_db()
+        self.assertEqual(
+            shipment.last_error_code, "melhor_envio_provider_unavailable"
+        )
+        self.assertEqual(shipment.last_error_at, now)
 
     def test_apply_shipment_status_matrix(self):
         now = timezone.now()
@@ -1238,10 +1385,32 @@ class ShipmentCapabilitiesTests(FulfillmentTestBase):
             status="cart_preparing",
             remote_order_id=None,
             cart_price=None,
+            lease_expires_at=timezone.now() + timedelta(seconds=60),
         )
         capabilities = shipment_capabilities(self.order)
         self.assertEqual(capabilities["blocked_code"], "shipment_unavailable")
         self.assert_capabilities_all_blocked(capabilities)
+
+    def test_capabilities_sweep_expired_cart_preparing_lease(self):
+        self.make_shipment(
+            status="cart_preparing",
+            remote_order_id=None,
+            cart_price=None,
+            lease_expires_at=timezone.now() - timedelta(seconds=1),
+        )
+        capabilities = shipment_capabilities(self.order)
+        self.assertEqual(capabilities["blocked_code"], "cart_uncertain")
+        self.assertIs(capabilities["can_discard_uncertain"], True)
+        for key in (
+            "can_add_to_cart", "can_purchase", "can_generate", "can_print",
+            "can_sync",
+        ):
+            self.assertIs(capabilities[key], False, key)
+        row = self.shipments()[0]
+        self.assertEqual(row.status, "cart_uncertain")
+        self.assertIsNone(row.lease_expires_at)
+        self.assertEqual(row.last_error_code, "melhor_envio_provider_timeout")
+        self.assertIsNotNone(row.last_error_at)
 
     def test_capabilities_version_and_attempt_track_latest_shipments(self):
         first = self.make_shipment(status="cart_failed", remote_order_id=None,

@@ -224,9 +224,9 @@ Pré-requisitos manuais:
    atualizam o estado do envio.
 3. **Documento do remetente**: na página **Frete**, preencha CPF (11 dígitos)
    ou CNPJ (14 dígitos) em **CPF/CNPJ**; é obrigatório para criar o envio.
-   Inscrição estadual e CNAE são opcionais. Com NF-e (chave informada por
-   pedido), preencha a inscrição estadual quando aplicável; sem chave, o
-   envio usa declaração de conteúdo (`non_commercial: true`, sem
+   CNAE é opcional; a inscrição estadual é opcional sem NF-e, mas obrigatória
+   quando a chave da NF-e é informada no pedido. Sem chave, o envio usa
+   declaração de conteúdo (`non_commercial: true`, sem
    `options.invoice`).
 4. **Saldo**: em produção, garanta saldo suficiente na carteira do Melhor
    Envio antes da primeira compra; sem saldo o provedor recusa o checkout. O
@@ -257,7 +257,7 @@ Comportamento de incerteza e volumes:
   (transportadoras como Correios, J&T, Loggi, Total Express e iMile não
   aceitam vários volumes em uma única chamada), com estado agregado no
   detalhe do pedido.
-- Timeout/erro de rede após enviar o carrinho deixa o envio em
+- Timeout/erro de rede/erro 5xx após enviar o carrinho deixa o envio em
   `cart_uncertain` e a chamada **não** é repetida automaticamente. Confira o
   carrinho no painel do Melhor Envio; só depois de confirmar que não há envio
   criado use **Liberar nova tentativa (confirmei que não há envio no

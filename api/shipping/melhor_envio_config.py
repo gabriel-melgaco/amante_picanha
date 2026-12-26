@@ -58,6 +58,7 @@ INTERNAL_ERROR_CODES = frozenset(
         "melhor_envio_reauthorization_required",
         "melhor_envio_provider_timeout",
         "melhor_envio_provider_unavailable",
+        "melhor_envio_provider_server_error",
         "melhor_envio_rate_limited",
         "melhor_envio_invalid_response",
         "melhor_envio_version_conflict",
@@ -71,6 +72,7 @@ CONNECTION_ERROR_CODES = frozenset(
         "melhor_envio_provider_timeout",
         "melhor_envio_provider_unavailable",
         "melhor_envio_provider_network",
+        "melhor_envio_provider_server_error",
         "melhor_envio_rate_limited",
         "melhor_envio_invalid_response",
     }

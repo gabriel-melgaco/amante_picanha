@@ -285,6 +285,7 @@ describe('Melhor Envio management API mutations and errors', () => {
       [409, 'melhor_envio_service_unavailable', 'service_unavailable'],
       [504, 'melhor_envio_provider_timeout', 'provider_timeout'],
       [502, 'melhor_envio_provider_unavailable', 'provider_unavailable'],
+      [502, 'melhor_envio_provider_server_error', 'provider_unavailable'],
       [503, 'melhor_envio_rate_limited', 'rate_limited'],
       [502, 'melhor_envio_invalid_response', 'invalid_response'],
     ]

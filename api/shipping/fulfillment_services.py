@@ -61,6 +61,7 @@ _UNCERTAIN_CODES = frozenset(
     {
         "melhor_envio_provider_timeout",
         "melhor_envio_provider_network",
+        "melhor_envio_provider_server_error",
         "melhor_envio_invalid_response",
     }
 )
@@ -429,6 +430,46 @@ def _create_preparing(order, environment, attempt, volume_index, invoice_key, no
     )
 
 
+def _stale_preparing(shipments, now):
+    return [
+        shipment
+        for shipment in shipments
+        if shipment.status == "cart_preparing"
+        and (shipment.lease_expires_at is None or shipment.lease_expires_at <= now)
+    ]
+
+
+def _mark_stale_preparing_uncertain(shipments, now):
+    for shipment in shipments:
+        shipment.status = "cart_uncertain"
+        shipment.lease_expires_at = None
+        shipment.status_changed_at = now
+        shipment.last_error_code = "melhor_envio_provider_timeout"
+        shipment.last_error_at = now
+        _save_shipment(
+            shipment,
+            [
+                "status",
+                "lease_expires_at",
+                "status_changed_at",
+                "last_error_code",
+                "last_error_at",
+            ],
+        )
+
+
+def _sweep_expired_preparing(order, shipments, *, now):
+    if not _stale_preparing(shipments, now):
+        return shipments
+    with transaction.atomic():
+        locked_order = _lock_order(order.pk)
+        _attempt, locked_shipments = _lock_active_attempt(locked_order)
+        _mark_stale_preparing_uncertain(
+            _stale_preparing(locked_shipments, now), now
+        )
+        return locked_shipments
+
+
 def _finish_cart_volume(shipment_id, *, status, now, code="", info=None):
     with transaction.atomic():
         shipment = (
@@ -481,29 +522,9 @@ def add_order_to_cart(order_id, *, invoice_key="", now=None):
         order = _lock_order(order.pk)
         _require_paid(order)
         attempt, shipments = _lock_active_attempt(order)
-        stale = [
-            s
-            for s in shipments
-            if s.status == "cart_preparing"
-            and (s.lease_expires_at is None or s.lease_expires_at <= now)
-        ]
+        stale = _stale_preparing(shipments, now)
         if stale:
-            for shipment in stale:
-                shipment.status = "cart_uncertain"
-                shipment.lease_expires_at = None
-                shipment.status_changed_at = now
-                shipment.last_error_code = "melhor_envio_provider_timeout"
-                shipment.last_error_at = now
-                _save_shipment(
-                    shipment,
-                    [
-                        "status",
-                        "lease_expires_at",
-                        "status_changed_at",
-                        "last_error_code",
-                        "last_error_at",
-                    ],
-                )
+            _mark_stale_preparing_uncertain(stale, now)
             blocked_error = "melhor_envio_cart_uncertain"
         elif any(s.status == "cart_uncertain" for s in shipments):
             blocked_error = "melhor_envio_cart_uncertain"
@@ -621,6 +642,9 @@ def discard_uncertain_cart(order_id, *, confirm, now=None):
     with transaction.atomic():
         order = _lock_order(order_id)
         _attempt, shipments = _lock_active_attempt(order)
+        stale = _stale_preparing(shipments, now)
+        if stale:
+            _mark_stale_preparing_uncertain(stale, now)
         uncertain = [s for s in shipments if s.status == "cart_uncertain"]
         if not uncertain:
             raise _error("melhor_envio_cart_not_found")
@@ -1053,6 +1077,11 @@ def apply_shipment_status(
         shipment.tracking_url = safe_url
         fields.append("tracking_url")
         changed = True
+    if shipment.last_error_code or shipment.last_error_at is not None:
+        shipment.last_error_code = ""
+        shipment.last_error_at = None
+        fields.extend(["last_error_code", "last_error_at"])
+        changed = True
     if changed:
         _save_shipment(shipment, fields)
     return changed
@@ -1073,7 +1102,9 @@ def queue_fulfillment_emails(order):
 
 
 def shipment_capabilities(order):
+    now = _now()
     attempt, shipments = refreshed_active_attempt(order)
+    shipments = _sweep_expired_preparing(order, shipments, now=now)
     active = [s for s in shipments if s.status not in _EXCLUDED_STATES]
     price_mismatch = any(
         s.cart_price is not None

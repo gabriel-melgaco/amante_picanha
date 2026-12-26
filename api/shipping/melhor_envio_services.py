@@ -16,6 +16,7 @@ from .melhor_envio import (
     MelhorEnvioInvalidResponse,
     MelhorEnvioNetworkError,
     MelhorEnvioRateLimited,
+    MelhorEnvioServerError,
     MelhorEnvioTimeout,
     MelhorEnvioUnauthorized,
 )
@@ -83,6 +84,10 @@ ERROR_DETAILS = {
     "melhor_envio_provider_network": (
         "Falha de rede ao comunicar com o Melhor Envio. Tente novamente."
     ),
+    "melhor_envio_provider_server_error": (
+        "O Melhor Envio retornou um erro interno. Atualize o status antes de "
+        "tentar novamente."
+    ),
     "melhor_envio_order_not_paid": (
         "O pedido precisa estar pago para criar o envio."
     ),
@@ -139,6 +144,7 @@ ERROR_STATUS = {
     "melhor_envio_provider_timeout": 504,
     "melhor_envio_provider_unavailable": 502,
     "melhor_envio_provider_network": 502,
+    "melhor_envio_provider_server_error": 502,
     "melhor_envio_invalid_response": 502,
     "melhor_envio_order_not_paid": 409,
     "melhor_envio_origin_incomplete": 409,
@@ -473,6 +479,8 @@ def _map_client_error(exc):
         )
     if isinstance(exc, MelhorEnvioInvalidResponse):
         return "melhor_envio_invalid_response", None
+    if isinstance(exc, MelhorEnvioServerError):
+        return "melhor_envio_provider_server_error", None
     if isinstance(
         exc, (MelhorEnvioUnauthorized, MelhorEnvioForbidden, MelhorEnvioInvalidGrant)
     ):

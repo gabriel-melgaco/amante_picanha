@@ -19,6 +19,7 @@ from shipping.melhor_envio import (
     MelhorEnvioServerError,
     MelhorEnvioTimeout,
     MelhorEnvioUnauthorized,
+    MelhorEnvioUnprocessable,
     PurchaseInfo,
     ServiceInfo,
     TokenSet,
@@ -505,7 +506,7 @@ class TokenRefreshTests(ServiceTestBase):
     def test_rate_limit_and_server_error_map_to_distinct_codes(self):
         for exc, code in (
             (MelhorEnvioRateLimited(10), "melhor_envio_rate_limited"),
-            (MelhorEnvioServerError("down"), "melhor_envio_provider_unavailable"),
+            (MelhorEnvioServerError("down"), "melhor_envio_provider_server_error"),
         ):
             with self.subTest(code=code):
                 MelhorEnvioConnection.objects.all().delete()
@@ -1086,6 +1087,8 @@ class FulfillmentServiceTests(ServiceTestBase):
         for exc, code in (
             (MelhorEnvioTimeout("t"), "melhor_envio_provider_timeout"),
             (MelhorEnvioInvalidResponse("bad"), "melhor_envio_invalid_response"),
+            (MelhorEnvioServerError("down"), "melhor_envio_provider_server_error"),
+            (MelhorEnvioUnprocessable("no"), "melhor_envio_provider_unavailable"),
             (MelhorEnvioForbidden("f"), "melhor_envio_reauthorization_required"),
         ):
             with self.subTest(code=code):

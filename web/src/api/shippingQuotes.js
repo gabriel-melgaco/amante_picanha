@@ -39,6 +39,7 @@ const ERROR_KINDS = {
   melhor_envio_reauthorization_required: 'reauthorization_required',
   melhor_envio_provider_timeout: 'provider_timeout',
   melhor_envio_provider_unavailable: 'provider_unavailable',
+  melhor_envio_provider_server_error: 'provider_unavailable',
   melhor_envio_invalid_response: 'invalid_response',
   melhor_envio_rate_limited: 'rate_limited',
   profile_required: 'profile_required',

@@ -85,6 +85,7 @@ const SHIPMENT_ERROR_MESSAGES = {
   melhor_envio_provider_timeout: 'O Melhor Envio demorou para responder. Tente novamente.',
   melhor_envio_provider_network: 'Não foi possível conectar ao Melhor Envio. Tente novamente.',
   melhor_envio_provider_unavailable: 'O Melhor Envio está indisponível no momento. Tente novamente.',
+  melhor_envio_provider_server_error: 'O Melhor Envio retornou um erro interno. Atualize o status antes de tentar novamente.',
   melhor_envio_invalid_response: 'O Melhor Envio retornou uma resposta inválida.',
   melhor_envio_rate_limited: 'O Melhor Envio limitou as requisições. Tente novamente em instantes.',
   melhor_envio_reauthorization_required: 'É necessário reautorizar a conta no Melhor Envio.',
@@ -466,10 +467,11 @@ export default function AdminMelhorEnvioShipment({
                     </div>
                   )}
                 </dl>
-                {shipment.status === 'cart_failed' && (
+                {shipment.last_error_code && (
                   <p className="field-error">
-                    Não foi possível adicionar ao carrinho:{' '}
-                    {shipmentErrorMessage(shipment.last_error_code)}
+                    {shipment.status === 'cart_failed'
+                      ? `Não foi possível adicionar ao carrinho: ${shipmentErrorMessage(shipment.last_error_code)}`
+                      : shipmentErrorMessage(shipment.last_error_code)}
                   </p>
                 )}
               </li>
@@ -592,7 +594,7 @@ export default function AdminMelhorEnvioShipment({
               className="account-secondary"
               type="button"
               onClick={handleDiscard}
-              disabled={busy}
+              disabled={busy || !discardConfirmed}
             >
               Confirmar
             </button>

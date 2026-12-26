@@ -405,6 +405,7 @@ describe('orders API contracts', () => {
       [jsonResponse({ code: 'melhor_envio_reauthorization_required' }, 409), 'reauthorization_required'],
       [jsonResponse({ code: 'melhor_envio_provider_timeout' }, 504), 'provider_timeout'],
       [jsonResponse({ code: 'melhor_envio_provider_unavailable' }, 502), 'provider_unavailable'],
+      [jsonResponse({ code: 'melhor_envio_provider_server_error' }, 502), 'provider_unavailable'],
       [jsonResponse({ code: 'melhor_envio_invalid_response' }, 502), 'provider_invalid_response'],
       [jsonResponse({ code: 'melhor_envio_rate_limited' }, 503), 'rate_limited'],
       [jsonResponse({ code: 'melhor_envio_disabled' }, 503), 'disabled'],

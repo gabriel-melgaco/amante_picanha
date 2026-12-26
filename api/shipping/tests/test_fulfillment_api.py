@@ -1,10 +1,11 @@
 import json
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 from unittest.mock import patch
 
 from django.db import DatabaseError
+from django.utils import timezone
 
 from orders.models import Order
 from orders.tests.utils import management_cancel_order_url, management_order_url
@@ -630,6 +631,44 @@ class FulfillmentAPIAuthAndContractTests(FulfillmentAPITestBase):
         self.assertEqual(serialized["remote_order_id"], "ME-ACTIVE")
         self.assertNotIn(str(old.pk), response.content.decode())
         self.assertNotIn("ME-OLD", response.content.decode())
+
+    def test_expired_cart_preparing_recovers_through_admin_detail_and_discard(
+        self,
+    ):
+        shipment = self.make_shipment(
+            order=self.order,
+            attempt=1,
+            volume_index=0,
+            status="cart_preparing",
+            remote_order_id=None,
+            cart_price=None,
+            lease_expires_at=timezone.now() - timedelta(seconds=1),
+        )
+        detail = self.client.get(management_order_url(self.order.pk))
+        self.assertEqual(detail.status_code, 200, detail.content)
+        summary = detail.json()["order"]["melhor_envio"]
+        self.assertEqual(summary["blocked_code"], "cart_uncertain")
+        self.assertIs(summary["can_discard_uncertain"], True)
+        serialized = summary["shipments"][0]
+        self.assertEqual(serialized["status"], "cart_uncertain")
+        self.assertEqual(
+            serialized["last_error_code"], "melhor_envio_provider_timeout"
+        )
+        shipment.refresh_from_db()
+        self.assertEqual(shipment.status, "cart_uncertain")
+        self.assertIsNone(shipment.lease_expires_at)
+
+        response = self.post_action(
+            self.action_url(self.order.pk, "discard-uncertain"),
+            {"confirm": True},
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        updated = response.json()["order"]["melhor_envio"]
+        self.assertEqual(updated["blocked_code"], "")
+        self.assertIs(updated["can_add_to_cart"], True)
+        self.assertEqual(updated["shipments"][0]["status"], "cart_failed")
+        shipment.refresh_from_db()
+        self.assertEqual(shipment.status, "cart_failed")
 
     def test_management_detail_normalizes_null_remote_order_id(self):
         self.make_shipment(

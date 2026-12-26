@@ -74,6 +74,7 @@ class RefreshTaskTests(SimpleTestCase):
         for code, retry_after, minimum in (
             ("melhor_envio_provider_timeout", None, 60),
             ("melhor_envio_provider_unavailable", None, 60),
+            ("melhor_envio_provider_server_error", None, 60),
             ("melhor_envio_rate_limited", 500, 500),
         ):
             with self.subTest(code=code):
