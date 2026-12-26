@@ -271,3 +271,49 @@ def serialize_box(box):
         "created_at": box.created_at.isoformat(),
         "updated_at": box.updated_at.isoformat(),
     }
+
+
+def serialize_melhor_envio_shipment(shipment):
+    from .fulfillment_services import SHIPMENT_STATUS_LABELS
+
+    status = shipment.status
+    return {
+        "id": str(shipment.pk),
+        "attempt": shipment.attempt,
+        "volume_index": shipment.volume_index,
+        "status": status,
+        "status_label": SHIPMENT_STATUS_LABELS.get(status, ""),
+        "remote_order_id": shipment.remote_order_id,
+        "protocol": shipment.protocol,
+        "cart_price": _decimal(shipment.cart_price, 2),
+        "purchase_price": _decimal(shipment.purchase_price, 2),
+        "tracking_code": shipment.tracking_code,
+        "tracking_url": _safe_url(shipment.tracking_url),
+        "last_error_code": shipment.last_error_code,
+        "status_changed_at": _iso(shipment.status_changed_at),
+        "created_at": _iso(shipment.created_at),
+        "updated_at": _iso(shipment.updated_at),
+    }
+
+
+def serialize_melhor_envio_order(order, *, now=None):
+    from .fulfillment_services import shipment_capabilities
+
+    capabilities = shipment_capabilities(order)
+    return {
+        "version": capabilities["version"],
+        "attempt": capabilities["attempt"],
+        "invoice_key": capabilities["invoice_key"],
+        "price_mismatch": capabilities["price_mismatch"],
+        "blocked_code": capabilities["blocked_code"],
+        "can_add_to_cart": capabilities["can_add_to_cart"],
+        "can_purchase": capabilities["can_purchase"],
+        "can_generate": capabilities["can_generate"],
+        "can_print": capabilities["can_print"],
+        "can_sync": capabilities["can_sync"],
+        "can_discard_uncertain": capabilities["can_discard_uncertain"],
+        "shipments": [
+            serialize_melhor_envio_shipment(shipment)
+            for shipment in order.melhor_envio_shipments.all()
+        ],
+    }

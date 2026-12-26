@@ -22,6 +22,8 @@ KNOWN_FIELDS = frozenset(
         "status",
         "created_from",
         "created_to",
+        "invoice_key",
+        "confirm",
     }
 )
 
@@ -192,7 +194,7 @@ def _serialize_latest_payment(order):
     return serialize_attempt_summary(attempt)
 
 
-def serialize_order_detail(order, *, now=None):
+def serialize_order_detail(order, *, now=None, include_melhor_envio=False):
     from django.utils import timezone
 
     from .services import effective_order_deadline, effective_order_status
@@ -276,7 +278,7 @@ def serialize_order_detail(order, *, now=None):
                 ],
             }
         )
-    return {
+    detail = {
         "order_id": str(order.pk),
         "status": status,
         "status_label": _status_label(status),
@@ -304,6 +306,11 @@ def serialize_order_detail(order, *, now=None):
         "packing_settings_version": order.packing_settings_version,
         "timeline": timeline,
     }
+    if include_melhor_envio:
+        from shipping.http import serialize_melhor_envio_order
+
+        detail["melhor_envio"] = serialize_melhor_envio_order(order, now=now)
+    return detail
 
 
 def paginated_payload(queryset, page, page_size, serializer):

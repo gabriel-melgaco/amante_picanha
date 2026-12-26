@@ -1055,6 +1055,7 @@ class OrderReadCancelAndAdminTests(OrderAPITestBase):
         self.assertEqual(detail.status_code, 200)
         self.assertIn("buyer", detail.json()["order"])
         self.assertIn("timeline", detail.json()["order"])
+        self.assertIn("melhor_envio", detail.json()["order"])
         text = detail.content.decode()
         for forbidden in ("fixture-quote-access", "fixture-quote-refresh"):
             self.assertNotIn(forbidden, text)
@@ -1064,6 +1065,7 @@ class OrderReadCancelAndAdminTests(OrderAPITestBase):
         )
         self.assertEqual(cancel.status_code, 200)
         self.assertEqual(cancel.json()["order"]["status"], "cancelled")
+        self.assertIn("melhor_envio", cancel.json()["order"])
         detail = self.client.get(management_order_url(order["order_id"]))
         self.assertEqual(
             [e["type"] for e in detail.json()["order"]["timeline"]],
