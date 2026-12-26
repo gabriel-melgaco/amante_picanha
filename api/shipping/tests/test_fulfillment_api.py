@@ -598,3 +598,63 @@ class FulfillmentAPIAuthAndContractTests(FulfillmentAPITestBase):
             set(cancelled), BASE_DETAIL_KEYS | {"melhor_envio"}
         )
         self.assertEqual(set(cancelled["melhor_envio"]), MELHOR_ENVIO_KEYS)
+
+    def test_management_detail_serializes_only_active_attempt_shipments(self):
+        old = self.make_shipment(
+            order=self.order,
+            attempt=1,
+            volume_index=0,
+            status="cancelled",
+            remote_order_id="ME-OLD",
+            cart_price=Decimal("20.00"),
+            version=1,
+        )
+        active = self.make_shipment(
+            order=self.order,
+            attempt=2,
+            volume_index=0,
+            status="pending",
+            remote_order_id="ME-ACTIVE",
+            cart_price=Decimal("20.00"),
+            version=2,
+        )
+        response = self.client.get(management_order_url(self.order.pk))
+        self.assertEqual(response.status_code, 200, response.content)
+        summary = response.json()["order"]["melhor_envio"]
+        self.assertEqual(summary["attempt"], 2)
+        self.assertEqual(summary["version"], 2)
+        self.assertEqual(len(summary["shipments"]), 1)
+        serialized = summary["shipments"][0]
+        self.assertEqual(serialized["id"], str(active.pk))
+        self.assertEqual(serialized["attempt"], 2)
+        self.assertEqual(serialized["remote_order_id"], "ME-ACTIVE")
+        self.assertNotIn(str(old.pk), response.content.decode())
+        self.assertNotIn("ME-OLD", response.content.decode())
+
+    def test_management_detail_normalizes_null_remote_order_id(self):
+        self.make_shipment(
+            order=self.order,
+            attempt=1,
+            volume_index=0,
+            status="cart_preparing",
+            remote_order_id=None,
+            cart_price=None,
+            version=0,
+        )
+        self.make_shipment(
+            order=self.order,
+            attempt=1,
+            volume_index=1,
+            status="cart_failed",
+            remote_order_id=None,
+            cart_price=None,
+            version=1,
+        )
+        response = self.client.get(management_order_url(self.order.pk))
+        self.assertEqual(response.status_code, 200, response.content)
+        shipments = response.json()["order"]["melhor_envio"]["shipments"]
+        self.assertEqual(len(shipments), 2)
+        self.assertEqual(
+            [shipment["remote_order_id"] for shipment in shipments],
+            ["", ""],
+        )

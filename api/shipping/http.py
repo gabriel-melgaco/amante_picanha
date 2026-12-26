@@ -283,7 +283,7 @@ def serialize_melhor_envio_shipment(shipment):
         "volume_index": shipment.volume_index,
         "status": status,
         "status_label": SHIPMENT_STATUS_LABELS.get(status, ""),
-        "remote_order_id": shipment.remote_order_id,
+        "remote_order_id": shipment.remote_order_id or "",
         "protocol": shipment.protocol,
         "cart_price": _decimal(shipment.cart_price, 2),
         "purchase_price": _decimal(shipment.purchase_price, 2),
@@ -314,6 +314,8 @@ def serialize_melhor_envio_order(order, *, now=None):
         "can_discard_uncertain": capabilities["can_discard_uncertain"],
         "shipments": [
             serialize_melhor_envio_shipment(shipment)
-            for shipment in order.melhor_envio_shipments.all()
+            for shipment in order.melhor_envio_shipments.filter(
+                attempt=capabilities["attempt"]
+            )
         ],
     }
