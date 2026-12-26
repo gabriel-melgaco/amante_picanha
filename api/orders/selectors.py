@@ -1,5 +1,7 @@
 from django.db.models import Count, Prefetch
 
+from shipping.models import MelhorEnvioShipment
+
 from .models import Order, OrderItem, OrderItemComponent, OrderOperation
 
 
@@ -29,7 +31,15 @@ def owned_order_detail(user, order_id):
 
 
 def admin_order_detail(order_id):
-    return _detail_queryset(Order.objects.filter(pk=order_id)).first()
+    shipments = Prefetch(
+        "melhor_envio_shipments",
+        queryset=MelhorEnvioShipment.objects.order_by("attempt", "volume_index"),
+    )
+    return (
+        _detail_queryset(Order.objects.filter(pk=order_id))
+        .prefetch_related(shipments)
+        .first()
+    )
 
 
 def operation_snapshot(user, operation_id):

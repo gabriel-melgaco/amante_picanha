@@ -14,6 +14,7 @@ from .melhor_envio import (
     MelhorEnvioForbidden,
     MelhorEnvioInvalidGrant,
     MelhorEnvioInvalidResponse,
+    MelhorEnvioNetworkError,
     MelhorEnvioRateLimited,
     MelhorEnvioTimeout,
     MelhorEnvioUnauthorized,
@@ -79,6 +80,45 @@ ERROR_DETAILS = {
     "melhor_envio_service_unavailable": (
         "Este serviço está indisponível e não pode ser habilitado."
     ),
+    "melhor_envio_provider_network": (
+        "Falha de rede ao comunicar com o Melhor Envio. Tente novamente."
+    ),
+    "melhor_envio_order_not_paid": (
+        "O pedido precisa estar pago para criar o envio."
+    ),
+    "melhor_envio_origin_incomplete": (
+        "Preencha o CPF/CNPJ do remetente na origem de envio."
+    ),
+    "melhor_envio_cart_already_exists": (
+        "Já existe um envio em andamento para este pedido."
+    ),
+    "melhor_envio_cart_uncertain": (
+        "O carrinho ficou incerto. Confira o Melhor Envio e libere uma nova "
+        "tentativa."
+    ),
+    "melhor_envio_cart_not_found": (
+        "Nenhum envio do Melhor Envio foi criado para este pedido."
+    ),
+    "melhor_envio_volume_mapping_unavailable": (
+        "Não foi possível mapear os volumes do pedido para o envio."
+    ),
+    "melhor_envio_purchase_not_ready": (
+        "Os envios ainda não estão prontos para a compra."
+    ),
+    "melhor_envio_purchase_uncertain": (
+        "A compra ficou incerta. Sincronize o status antes de tentar novamente."
+    ),
+    "melhor_envio_generate_not_ready": (
+        "Os envios ainda não estão liberados para gerar a etiqueta."
+    ),
+    "melhor_envio_generate_uncertain": (
+        "A geração da etiqueta ficou incerta. Sincronize o status."
+    ),
+    "melhor_envio_generate_failed": (
+        "O Melhor Envio recusou a geração da etiqueta."
+    ),
+    "melhor_envio_print_not_ready": "As etiquetas ainda não foram geradas.",
+    "melhor_envio_status_invalid": "Status de envio inválido.",
 }
 
 ERROR_STATUS = {
@@ -95,7 +135,21 @@ ERROR_STATUS = {
     "melhor_envio_oauth_denied": 400,
     "melhor_envio_provider_timeout": 504,
     "melhor_envio_provider_unavailable": 502,
+    "melhor_envio_provider_network": 502,
     "melhor_envio_invalid_response": 502,
+    "melhor_envio_order_not_paid": 409,
+    "melhor_envio_origin_incomplete": 409,
+    "melhor_envio_cart_already_exists": 409,
+    "melhor_envio_cart_uncertain": 409,
+    "melhor_envio_cart_not_found": 409,
+    "melhor_envio_volume_mapping_unavailable": 409,
+    "melhor_envio_purchase_not_ready": 409,
+    "melhor_envio_purchase_uncertain": 409,
+    "melhor_envio_generate_not_ready": 409,
+    "melhor_envio_generate_uncertain": 409,
+    "melhor_envio_generate_failed": 409,
+    "melhor_envio_print_not_ready": 409,
+    "melhor_envio_status_invalid": 409,
 }
 
 
@@ -404,6 +458,10 @@ def get_melhor_envio_tracking(order_ids):
 def _map_client_error(exc):
     if isinstance(exc, MelhorEnvioTimeout):
         return "melhor_envio_provider_timeout", None
+    if isinstance(exc, MelhorEnvioNetworkError):
+        # Distinct from 4xx/5xx refusals: fulfillment treats network failures
+        # as ambiguous (uncertain), never as definitive rejections.
+        return "melhor_envio_provider_network", None
     if isinstance(exc, MelhorEnvioRateLimited):
         return (
             "melhor_envio_rate_limited",
