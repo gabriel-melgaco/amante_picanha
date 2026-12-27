@@ -129,6 +129,8 @@ class MelhorEnvioShipmentAdmin(admin.ModelAdmin):
         "tracking_url",
         "last_error_code",
         "last_error_at",
+        "last_error_http_status",
+        "last_error_fields",
         "status_changed_at",
         "lease_expires_at",
         "cart_requested_at",

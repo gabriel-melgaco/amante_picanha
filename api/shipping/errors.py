@@ -20,11 +20,22 @@ class ShippingConflict(ShippingError):
 
 
 class MelhorEnvioDomainError(ShippingError):
-    def __init__(self, code, detail=None, *, status=409, retry_after_seconds=None):
+    def __init__(
+        self,
+        code,
+        detail=None,
+        *,
+        status=409,
+        retry_after_seconds=None,
+        http_status=None,
+        validation_fields=(),
+    ):
         self.code = code
         self.status = status
         self.detail = detail or code
         self.retry_after_seconds = retry_after_seconds
+        self.http_status = http_status
+        self.validation_fields = tuple(validation_fields)
         super().__init__(self.detail)
 
 

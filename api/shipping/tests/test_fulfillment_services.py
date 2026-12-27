@@ -1,3 +1,4 @@
+from copy import deepcopy
 from datetime import timedelta
 from decimal import Decimal
 from unittest.mock import patch
@@ -265,6 +266,58 @@ class CartTagAndInvoiceKeyTests(FulfillmentTestBase):
 
 
 class BuildCartPayloadTests(FulfillmentTestBase):
+    SENDER_KEYS = {
+        "name",
+        "phone",
+        "email",
+        "document",
+        "company_document",
+        "state_register",
+        "postal_code",
+        "address",
+        "number",
+        "complement",
+        "district",
+        "city",
+        "state_abbr",
+        "country_id",
+    }
+    RECIPIENT_KEYS = {
+        "name",
+        "phone",
+        "email",
+        "document",
+        "company_document",
+        "postal_code",
+        "address",
+        "number",
+        "complement",
+        "district",
+        "city",
+        "state_abbr",
+        "country_id",
+    }
+    PRODUCT_KEYS = {"name", "quantity", "unitary_value"}
+    VOLUME_KEYS = {"height", "width", "length", "weight"}
+    OPTION_KEYS = {
+        "insurance_value",
+        "receipt",
+        "own_hand",
+        "reverse",
+        "non_commercial",
+        "tags",
+    }
+
+    def assert_remote_address(self, party, *, keys, address):
+        street = address["street"] if isinstance(address, dict) else address.street
+        state = address["state"] if isinstance(address, dict) else address.state
+        self.assertEqual(set(party), keys)
+        self.assertEqual(party["address"], street)
+        self.assertEqual(party["state_abbr"], state)
+        self.assertEqual(party["country_id"], "BR")
+        self.assertNotIn("street", party)
+        self.assertNotIn("state", party)
+
     def make_kit_order(self):
         kit = self.make_kit([{"variant": self.variant.pk, "quantity": 2}])
         return self.make_paid_order(
@@ -276,6 +329,17 @@ class BuildCartPayloadTests(FulfillmentTestBase):
 
     def test_build_cart_payload_pf_pj_with_and_without_invoice(self):
         order = self.make_kit_order()
+        snapshot_fields = (
+            "local_boxes_snapshot",
+            "provider_packages_snapshot",
+            "address_snapshot",
+            "buyer_snapshot",
+            "service_snapshot",
+        )
+        snapshots = {
+            field: deepcopy(getattr(order, field))
+            for field in snapshot_fields
+        }
         payloads = build_cart_payloads(order)
         self.assertEqual(len(payloads), 1)
         payload = payloads[0]
@@ -285,6 +349,9 @@ class BuildCartPayloadTests(FulfillmentTestBase):
         self.assertEqual(payload["service"], 10)
 
         sender = payload["from"]
+        self.assert_remote_address(
+            sender, keys=self.SENDER_KEYS, address=self.origin
+        )
         self.assertEqual(sender["document"], "52998224725")
         self.assertEqual(sender["company_document"], "")
         self.assertEqual(sender["name"], "Amante da Picanha")
@@ -292,55 +359,91 @@ class BuildCartPayloadTests(FulfillmentTestBase):
         self.assertEqual(sender["state_register"], "ISENTO")
 
         recipient = payload["to"]
+        self.assert_remote_address(
+            recipient,
+            keys=self.RECIPIENT_KEYS,
+            address=order.address_snapshot,
+        )
         self.assertEqual(recipient["document"], "52998224725")
         self.assertEqual(recipient["company_document"], "")
         self.assertEqual(recipient["name"], "Ana Silva")
         self.assertEqual(recipient["email"], order.user.email)
         self.assertEqual(recipient["postal_code"], "01310100")
-        self.assertEqual(recipient["street"], "Avenida Paulista")
         self.assertEqual(recipient["number"], "1000")
         self.assertEqual(recipient["complement"], "10o andar")
         self.assertEqual(recipient["district"], "Bela Vista")
         self.assertEqual(recipient["city"], "São Paulo")
-        self.assertEqual(recipient["state"], "SP")
 
         items = list(order.items.order_by("sort_order", "pk"))
         products = payload["products"]
         self.assertEqual(len(products), 2)
-        self.assertEqual(products[0]["id"], str(items[0].pk))
+        self.assertEqual(set(products[0]), self.PRODUCT_KEYS)
+        self.assertNotIn("id", products[0])
+        self.assertEqual(products[0]["name"], items[0].name)
         self.assertEqual(products[0]["quantity"], "2")
         self.assertEqual(products[0]["unitary_value"], "100.00")
-        self.assertEqual(products[1]["id"], str(items[1].pk))
+        self.assertEqual(set(products[1]), self.PRODUCT_KEYS)
+        self.assertNotIn("id", products[1])
+        self.assertEqual(products[1]["name"], items[1].name)
         self.assertEqual(products[1]["quantity"], "1")
         self.assertEqual(products[1]["unitary_value"], "199.90")
 
         volumes = payload["volumes"]
         self.assertEqual(len(volumes), 1)
         volume = volumes[0]
+        self.assertEqual(set(volume), self.VOLUME_KEYS)
+        self.assertNotIn("format", volume)
+        self.assertNotIn("insurance_value", volume)
         for key in ("height", "width", "length"):
             self.assertIsInstance(volume[key], int)
         self.assertIsInstance(volume["weight"], Decimal)
-        self.assertEqual(
-            sum((Decimal(v["insurance_value"]) for v in volumes), Decimal("0.00")),
-            order.subtotal,
-        )
 
         options = payload["options"]
+        self.assertEqual(set(options), self.OPTION_KEYS)
+        self.assertEqual(Decimal(options["insurance_value"]), order.subtotal)
+        self.assertIs(options["receipt"], False)
+        self.assertIs(options["own_hand"], False)
+        self.assertIs(options["reverse"], False)
         self.assertIs(options["non_commercial"], True)
         self.assertNotIn("invoice", options)
         self.assertEqual(options["tags"], self.expected_tags(order, 1, 0))
 
         with_invoice = build_cart_payloads(order, invoice_key=INVOICE_KEY)[0]
+        self.assertEqual(
+            set(with_invoice["options"]), self.OPTION_KEYS | {"invoice"}
+        )
+        self.assertEqual(
+            Decimal(with_invoice["options"]["insurance_value"]),
+            order.subtotal,
+        )
         self.assertIs(with_invoice["options"]["non_commercial"], False)
         self.assertEqual(with_invoice["options"]["invoice"], {"key": INVOICE_KEY})
         self.assertEqual(
             with_invoice["from"]["state_register"], self.origin.state_register
+        )
+        self.assert_remote_address(
+            with_invoice["from"], keys=self.SENDER_KEYS, address=self.origin
+        )
+        self.assert_remote_address(
+            with_invoice["to"],
+            keys=self.RECIPIENT_KEYS,
+            address=order.address_snapshot,
         )
 
         ShippingOrigin.objects.filter(pk=1).update(state_register="")
         without_register = build_cart_payloads(order)[0]
         self.assertEqual(without_register["from"]["state_register"], "")
         self.assertNotIn("invoice", without_register["options"])
+        self.assertEqual(
+            Decimal(without_register["options"]["insurance_value"]),
+            order.subtotal,
+        )
+
+        for field, expected in snapshots.items():
+            self.assertEqual(getattr(order, field), expected, field)
+        order.refresh_from_db()
+        for field, expected in snapshots.items():
+            self.assertEqual(getattr(order, field), expected, field)
 
     def test_build_cart_payload_pj_sender_and_recipient(self):
         ShippingOrigin.objects.filter(pk=1).update(document="12345678901234")
@@ -353,17 +456,43 @@ class BuildCartPayloadTests(FulfillmentTestBase):
             address_id=pj_address.pk,
         )
         payload = build_cart_payloads(order)[0]
+        self.assert_remote_address(
+            payload["from"], keys=self.SENDER_KEYS, address=self.origin
+        )
+        self.assert_remote_address(
+            payload["to"],
+            keys=self.RECIPIENT_KEYS,
+            address=order.address_snapshot,
+        )
         self.assertEqual(payload["from"]["company_document"], "12345678901234")
         self.assertEqual(payload["from"]["document"], "")
         self.assertEqual(payload["to"]["company_document"], "12ABC34501DE35")
         self.assertEqual(payload["to"]["document"], "")
         self.assertEqual(payload["to"]["name"], "Picanha Alfa Ltda")
+        self.assertEqual(
+            Decimal(payload["options"]["insurance_value"]), order.subtotal
+        )
+
+        with_invoice = build_cart_payloads(order, invoice_key=INVOICE_KEY)[0]
+        self.assertEqual(with_invoice["from"]["company_document"], "12345678901234")
+        self.assertEqual(with_invoice["from"]["document"], "")
+        self.assertEqual(with_invoice["to"]["company_document"], "12ABC34501DE35")
+        self.assertEqual(with_invoice["to"]["document"], "")
+        self.assertEqual(
+            with_invoice["from"]["state_register"], self.origin.state_register
+        )
+        self.assertEqual(with_invoice["options"]["invoice"], {"key": INVOICE_KEY})
+        self.assertIs(with_invoice["options"]["non_commercial"], False)
+        self.assertEqual(
+            Decimal(with_invoice["options"]["insurance_value"]), order.subtotal
+        )
 
     def test_build_cart_payload_multiple_volumes_have_unique_tags(self):
         order = self.make_paid_order(
             [self.single_item(self.listing, self.variant, quantity=9)],
             provider=multi_volume_provider,
         )
+        snapshot = deepcopy(order.provider_packages_snapshot)
         payloads = build_cart_payloads(order)
         self.assertEqual(len(payloads), 2)
         tags = [payload["options"]["tags"] for payload in payloads]
@@ -376,13 +505,37 @@ class BuildCartPayloadTests(FulfillmentTestBase):
         )
         tag_names = [entry[0]["tag"] for entry in tags]
         self.assertEqual(len(set(tag_names)), 2)
+        for index, payload in enumerate(payloads):
+            self.assertEqual(len(payload["volumes"]), 1)
+            self.assertEqual(set(payload["volumes"][0]), self.VOLUME_KEYS)
+            self.assertNotIn("insurance_value", payload["volumes"][0])
+            self.assertNotIn("format", payload["volumes"][0])
+            self.assertEqual(set(payload["options"]), self.OPTION_KEYS)
+            self.assertEqual(
+                Decimal(payload["options"]["insurance_value"]),
+                Decimal(snapshot[index]["insurance_value"]),
+            )
+            self.assert_remote_address(
+                payload["from"], keys=self.SENDER_KEYS, address=self.origin
+            )
+            self.assert_remote_address(
+                payload["to"],
+                keys=self.RECIPIENT_KEYS,
+                address=order.address_snapshot,
+            )
+            for product in payload["products"]:
+                self.assertEqual(set(product), self.PRODUCT_KEYS)
+                self.assertNotIn("id", product)
+                self.assertIsInstance(product["quantity"], str)
+                self.assertIsInstance(product["unitary_value"], str)
         insured = sum(
-            Decimal(payload["volumes"][0]["insurance_value"])
-            for payload in payloads
+            (Decimal(payload["options"]["insurance_value"]) for payload in payloads),
+            Decimal("0.00"),
         )
         self.assertEqual(insured, order.subtotal)
         quantities = [payload["products"][0]["quantity"] for payload in payloads]
         self.assertEqual(quantities, ["3", "6"])
+        self.assertEqual(order.provider_packages_snapshot, snapshot)
 
     def test_build_cart_payload_blocks_invalid_inputs_before_provider(self):
         unpaid = self.make_paid_order(
@@ -501,6 +654,8 @@ class AddToCartTests(FulfillmentTestBase):
         self.assertEqual(rows[1].last_error_code, "melhor_envio_provider_unavailable")
         self.assertIsNotNone(rows[1].last_error_at)
         self.assertIsNone(rows[1].lease_expires_at)
+        self.assertIsNone(rows[1].last_error_http_status)
+        self.assertEqual(rows[1].last_error_fields, [])
 
         cart = self.patch_cart([cart_info("ME-2")])
         result = add_order_to_cart(order.pk)
@@ -513,6 +668,96 @@ class AddToCartTests(FulfillmentTestBase):
         self.assertEqual(rows[0].remote_order_id, "ME-1")
         self.assertEqual(rows[1].remote_order_id, "ME-2")
         self.assertEqual([row.attempt for row in rows], [1, 1])
+
+    def test_add_to_cart_validation_error_retains_sanitized_metadata_and_retries_only_missing_volume(
+        self,
+    ):
+        order = self.two_volume_order()
+        validation = MelhorEnvioDomainError(
+            "melhor_envio_provider_validation_error",
+            "O Melhor Envio recusou os dados do envio.",
+            status=422,
+            http_status=422,
+            validation_fields=("volumes", "from.document", "token"),
+        )
+        cart = self.patch_cart([cart_info("ME-1"), validation])
+        with self.assertRaises(MelhorEnvioDomainError) as caught:
+            add_order_to_cart(order.pk)
+        self.assertEqual(
+            caught.exception.code, "melhor_envio_provider_validation_error"
+        )
+        self.assertEqual(caught.exception.status, 422)
+        self.assertNotEqual(
+            caught.exception.code, "melhor_envio_provider_unavailable"
+        )
+        rows = self.shipments(order)
+        self.assertEqual([row.status for row in rows], ["pending", "cart_failed"])
+        self.assertEqual(rows[0].remote_order_id, "ME-1")
+        self.assertIsNone(rows[1].remote_order_id)
+        self.assertEqual(
+            rows[1].last_error_code, "melhor_envio_provider_validation_error"
+        )
+        self.assertEqual(rows[1].last_error_http_status, 422)
+        self.assertEqual(
+            rows[1].last_error_fields, ["from.document", "volumes"]
+        )
+        self.assertIsNone(rows[1].lease_expires_at)
+        self.assertIsNotNone(rows[1].last_error_at)
+        for secret in ("token", "52998224725", "Rua Confidencial"):
+            self.assertNotIn(secret, repr(rows[1].last_error_fields))
+
+        cart_retry = self.patch_cart([cart_info("ME-2")])
+        result = add_order_to_cart(order.pk)
+        self.assertEqual(result.pk, order.pk)
+        self.assertEqual(cart.call_count, 2)
+        self.assertEqual(cart_retry.call_count, 1)
+        payload = cart_retry.call_args[0][0]
+        self.assertEqual(
+            payload["options"]["tags"], self.expected_tags(order, 1, 1)
+        )
+        rows = self.shipments(order)
+        self.assertEqual([row.status for row in rows], ["pending", "pending"])
+        self.assertEqual(rows[0].remote_order_id, "ME-1")
+        self.assertEqual(rows[1].remote_order_id, "ME-2")
+        self.assertEqual(rows[1].last_error_code, "")
+        self.assertIsNone(rows[1].last_error_http_status)
+        self.assertEqual(rows[1].last_error_fields, [])
+
+    def test_add_to_cart_validation_failure_without_remote_id_follows_existing_retry(
+        self,
+    ):
+        validation = MelhorEnvioDomainError(
+            "melhor_envio_provider_validation_error",
+            "O Melhor Envio recusou os dados do envio.",
+            status=422,
+            http_status=422,
+            validation_fields=("volumes",),
+        )
+        self.patch_cart([validation])
+        with self.assertRaises(MelhorEnvioDomainError) as caught:
+            add_order_to_cart(self.order.pk)
+        self.assertEqual(
+            caught.exception.code, "melhor_envio_provider_validation_error"
+        )
+        first = self.shipments()[0]
+        self.assertEqual(first.status, "cart_failed")
+        self.assertIsNone(first.remote_order_id)
+        self.assertEqual(first.last_error_http_status, 422)
+        self.assertEqual(first.last_error_fields, ["volumes"])
+        self.assertIsNone(first.lease_expires_at)
+
+        cart_retry = self.patch_cart([cart_info("ME-2")])
+        add_order_to_cart(self.order.pk)
+        self.assertEqual(cart_retry.call_count, 1)
+        rows = self.shipments()
+        self.assertEqual([row.attempt for row in rows], [1, 2])
+        self.assertEqual(rows[0].status, "cart_failed")
+        self.assertEqual(rows[1].status, "pending")
+        self.assertEqual(rows[1].remote_order_id, "ME-2")
+        self.assertEqual(
+            cart_retry.call_args[0][0]["options"]["tags"],
+            self.expected_tags(self.order, 2, 0),
+        )
 
     def test_add_to_cart_full_success_is_idempotent(self):
         cart = self.patch_cart([cart_info("ME-1")])
@@ -1105,6 +1350,8 @@ class SyncAndStatusMatrixTests(FulfillmentTestBase):
             status="pending",
             last_error_code="melhor_envio_provider_unavailable",
             last_error_at=now,
+            last_error_http_status=422,
+            last_error_fields=["volumes"],
             status_changed_at=now - timedelta(minutes=10),
         )
         self.assertIs(
@@ -1114,10 +1361,21 @@ class SyncAndStatusMatrixTests(FulfillmentTestBase):
         shipment.refresh_from_db()
         self.assertEqual(shipment.last_error_code, "")
         self.assertIsNone(shipment.last_error_at)
+        self.assertIsNone(shipment.last_error_http_status)
+        self.assertEqual(shipment.last_error_fields, [])
 
         shipment.last_error_code = "melhor_envio_provider_unavailable"
         shipment.last_error_at = now
-        shipment.save(update_fields=["last_error_code", "last_error_at"])
+        shipment.last_error_http_status = 422
+        shipment.last_error_fields = ["volumes"]
+        shipment.save(
+            update_fields=[
+                "last_error_code",
+                "last_error_at",
+                "last_error_http_status",
+                "last_error_fields",
+            ]
+        )
         self.assertIs(
             apply_shipment_status(
                 shipment, status="released", event_at=now - timedelta(minutes=1)
@@ -1129,6 +1387,8 @@ class SyncAndStatusMatrixTests(FulfillmentTestBase):
             shipment.last_error_code, "melhor_envio_provider_unavailable"
         )
         self.assertEqual(shipment.last_error_at, now)
+        self.assertEqual(shipment.last_error_http_status, 422)
+        self.assertEqual(shipment.last_error_fields, ["volumes"])
 
     def test_apply_shipment_status_matrix(self):
         now = timezone.now()

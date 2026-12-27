@@ -19,6 +19,8 @@ from .melhor_envio import (
     MelhorEnvioServerError,
     MelhorEnvioTimeout,
     MelhorEnvioUnauthorized,
+    MelhorEnvioUnprocessable,
+    sanitize_validation_fields,
 )
 from .melhor_envio_config import (
     ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
@@ -67,6 +69,10 @@ ERROR_DETAILS = {
     ),
     "melhor_envio_provider_unavailable": (
         "O Melhor Envio está indisponível no momento. Tente novamente."
+    ),
+    "melhor_envio_provider_validation_error": (
+        "O Melhor Envio recusou os dados do envio. Corrija as informações e "
+        "tente novamente."
     ),
     "melhor_envio_rate_limited": (
         "O Melhor Envio limitou as requisições. Tente novamente em instantes."
@@ -143,6 +149,7 @@ ERROR_STATUS = {
     "melhor_envio_oauth_denied": 400,
     "melhor_envio_provider_timeout": 504,
     "melhor_envio_provider_unavailable": 502,
+    "melhor_envio_provider_validation_error": 422,
     "melhor_envio_provider_network": 502,
     "melhor_envio_provider_server_error": 502,
     "melhor_envio_invalid_response": 502,
@@ -167,12 +174,21 @@ def _now():
     return timezone.now()
 
 
-def _error(code, *, retry_after_seconds=None, status=None):
+def _error(
+    code,
+    *,
+    retry_after_seconds=None,
+    status=None,
+    http_status=None,
+    validation_fields=(),
+):
     return MelhorEnvioDomainError(
         code,
         ERROR_DETAILS.get(code, "Não foi possível concluir a operação."),
         status=status or ERROR_STATUS.get(code, 409),
         retry_after_seconds=retry_after_seconds,
+        http_status=http_status,
+        validation_fields=validation_fields,
     )
 
 
@@ -477,6 +493,11 @@ def _map_client_error(exc):
             "melhor_envio_rate_limited",
             getattr(exc, "retry_after_seconds", None),
         )
+    if (
+        isinstance(exc, MelhorEnvioUnprocessable)
+        and getattr(exc, "http_status", 422) == 422
+    ):
+        return "melhor_envio_provider_validation_error", None
     if isinstance(exc, MelhorEnvioInvalidResponse):
         return "melhor_envio_invalid_response", None
     if isinstance(exc, MelhorEnvioServerError):
@@ -794,13 +815,35 @@ def _refresh_with_lease(config, *, proactive, stale_ciphertext):
     return result
 
 
+def _client_error_metadata(exc):
+    if (
+        not isinstance(exc, MelhorEnvioUnprocessable)
+        or getattr(exc, "http_status", 422) != 422
+    ):
+        return {}
+    http_status = getattr(exc, "http_status", 422)
+    if (
+        isinstance(http_status, bool)
+        or not isinstance(http_status, int)
+        or not 400 <= http_status <= 599
+    ):
+        http_status = 422
+    return {
+        "http_status": http_status,
+        "validation_fields": sanitize_validation_fields(
+            getattr(exc, "validation_fields", ())
+        ),
+    }
+
+
 def _raise_operation_error(exc):
     code, retry_after = _map_client_error(exc)
+    metadata = _client_error_metadata(exc)
     if code == "melhor_envio_reauthorization_required":
         _mark_reauthorization_and_raise()
     if code in CONNECTION_ERROR_CODES:
         _record_connection_error(code)
-    raise _error(code, retry_after_seconds=retry_after)
+    raise _error(code, retry_after_seconds=retry_after, **metadata)
 
 
 def _call_authenticated(operation):

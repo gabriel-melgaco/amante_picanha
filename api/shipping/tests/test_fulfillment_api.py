@@ -12,6 +12,7 @@ from orders.tests.utils import management_cancel_order_url, management_order_url
 from orders.tests.utils import cancel_order_url, order_url
 from shipping.errors import MelhorEnvioDomainError, ShippingValidationError
 from shipping.fulfillment_services import SHIPMENT_STATUS_LABELS
+from shipping.melhor_envio import CartShipmentInfo, MelhorEnvioUnprocessable
 from shipping.models import MelhorEnvioShipment
 from shipping.tests.test_fulfillment_services import (
     INVOICE_KEY,
@@ -314,6 +315,95 @@ class FulfillmentAPIAuthAndContractTests(FulfillmentAPITestBase):
                     self.assertEqual(response.status_code, 400)
                     self.assertIn("invoice_key", response.json()["fields"])
                     service.assert_not_called()
+
+    def test_cart_validation_rejection_is_sanitized_not_unavailable_and_retries_as_new_attempt(
+        self,
+    ):
+        calls = []
+
+        class FakeClient:
+            def __init__(self, config):
+                pass
+
+            def add_to_cart(self, access_token, payload):
+                calls.append(payload)
+                if len(calls) == 1:
+                    raise MelhorEnvioUnprocessable(
+                        "Requisição recusada.",
+                        http_status=422,
+                        validation_fields=(
+                            "volumes",
+                            "from.document",
+                            "token",
+                            "52998224725",
+                        ),
+                    )
+                return CartShipmentInfo(
+                    id="ME-API-CART-2",
+                    protocol="PROTO-API-CART-2",
+                    price=Decimal("20.00"),
+                    status="pending",
+                )
+
+        url = self.action_url(self.order.pk, "cart")
+        with patch(
+            "shipping.melhor_envio_services.MelhorEnvioClient", FakeClient
+        ):
+            response = self.post_action(url, {})
+            self.assertEqual(response.status_code, 422, response.content)
+            self.assert_no_store(response)
+            body = response.json()
+            self.assertEqual(
+                body["code"], "melhor_envio_provider_validation_error"
+            )
+            self.assertNotEqual(
+                body["code"], "melhor_envio_provider_unavailable"
+            )
+            text = response.content.decode()
+            for secret in (
+                "52998224725",
+                "token",
+                "Rua",
+                "fixture-quote-access",
+                "fixture-quote-refresh",
+            ):
+                self.assertNotIn(secret, text)
+
+            shipment = MelhorEnvioShipment.objects.get(order=self.order)
+            self.assertEqual(shipment.status, "cart_failed")
+            self.assertIsNone(shipment.remote_order_id)
+            self.assertEqual(
+                shipment.last_error_code,
+                "melhor_envio_provider_validation_error",
+            )
+            self.assertEqual(shipment.last_error_http_status, 422)
+            self.assertEqual(
+                shipment.last_error_fields, ["from.document", "volumes"]
+            )
+            self.assertIsNotNone(shipment.last_error_at)
+            self.assertIsNone(shipment.lease_expires_at)
+
+            retry = self.post_action(url, {})
+            self.assertEqual(retry.status_code, 200, retry.content)
+            self.assertEqual(len(calls), 2)
+            shipments = list(
+                MelhorEnvioShipment.objects.filter(order=self.order).order_by(
+                    "attempt", "volume_index"
+                )
+            )
+            self.assertEqual([row.attempt for row in shipments], [1, 2])
+            self.assertEqual(shipments[0].status, "cart_failed")
+            self.assertEqual(shipments[1].status, "pending")
+            self.assertEqual(shipments[1].remote_order_id, "ME-API-CART-2")
+            self.assertEqual(shipments[1].last_error_code, "")
+            self.assertIsNone(shipments[1].last_error_http_status)
+            self.assertEqual(shipments[1].last_error_fields, [])
+            summary = retry.json()["order"]["melhor_envio"]
+            self.assertEqual(summary["attempt"], 2)
+            self.assertEqual(len(summary["shipments"]), 1)
+            self.assertEqual(
+                summary["shipments"][0]["remote_order_id"], "ME-API-CART-2"
+            )
 
     def test_purchase_discard_generate_sync_require_confirm_and_return_updated_order(
         self,

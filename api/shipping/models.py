@@ -449,6 +449,10 @@ class MelhorEnvioShipment(models.Model):
     tracking_url = models.CharField(max_length=500, blank=True, default="")
     last_error_code = models.CharField(max_length=64, blank=True, default="")
     last_error_at = models.DateTimeField(null=True, blank=True)
+    last_error_http_status = models.PositiveSmallIntegerField(
+        null=True, blank=True
+    )
+    last_error_fields = models.JSONField(default=list, blank=True)
     status_changed_at = models.DateTimeField(null=True, blank=True)
     lease_expires_at = models.DateTimeField(
         null=True, blank=True, db_index=True

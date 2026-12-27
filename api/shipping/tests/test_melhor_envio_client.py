@@ -357,6 +357,67 @@ class ApiClientTests(ClientBase):
             self.client.list_services("fixture-access-token")
         self.assertEqual(caught.exception.retry_after_seconds, 120)
 
+    def test_unprocessable_retains_only_allowlisted_sanitized_fields(self):
+        sensitive = (
+            "provider-secret-detail",
+            "52998224725",
+            "Rua Confidencial",
+            "token-leak",
+            "Peso do pacote 1 não informado",
+        )
+        self.request.return_value = FakeResponse(
+            422,
+            {
+                "error": {
+                    "volumes": [[
+                        "Peso do pacote 1 não informado - 52998224725",
+                    ]],
+                    "from.document": [["CPF 52998224725 inválido"]],
+                    "from": {
+                        "postal_code": ["CEP 01310-100 inválido"],
+                        "street": ["Rua Confidencial"],
+                        "secret": ["token-leak"],
+                    },
+                    "options.invoice.key": [["Chave inválida"]],
+                    "options": {"token": ["token-leak"]},
+                    "unknown_field": ["Rua Confidencial"],
+                    "token": ["token-leak"],
+                },
+                "message": "provider-secret-detail",
+                "cpf": "52998224725",
+            },
+        )
+        with self.assertRaises(MelhorEnvioUnprocessable) as caught:
+            self.client.add_to_cart("fixture-token", {"service": 3})
+        exc = caught.exception
+        self.assertEqual(exc.http_status, 422)
+        self.assertEqual(
+            exc.validation_fields,
+            (
+                "from.document",
+                "from.postal_code",
+                "options.invoice.key",
+                "volumes",
+            ),
+        )
+        text = str(exc)
+        for secret in sensitive:
+            self.assertNotIn(secret, text)
+
+        for response in (
+            FakeResponse(422, "not json"),
+            FakeResponse(422, {"message": "provider-secret-detail"}),
+            FakeResponse(422, {"error": {"token": ["token-leak"]}}),
+        ):
+            with self.subTest(response=response):
+                self.request.return_value = response
+                with self.assertRaises(MelhorEnvioUnprocessable) as caught:
+                    self.client.add_to_cart("fixture-token", {"service": 3})
+                self.assertEqual(caught.exception.http_status, 422)
+                self.assertEqual(caught.exception.validation_fields, ())
+                for secret in sensitive:
+                    self.assertNotIn(secret, str(caught.exception))
+
     def test_timeouts_network_invalid_json_schema_and_size(self):
         self.request.side_effect = requests.Timeout("raw-detail")
         with self.assertRaises(MelhorEnvioTimeout) as caught:

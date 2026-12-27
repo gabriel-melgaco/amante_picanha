@@ -23,6 +23,7 @@ from orders.notifications import queue_order_email
 from orders.services import OrderNotFound
 
 from .errors import MelhorEnvioDomainError, ShippingValidationError
+from .melhor_envio import sanitize_validation_fields
 from .melhor_envio_config import (
     BASE_URLS,
     get_melhor_envio_runtime,
@@ -107,6 +108,16 @@ def _error(code):
 
 def _sanitized_code(code):
     return code if code in ERROR_DETAILS else "melhor_envio_provider_unavailable"
+
+
+def _safe_http_status(value):
+    if (
+        isinstance(value, int)
+        and not isinstance(value, bool)
+        and 400 <= value <= 599
+    ):
+        return value
+    return None
 
 
 def _load_order(order_id):
@@ -302,12 +313,13 @@ def _sender(origin, document, *, invoice_key):
         "company_document": document if len(document) == 14 else "",
         "state_register": state_register,
         "postal_code": origin.postal_code,
-        "street": origin.street,
+        "address": origin.street,
         "number": origin.number,
         "complement": origin.complement,
         "district": origin.district,
         "city": origin.city,
-        "state": origin.state,
+        "state_abbr": origin.state,
+        "country_id": "BR",
     }
 
 
@@ -343,12 +355,13 @@ def _recipient(order):
         "email": order.user.email,
         **documents,
         "postal_code": address.get("postal_code") or "",
-        "street": address.get("street") or "",
+        "address": address.get("street") or "",
         "number": address.get("number") or "",
         "complement": address.get("complement") or "",
         "district": address.get("district") or "",
         "city": address.get("city") or "",
-        "state": address.get("state") or "",
+        "state_abbr": address.get("state") or "",
+        "country_id": "BR",
     }
 
 
@@ -371,7 +384,6 @@ def build_cart_payloads(order, *, invoice_key="", attempt=1):
     for index, (per_line, package) in enumerate(zip(counts, packages)):
         products = [
             {
-                "id": str(items[line_index].pk),
                 "name": items[line_index].name,
                 "quantity": str(quantity),
                 "unitary_value": format(items[line_index].unit_price, ".2f"),
@@ -379,6 +391,10 @@ def build_cart_payloads(order, *, invoice_key="", attempt=1):
             for line_index, quantity in sorted(per_line.items())
         ]
         options = {
+            "insurance_value": package["insurance_value"],
+            "receipt": False,
+            "own_hand": False,
+            "reverse": False,
             "tags": [
                 {
                     "tag": cart_tag(order.pk, attempt, index),
@@ -401,8 +417,6 @@ def build_cart_payloads(order, *, invoice_key="", attempt=1):
                         "width": package["width"],
                         "length": package["length"],
                         "weight": package["weight"],
-                        "insurance_value": package["insurance_value"],
-                        "format": package["format"],
                     }
                 ],
                 "options": options,
@@ -446,6 +460,8 @@ def _mark_stale_preparing_uncertain(shipments, now):
         shipment.status_changed_at = now
         shipment.last_error_code = "melhor_envio_provider_timeout"
         shipment.last_error_at = now
+        shipment.last_error_http_status = None
+        shipment.last_error_fields = []
         _save_shipment(
             shipment,
             [
@@ -454,6 +470,8 @@ def _mark_stale_preparing_uncertain(shipments, now):
                 "status_changed_at",
                 "last_error_code",
                 "last_error_at",
+                "last_error_http_status",
+                "last_error_fields",
             ],
         )
 
@@ -470,7 +488,16 @@ def _sweep_expired_preparing(order, shipments, *, now):
         return locked_shipments
 
 
-def _finish_cart_volume(shipment_id, *, status, now, code="", info=None):
+def _finish_cart_volume(
+    shipment_id,
+    *,
+    status,
+    now,
+    code="",
+    info=None,
+    http_status=None,
+    validation_fields=(),
+):
     with transaction.atomic():
         shipment = (
             MelhorEnvioShipment.objects.select_for_update()
@@ -488,9 +515,15 @@ def _finish_cart_volume(shipment_id, *, status, now, code="", info=None):
             shipment.cart_price = info.price
             shipment.last_error_code = ""
             shipment.last_error_at = None
+            shipment.last_error_http_status = None
+            shipment.last_error_fields = []
         else:
             shipment.last_error_code = code
             shipment.last_error_at = now
+            shipment.last_error_http_status = _safe_http_status(http_status)
+            shipment.last_error_fields = list(
+                sanitize_validation_fields(validation_fields)
+            )
         _save_shipment(
             shipment,
             [
@@ -502,6 +535,8 @@ def _finish_cart_volume(shipment_id, *, status, now, code="", info=None):
                 "cart_price",
                 "last_error_code",
                 "last_error_at",
+                "last_error_http_status",
+                "last_error_fields",
             ],
         )
 
@@ -575,6 +610,8 @@ def add_order_to_cart(order_id, *, invoice_key="", now=None):
                         shipment.status_changed_at = now
                         shipment.last_error_code = ""
                         shipment.last_error_at = None
+                        shipment.last_error_http_status = None
+                        shipment.last_error_fields = []
                         _save_shipment(
                             shipment,
                             [
@@ -585,6 +622,8 @@ def add_order_to_cart(order_id, *, invoice_key="", now=None):
                                 "status_changed_at",
                                 "last_error_code",
                                 "last_error_at",
+                                "last_error_http_status",
+                                "last_error_fields",
                             ],
                         )
                 else:
@@ -612,7 +651,12 @@ def add_order_to_cart(order_id, *, invoice_key="", now=None):
             if exc.code in _UNCERTAIN_CODES:
                 uncertain = True
                 _finish_cart_volume(
-                    shipment_id, status="cart_uncertain", now=now, code=exc.code
+                    shipment_id,
+                    status="cart_uncertain",
+                    now=now,
+                    code=exc.code,
+                    http_status=getattr(exc, "http_status", None),
+                    validation_fields=getattr(exc, "validation_fields", ()),
                 )
             else:
                 _finish_cart_volume(
@@ -620,6 +664,8 @@ def add_order_to_cart(order_id, *, invoice_key="", now=None):
                     status="cart_failed",
                     now=now,
                     code=_sanitized_code(exc.code),
+                    http_status=getattr(exc, "http_status", None),
+                    validation_fields=getattr(exc, "validation_fields", ()),
                 )
             failures.append(exc)
         else:
@@ -1077,10 +1123,24 @@ def apply_shipment_status(
         shipment.tracking_url = safe_url
         fields.append("tracking_url")
         changed = True
-    if shipment.last_error_code or shipment.last_error_at is not None:
+    if (
+        shipment.last_error_code
+        or shipment.last_error_at is not None
+        or shipment.last_error_http_status is not None
+        or shipment.last_error_fields
+    ):
         shipment.last_error_code = ""
         shipment.last_error_at = None
-        fields.extend(["last_error_code", "last_error_at"])
+        shipment.last_error_http_status = None
+        shipment.last_error_fields = []
+        fields.extend(
+            [
+                "last_error_code",
+                "last_error_at",
+                "last_error_http_status",
+                "last_error_fields",
+            ]
+        )
         changed = True
     if changed:
         _save_shipment(shipment, fields)

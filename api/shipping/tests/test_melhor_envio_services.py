@@ -1088,7 +1088,10 @@ class FulfillmentServiceTests(ServiceTestBase):
             (MelhorEnvioTimeout("t"), "melhor_envio_provider_timeout"),
             (MelhorEnvioInvalidResponse("bad"), "melhor_envio_invalid_response"),
             (MelhorEnvioServerError("down"), "melhor_envio_provider_server_error"),
-            (MelhorEnvioUnprocessable("no"), "melhor_envio_provider_unavailable"),
+            (
+                MelhorEnvioUnprocessable("no"),
+                "melhor_envio_provider_validation_error",
+            ),
             (MelhorEnvioForbidden("f"), "melhor_envio_reauthorization_required"),
         ):
             with self.subTest(code=code):
@@ -1117,7 +1120,10 @@ class FulfillmentServiceTests(ServiceTestBase):
                     self.assertIsNone(connection.access_token_ciphertext)
                 else:
                     self.assertEqual(connection.status, "connected")
-                    self.assertEqual(connection.last_error_code, code)
+                    if code == "melhor_envio_provider_validation_error":
+                        self.assertIsNone(connection.last_error_code)
+                    else:
+                        self.assertEqual(connection.last_error_code, code)
 
         MelhorEnvioConnection.objects.all().delete()
         with patch(
@@ -1127,6 +1133,46 @@ class FulfillmentServiceTests(ServiceTestBase):
                 add_melhor_envio_to_cart({})
         self.assertEqual(caught.exception.code, "melhor_envio_not_connected")
         fake.assert_not_called()
+
+    def test_wrapper_preserves_sanitized_validation_metadata_without_connection_error(
+        self,
+    ):
+        self.make_connection()
+
+        class FailingClient:
+            def __init__(self, config):
+                pass
+
+            def add_to_cart(self, token, payload):
+                raise MelhorEnvioUnprocessable(
+                    "Requisição recusada.",
+                    http_status=422,
+                    validation_fields=(
+                        "volumes",
+                        "from.document",
+                        "token",
+                        "unknown.field",
+                    ),
+                )
+
+        with patch(
+            "shipping.melhor_envio_services.MelhorEnvioClient",
+            FailingClient,
+        ):
+            with self.assertRaises(MelhorEnvioDomainError) as caught:
+                add_melhor_envio_to_cart({"service": 3})
+        exc = caught.exception
+        self.assertEqual(exc.code, "melhor_envio_provider_validation_error")
+        self.assertEqual(exc.status, 422)
+        self.assertEqual(exc.http_status, 422)
+        self.assertEqual(
+            tuple(exc.validation_fields), ("from.document", "volumes")
+        )
+        for secret in ("52998224725", "Rua Confidencial", "token"):
+            self.assertNotIn(secret, str(exc))
+        connection = MelhorEnvioConnection.objects.get(pk=1)
+        self.assertEqual(connection.status, "connected")
+        self.assertIsNone(connection.last_error_code)
 
     def test_wrappers_fail_closed_when_disabled(self):
         with override_settings(MELHOR_ENVIO_ENABLED=False):

@@ -42,6 +42,76 @@ SCOPE_PATTERN = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 ACCOUNT_ID_PATTERN = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 CONTROL_PATTERN = re.compile(r"[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069]")
+MAX_VALIDATION_ERROR_FIELDS = 32
+MAX_VALIDATION_FIELD_PATH = 80
+CART_VALIDATION_FIELDS = {
+    "service": frozenset(),
+    "agency": frozenset(),
+    "from": frozenset(
+        {
+            "name",
+            "phone",
+            "email",
+            "document",
+            "company_document",
+            "state_register",
+            "economic_activity_code",
+            "address",
+            "complement",
+            "number",
+            "district",
+            "city",
+            "country_id",
+            "postal_code",
+            "state_abbr",
+            "note",
+        }
+    ),
+    "to": frozenset(
+        {
+            "name",
+            "phone",
+            "email",
+            "document",
+            "company_document",
+            "state_register",
+            "economic_activity_code",
+            "address",
+            "complement",
+            "number",
+            "district",
+            "city",
+            "country_id",
+            "postal_code",
+            "state_abbr",
+            "note",
+        }
+    ),
+    "products": frozenset({"name", "quantity", "unitary_value"}),
+    "volumes": frozenset({"height", "width", "length", "weight"}),
+    "options": frozenset(
+        {
+            "insurance_value",
+            "receipt",
+            "own_hand",
+            "reverse",
+            "non_commercial",
+            "invoice",
+            "dce",
+            "platform",
+            "plataform",
+            "reminder",
+            "tags",
+        }
+    ),
+}
+CART_VALIDATION_NESTED_FIELDS = frozenset(
+    {
+        "options.invoice.key",
+        "options.invoice.xml_content",
+        "options.dce.key",
+    }
+)
 
 
 class MelhorEnvioError(Exception):
@@ -77,7 +147,16 @@ class MelhorEnvioConflict(MelhorEnvioError):
 
 
 class MelhorEnvioUnprocessable(MelhorEnvioError):
-    pass
+    def __init__(self, message, *, http_status=422, validation_fields=()):
+        self.http_status = (
+            http_status
+            if isinstance(http_status, int)
+            and not isinstance(http_status, bool)
+            and 400 <= http_status <= 599
+            else None
+        )
+        self.validation_fields = sanitize_validation_fields(validation_fields)
+        super().__init__(message)
 
 
 class MelhorEnvioServerError(MelhorEnvioError):
@@ -178,6 +257,78 @@ def _clean_text(value, maximum):
 
 def sanitize_provider_text(value, maximum=255):
     return _clean_text(value, maximum)
+
+
+def _sanitize_validation_field(value):
+    if (
+        not isinstance(value, str)
+        or not 1 <= len(value) <= MAX_VALIDATION_FIELD_PATH
+        or CONTROL_PATTERN.search(value)
+    ):
+        return None
+    parts = value.split(".")
+    if not 1 <= len(parts) <= 3:
+        return None
+    if any(
+        not re.fullmatch(r"[a-z][a-z0-9_]*", part)
+        for part in parts
+    ):
+        return None
+    root = parts[0]
+    allowed = CART_VALIDATION_FIELDS.get(root)
+    if allowed is None:
+        return None
+    if len(parts) == 1:
+        return root
+    if parts[1] not in allowed:
+        return None
+    path = ".".join(parts)
+    if len(parts) == 2:
+        return path
+    return path if path in CART_VALIDATION_NESTED_FIELDS else None
+
+
+def sanitize_validation_fields(values):
+    if isinstance(values, str):
+        values = (values,)
+    if not isinstance(values, (list, tuple, set, frozenset)):
+        return ()
+    cleaned = set()
+    for value in values:
+        path = _sanitize_validation_field(value)
+        if path is not None:
+            cleaned.add(path)
+    return tuple(sorted(cleaned)[:MAX_VALIDATION_ERROR_FIELDS])
+
+
+def _collect_validation_fields(node, prefix, paths, depth):
+    if depth > 2 or len(paths) >= MAX_VALIDATION_ERROR_FIELDS * 2:
+        return
+    for key, value in node.items():
+        if len(paths) >= MAX_VALIDATION_ERROR_FIELDS * 2:
+            break
+        if not isinstance(key, str):
+            continue
+        raw_path = ".".join((*prefix, key)) if prefix else key
+        if isinstance(value, dict) and depth < 2:
+            _collect_validation_fields(
+                value, (*prefix, key), paths, depth + 1
+            )
+        else:
+            paths.append(raw_path)
+
+
+def _extract_validation_fields(data):
+    if not isinstance(data, dict):
+        return ()
+    container = data.get("error")
+    if not isinstance(container, dict):
+        container = data.get("errors")
+    if not isinstance(container, dict):
+        container = data
+    paths = []
+    _collect_validation_fields(container, (), paths, 0)
+    return sanitize_validation_fields(paths)
 
 
 def _valid_http_url(value, maximum=500):
@@ -1071,7 +1222,9 @@ class MelhorEnvioClient:
                 raise MelhorEnvioInvalidGrant("Autorização inválida.")
             if status == 401:
                 raise MelhorEnvioUnauthorized("Não autorizado.")
-            raise MelhorEnvioUnprocessable("Requisição recusada.")
+            raise MelhorEnvioUnprocessable(
+                "Requisição recusada.", http_status=status
+            )
         if status == 401:
             self._close(response)
             raise MelhorEnvioUnauthorized("Não autorizado.")
@@ -1085,8 +1238,12 @@ class MelhorEnvioClient:
             self._close(response)
             raise MelhorEnvioConflict("Conflito no provedor.")
         if status == 422:
-            self._close(response)
-            raise MelhorEnvioUnprocessable("Requisição recusada.")
+            fields = self._validation_fields_for_response(response)
+            raise MelhorEnvioUnprocessable(
+                "Requisição recusada.",
+                http_status=422,
+                validation_fields=fields,
+            )
         if status == 429:
             retry_after = _retry_after(response)
             self._close(response)
@@ -1096,6 +1253,38 @@ class MelhorEnvioClient:
             raise MelhorEnvioServerError("Provedor indisponível.")
         self._close(response)
         raise MelhorEnvioInvalidResponse("Resposta inválida.")
+
+    def _validation_fields_for_response(self, response):
+        try:
+            headers = getattr(response, "headers", None) or {}
+            content_type = None
+            for key, value in headers.items():
+                if str(key).lower() == "content-type":
+                    content_type = value
+                    break
+            if (
+                not isinstance(content_type, str)
+                or content_type.split(";", 1)[0].strip().lower()
+                != "application/json"
+            ):
+                self._close(response)
+                return ()
+            body = self._read_body(response)
+            if not body or len(body) > 16384:
+                return ()
+
+            def reject_constant(_value):
+                raise ValueError("invalid constant")
+
+            parsed = json.loads(
+                body.decode("utf-8"),
+                parse_constant=reject_constant,
+                parse_float=Decimal,
+            )
+        except Exception:
+            self._close(response)
+            return ()
+        return _extract_validation_fields(parsed)
 
     def _error_code(self, response):
         try:
