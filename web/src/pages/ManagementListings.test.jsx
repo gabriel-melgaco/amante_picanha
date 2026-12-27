@@ -86,6 +86,15 @@ function summary(overrides = {}) {
   }
 }
 
+function namedSummary(id, name, state = 'draft') {
+  return summary({
+    id,
+    state,
+    slug: `listing-${id}`,
+    product: { ...summary().product, id, name },
+  })
+}
+
 function detail(overrides = {}) {
   return {
     ...summary(),
@@ -1234,5 +1243,177 @@ describe('ManagementListings', () => {
         1, 'resume', expect.objectContaining({ operationId: OPERATION }),
       )
     })
+  })
+
+  it('selects listings and publishes only eligible drafts with fresh operation ids', async () => {
+    const user = userEvent.setup()
+    fetchListings.mockResolvedValue(page([
+      namedSummary(11, 'Faca A', 'draft'),
+      namedSummary(12, 'Faca B', 'published'),
+      namedSummary(13, 'Faca C', 'draft'),
+    ]))
+    newOperationId.mockReturnValueOnce('op-1').mockReturnValueOnce('op-2')
+    render(<ManagementListings />)
+
+    await user.click(
+      await screen.findByRole('checkbox', { name: 'Selecionar Faca A' }),
+    )
+    await user.click(
+      screen.getByRole('checkbox', { name: 'Selecionar Faca B' }),
+    )
+    await user.click(
+      screen.getByRole('checkbox', { name: 'Selecionar Faca C' }),
+    )
+    expect(screen.getByText('3 selecionado(s)')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Publicar' }))
+    await waitFor(() => expect(runListingAction).toHaveBeenCalledTimes(2))
+    expect(runListingAction.mock.calls).toEqual([
+      [11, 'publish', { operationId: 'op-1' }],
+      [13, 'publish', { operationId: 'op-2' }],
+    ])
+    expect(await screen.findByText(
+      '2 anúncio(s) publicado(s); 1 ignorado(s) por situação incompatível.',
+    )).toBeInTheDocument()
+    expect(fetchListings).toHaveBeenCalledTimes(2)
+    expect(screen.queryByText(/selecionado\(s\)/)).not.toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: 'Selecionar Faca A' }))
+      .not.toBeChecked()
+  })
+
+  it('disables actions without eligible rows and supports select all / clear', async () => {
+    const user = userEvent.setup()
+    fetchListings.mockResolvedValue(page([
+      namedSummary(11, 'Faca A', 'draft'),
+      namedSummary(12, 'Faca B', 'published'),
+    ]))
+    render(<ManagementListings />)
+
+    await user.click(
+      await screen.findByRole('checkbox', { name: 'Selecionar Faca B' }),
+    )
+    expect(screen.getByRole('button', { name: 'Publicar' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Retomar' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Publicar novamente' }))
+      .toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Pausar' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Encerrar' })).toBeEnabled()
+
+    await user.click(screen.getByRole('checkbox', {
+      name: 'Selecionar todos desta página',
+    }))
+    expect(screen.getByText('2 selecionado(s)')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Publicar' })).toBeEnabled()
+
+    await user.click(screen.getByRole('button', { name: 'Limpar seleção' }))
+    expect(screen.queryByText(/selecionado\(s\)/)).not.toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: 'Selecionar Faca B' }))
+      .not.toBeChecked()
+  })
+
+  it('reports partial failure without retrying uncertain items', async () => {
+    const user = userEvent.setup()
+    fetchListings.mockResolvedValue(page([
+      namedSummary(11, 'Faca A', 'draft'),
+      namedSummary(12, 'Faca B', 'draft'),
+    ]))
+    newOperationId.mockReturnValueOnce('op-1').mockReturnValueOnce('op-2')
+    runListingAction
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        listing: detail({ state: 'published' }),
+      })
+      .mockResolvedValueOnce({ kind: 'uncertain', status: 0 })
+    render(<ManagementListings />)
+
+    await user.click(await screen.findByRole('checkbox', {
+      name: 'Selecionar todos desta página',
+    }))
+    await user.click(screen.getByRole('button', { name: 'Publicar' }))
+
+    const alert = await screen.findByText(
+      '1 anúncio(s) publicado(s); 1 falharam. '
+      + 'Confira a lista antes de tentar de novo.',
+    )
+    expect(alert).toHaveAttribute('role', 'alert')
+    expect(runListingAction).toHaveBeenCalledTimes(2)
+    expect(runListingAction.mock.calls).toEqual([
+      [11, 'publish', { operationId: 'op-1' }],
+      [12, 'publish', { operationId: 'op-2' }],
+    ])
+    expect(fetchListings).toHaveBeenCalledTimes(2)
+    expect(screen.queryByText(/selecionado\(s\)/)).not.toBeInTheDocument()
+  })
+
+  it('clears selection on page, search and situation tab changes', async () => {
+    const user = userEvent.setup()
+    const listingA = namedSummary(11, 'Faca A', 'draft')
+    const listingB = namedSummary(12, 'Faca B', 'draft')
+    fetchListings
+      .mockResolvedValueOnce(page([listingA], { page: 1, pages: 2, count: 2 }))
+      .mockResolvedValueOnce(page([listingB], { page: 2, pages: 2, count: 2 }))
+      .mockResolvedValueOnce(page([listingA, listingB], { page: 1, pages: 1, count: 2 }))
+      .mockResolvedValueOnce(page([listingA, listingB], { page: 1, pages: 1, count: 2 }))
+    render(<ManagementListings />)
+
+    await user.click(
+      await screen.findByRole('checkbox', { name: 'Selecionar Faca A' }),
+    )
+    expect(screen.getByText('1 selecionado(s)')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Próxima' }))
+    expect(await screen.findByRole('checkbox', { name: 'Selecionar Faca B' }))
+      .not.toBeChecked()
+    expect(screen.queryByText(/selecionado\(s\)/)).not.toBeInTheDocument()
+
+    await user.click(
+      screen.getByRole('checkbox', { name: 'Selecionar Faca B' }),
+    )
+    expect(screen.getByText('1 selecionado(s)')).toBeInTheDocument()
+    await user.type(screen.getByLabelText('Buscar anúncios'), 'faca')
+    await user.click(screen.getByRole('button', { name: 'Buscar' }))
+    await waitFor(() => expect(fetchListings).toHaveBeenCalledTimes(3))
+    await user.click(
+      await screen.findByRole('checkbox', { name: 'Selecionar Faca A' }),
+    )
+    expect(screen.getByText('1 selecionado(s)')).toBeInTheDocument()
+    await user.click(screen.getByRole('tab', { name: 'Rascunhos' }))
+    await waitFor(() => expect(fetchListings).toHaveBeenCalledTimes(4))
+    expect(screen.queryByText(/selecionado\(s\)/)).not.toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: 'Selecionar Faca A' }))
+      .not.toBeChecked()
+  })
+
+  it('blocks bulk selection with a pending operation', async () => {
+    localStorage.setItem(pendingStorageKey(1), JSON.stringify({
+      operationId: OPERATION,
+      mode: 'action',
+      action: 'publish',
+      listingId: 1,
+      form: { product: 1 },
+    }))
+    render(<ManagementListings />)
+
+    expect(await screen.findByRole('checkbox', {
+      name: 'Selecionar Faca Heineken',
+    })).toBeDisabled()
+    expect(screen.getByRole('checkbox', {
+      name: 'Selecionar todos desta página',
+    })).toBeDisabled()
+  })
+
+  it('blocks bulk selection while the editor is open', async () => {
+    const user = userEvent.setup()
+    fetchListing.mockResolvedValue({
+      kind: 'ok',
+      status: 200,
+      listing: detail(),
+    })
+    render(<ManagementListings />)
+
+    await user.click(await screen.findByRole('button', { name: 'Editar' }))
+    await screen.findByRole('dialog')
+    expect(screen.getByRole('checkbox', {
+      name: 'Selecionar Faca Heineken',
+    })).toBeDisabled()
   })
 })

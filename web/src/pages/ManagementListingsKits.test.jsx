@@ -156,4 +156,56 @@ describe('ManagementListings kit navigation', () => {
     expect(screen.getByRole('tab', { name: 'Publicados' }))
       .toHaveAttribute('aria-selected', 'true')
   })
+
+  it('clears listing selection when switching to kits and back', async () => {
+    const user = userEvent.setup()
+    fetchListings.mockResolvedValue({
+      kind: 'ok',
+      status: 200,
+      listings: [{
+        id: 1,
+        slug: 'faca',
+        state: 'draft',
+        featured: false,
+        sort_order: 0,
+        starts_at: null,
+        ends_at: null,
+        product: {
+          id: 1,
+          name: 'Faca',
+          description: '',
+          is_active: true,
+          category: {
+            id: 1,
+            name: 'Facas',
+            path: 'Facas',
+            effective_active: true,
+          },
+        },
+        variant_count: 1,
+        sold_out: false,
+        price_from: '10.00',
+        version: 0,
+        created_at: '2026-12-17T12:00:00+00:00',
+        updated_at: '2026-12-17T12:00:00+00:00',
+      }],
+      count: 1,
+      page: 1,
+      pages: 1,
+    })
+    render(<ManagementListings />)
+
+    await user.click(
+      await screen.findByRole('checkbox', { name: 'Selecionar Faca' }),
+    )
+    expect(screen.getByText('1 selecionado(s)')).toBeInTheDocument()
+    await user.click(screen.getByRole('tab', { name: 'Kits' }))
+    expect(await screen.findByText('Kit Churrasco')).toBeInTheDocument()
+    await user.click(
+      screen.getByRole('tab', { name: 'Anúncios individuais' }),
+    )
+    expect(await screen.findByRole('checkbox', { name: 'Selecionar Faca' }))
+      .not.toBeChecked()
+    expect(screen.queryByText(/selecionado\(s\)/)).not.toBeInTheDocument()
+  })
 })

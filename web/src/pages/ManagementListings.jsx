@@ -1,7 +1,16 @@
 import { useEffect, useRef, useState } from 'react'
 import { useAuth } from '../auth/useAuth.js'
-import { fetchListings } from '../api/managementListings.js'
+import {
+  fetchListings,
+  runListingAction,
+} from '../api/managementListings.js'
+import { newOperationId } from '../api/managementProducts.js'
 import { formatBRL } from '../lib/cart.js'
+import {
+  BULK_ACTIONS,
+  bulkActionSummary,
+  eligibleForBulkAction,
+} from '../lib/listingBulkActions.js'
 import { loadPending } from '../lib/listingPending.js'
 import AuthAlert from '../components/AuthAlert.jsx'
 import FormField from '../components/FormField.jsx'
@@ -61,8 +70,18 @@ export default function ManagementListings() {
   const [editor, setEditor] = useState(null)
   const [editorBusy, setEditorBusy] = useState(false)
   const [catalogMode, setCatalogMode] = useState('listings')
+  const [selectedIds, setSelectedIds] = useState(() => new Set())
+  const [bulkPending, setBulkPending] = useState(false)
+  const [bulkAlert, setBulkAlert] = useState(null)
   const request = useRef(null)
   const mounted = useRef(true)
+  const bulkBlocked = (
+    bulkPending || Boolean(editor) || Boolean(pendingOperation)
+  )
+  const selectedItems = listings.filter(item => selectedIds.has(item.id))
+  const allOnPageSelected = (
+    listings.length > 0 && listings.every(item => selectedIds.has(item.id))
+  )
 
   useEffect(() => {
     mounted.current = true
@@ -92,6 +111,7 @@ export default function ManagementListings() {
             // The last item left this page (filter or another session):
             // step back instead of showing an empty page.
             setRefreshing(false)
+            setSelectedIds(new Set())
             setPage(Math.max(1, Math.min(page - 1, result.pages || 1)))
             return
           }
@@ -117,6 +137,7 @@ export default function ManagementListings() {
   }, [filters, page, attempt, refresh])
 
   function reload() {
+    setSelectedIds(new Set())
     setAttempt(value => value + 1)
   }
 
@@ -129,17 +150,95 @@ export default function ManagementListings() {
     event.preventDefault()
     setFilters(current => ({ ...current, q: query.trim() }))
     setPage(1)
+    setSelectedIds(new Set())
   }
 
   function clearSearch() {
     setQuery('')
     setFilters(current => ({ ...current, q: '' }))
     setPage(1)
+    setSelectedIds(new Set())
   }
 
   function selectGroup(group) {
     setFilters(current => ({ ...current, group }))
     setPage(1)
+    setSelectedIds(new Set())
+  }
+
+  function selectCatalogMode(mode) {
+    if (mode === catalogMode) return
+    setSelectedIds(new Set())
+    setCatalogMode(mode)
+  }
+
+  function changePage(next) {
+    setSelectedIds(new Set())
+    setPage(next)
+  }
+
+  function clearSelection() {
+    setSelectedIds(new Set())
+  }
+
+  function toggleSelected(id) {
+    setSelectedIds(current => {
+      const next = new Set(current)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+
+  function toggleAllOnPage() {
+    setSelectedIds(current => {
+      const next = new Set(current)
+      if (allOnPageSelected) {
+        listings.forEach(item => next.delete(item.id))
+      } else {
+        listings.forEach(item => next.add(item.id))
+      }
+      return next
+    })
+  }
+
+  async function runBulkAction(action) {
+    if (bulkBlocked || selectedItems.length === 0) return
+    const eligible = selectedItems.filter(item => (
+      eligibleForBulkAction(action, item.state)
+    ))
+    const skipped = selectedItems.length - eligible.length
+    if (eligible.length === 0) return
+    setBulkPending(true)
+    setBulkAlert(null)
+    let done = 0
+    let failed = 0
+    for (const item of eligible) {
+      let result
+      try {
+        result = await runListingAction(item.id, action, {
+          operationId: newOperationId(),
+        })
+      } catch {
+        result = { kind: 'uncertain', status: 0 }
+      }
+      if (!mounted.current) return
+      if (result.kind === 'ok') done += 1
+      else failed += 1
+    }
+    if (!mounted.current) return
+    setBulkPending(false)
+    reload()
+    setBulkAlert({
+      tone: failed ? 'error' : 'success',
+      text: bulkActionSummary({
+        action,
+        done,
+        failed,
+        skipped,
+        noun: 'anúncio(s)',
+      }),
+    })
   }
 
   const activeTab = (
@@ -161,7 +260,7 @@ export default function ManagementListings() {
         type="button"
         role="tab"
         aria-selected={catalogMode === 'listings'}
-        onClick={() => setCatalogMode('listings')}
+        onClick={() => selectCatalogMode('listings')}
       >
         <IndividualListingsIcon />
         Anúncios individuais
@@ -170,7 +269,7 @@ export default function ManagementListings() {
         type="button"
         role="tab"
         aria-selected={catalogMode === 'kits'}
-        onClick={() => setCatalogMode('kits')}
+        onClick={() => selectCatalogMode('kits')}
       >
         <KitsIcon />
         Kits
@@ -204,7 +303,7 @@ export default function ManagementListings() {
             key: Date.now(),
             id: pendingOperation ? pendingOperation.listingId ?? null : null,
           })}
-          disabled={Boolean(editor)}
+          disabled={Boolean(editor) || bulkPending}
         >
           {pendingOperation ? 'Retomar operação pendente' : 'Novo anúncio'}
         </button>
@@ -217,6 +316,9 @@ export default function ManagementListings() {
           Há uma operação pendente de verificação para este administrador.
           Retome-a antes de criar ou editar outro anúncio.
         </AuthAlert>
+      )}
+      {bulkAlert && (
+        <AuthAlert tone={bulkAlert.tone}>{bulkAlert.text}</AuthAlert>
       )}
 
       <div
@@ -295,6 +397,54 @@ export default function ManagementListings() {
 
       {status === 'ready' && listings.length > 0 && (
         <>
+          <div
+            className="product-bulk"
+            role="group"
+            aria-label="Seleção de anúncios"
+          >
+            <label className="field field--check">
+              <input
+                type="checkbox"
+                checked={allOnPageSelected}
+                onChange={toggleAllOnPage}
+                disabled={bulkBlocked}
+              />
+              Selecionar todos desta página
+            </label>
+            {selectedItems.length > 0 && (
+              <>
+                <span aria-live="polite">
+                  {selectedItems.length} selecionado(s)
+                </span>
+                <div className="product-bulk__actions">
+                  {BULK_ACTIONS.map(item => (
+                    <button
+                      key={item.action}
+                      className="account-secondary"
+                      type="button"
+                      onClick={() => runBulkAction(item.action)}
+                      disabled={
+                        bulkBlocked
+                        || !selectedItems.some(listing => (
+                          eligibleForBulkAction(item.action, listing.state)
+                        ))
+                      }
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                  <button
+                    className="account-secondary"
+                    type="button"
+                    onClick={clearSelection}
+                    disabled={bulkBlocked}
+                  >
+                    Limpar seleção
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
           <div className="product-table listing-table">
             <div className="product-table-header" aria-hidden="true">
               <span>Anúncio</span>
@@ -307,6 +457,14 @@ export default function ManagementListings() {
             {listings.map(listing => (
               <div className="product-row" key={listing.id}>
                 <div className="product-identity">
+                  <input
+                    className="product-select"
+                    type="checkbox"
+                    aria-label={`Selecionar ${listing.product.name}`}
+                    checked={selectedIds.has(listing.id)}
+                    onChange={() => toggleSelected(listing.id)}
+                    disabled={bulkBlocked}
+                  />
                   <div className="product-identity__text">
                     <strong>{listing.product.name}</strong>
                     <span>{listing.slug}</span>
@@ -345,7 +503,7 @@ export default function ManagementListings() {
                     type="button"
                     onClick={() => setEditor({ key: Date.now(), id: listing.id })}
                     disabled={
-                      Boolean(editor)
+                      bulkBlocked
                       || Boolean(
                         pendingOperation
                         && pendingOperation.listingId !== listing.id,
@@ -362,8 +520,8 @@ export default function ManagementListings() {
             <button
               className="account-secondary"
               type="button"
-              onClick={() => setPage(value => Math.max(1, value - 1))}
-              disabled={page <= 1 || refreshing}
+              onClick={() => changePage(Math.max(1, page - 1))}
+              disabled={page <= 1 || refreshing || bulkPending}
             >
               Anterior
             </button>
@@ -373,8 +531,8 @@ export default function ManagementListings() {
             <button
               className="account-secondary"
               type="button"
-              onClick={() => setPage(value => value + 1)}
-              disabled={page >= list.pages || refreshing}
+              onClick={() => changePage(page + 1)}
+              disabled={page >= list.pages || refreshing || bulkPending}
             >
               Próxima
             </button>
