@@ -37,6 +37,15 @@ function ListingsIcon() {
   )
 }
 
+function HomeContentIcon() {
+  return (
+    <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M6 3h9l3 3v15H6z" />
+      <path d="M9 10h6M9 14h6M9 18h4" />
+    </svg>
+  )
+}
+
 function OperationsIcon() {
   return (
     <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
@@ -180,6 +189,14 @@ export default function AdminLayout({ user, section, children }) {
             >
               <ListingsIcon />
               Anúncios
+            </Link>
+            <Link
+              to="/management/home"
+              aria-current={section === 'home' ? 'page' : undefined}
+              onClick={() => setMenuOpen(false)}
+            >
+              <HomeContentIcon />
+              Página inicial
             </Link>
             <p className="admin-nav-label">Operação</p>
             <Link

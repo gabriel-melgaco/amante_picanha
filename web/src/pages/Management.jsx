@@ -12,6 +12,7 @@ import ManagementShipping from './ManagementShipping.jsx'
 import ManagementOrders from './ManagementOrders.jsx'
 import ManagementPayments from './ManagementPayments.jsx'
 import ManagementDashboard from './ManagementDashboard.jsx'
+import ManagementHomeContent from './ManagementHomeContent.jsx'
 
 function VerificationMessage() {
   return (
@@ -36,6 +37,7 @@ export default function Management() {
   const showCategories = normalizedPath === '/management/categories'
   const showProducts = normalizedPath === '/management/products'
   const showListings = normalizedPath === '/management/listings'
+  const showHomeContent = normalizedPath === '/management/home'
   const showShipping = normalizedPath === '/management/shipping'
   const showOrders = normalizedPath === '/management/orders'
   const showPayments = normalizedPath === '/management/payments'
@@ -255,8 +257,10 @@ export default function Management() {
             ? 'products'
             : showListings
               ? 'listings'
-              : showShipping
-                ? 'shipping'
+              : showHomeContent
+                ? 'home'
+                : showShipping
+                  ? 'shipping'
                 : showOrders
                   ? 'orders'
                   : showPayments
@@ -271,6 +275,8 @@ export default function Management() {
         <ManagementProducts key={accessKey} />
       ) : showListings ? (
         <ManagementListings key={accessKey} />
+      ) : showHomeContent ? (
+        <ManagementHomeContent key={accessKey} />
       ) : showShipping ? (
         <ManagementShipping key={accessKey} />
       ) : showOrders ? (

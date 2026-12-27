@@ -123,6 +123,7 @@ export default function App() {
           <Route path="/management/categories" element={<Management />} />
           <Route path="/management/products" element={<Management />} />
           <Route path="/management/listings" element={<Management />} />
+          <Route path="/management/home" element={<Management />} />
           <Route path="/management/shipping" element={<Management />} />
           <Route path="/management/orders" element={<Management />} />
           <Route path="/management/payments" element={<Management />} />

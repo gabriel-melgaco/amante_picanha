@@ -174,6 +174,12 @@ describe('App routes', () => {
     expect(await screen.findByRole('heading', { name: 'Entrar' })).toBeInTheDocument()
   })
 
+  it('redirects an anonymous /management/home visit to the existing login', async () => {
+    renderApp('/management/home')
+
+    expect(await screen.findByRole('heading', { name: 'Entrar' })).toBeInTheDocument()
+  })
+
   it('renders the protected /account/orders login prompt without order data', async () => {
     renderApp('/account/orders')
 
