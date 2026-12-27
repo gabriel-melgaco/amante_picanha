@@ -147,7 +147,7 @@ const productDetail = {
   ],
 }
 
-function page(items = []) {
+function page(items = [], overrides = {}) {
   return {
     kind: 'ok',
     status: 200,
@@ -155,6 +155,7 @@ function page(items = []) {
     count: items.length,
     page: 1,
     pages: items.length ? 1 : 0,
+    ...overrides,
   }
 }
 
@@ -990,5 +991,180 @@ describe('KitManagement republish with pending photo', () => {
     await waitFor(() => expect(runKitAction).toHaveBeenCalledWith(
       5, 'republish', { operationId: OPERATION },
     ))
+  })
+})
+
+describe('KitManagement bulk actions', () => {
+  it('selects kits and pauses only eligible ones with fresh operation ids', async () => {
+    const user = userEvent.setup()
+    const published = {
+      ...kit,
+      id: 6,
+      slug: 'kit-b',
+      title: 'Kit Publicado',
+      state: 'published',
+      editable: false,
+    }
+    fetchKits.mockResolvedValue(page([kit, published]))
+    newOperationId.mockReturnValueOnce('op-1')
+    render(<KitManagement userId={1} />)
+
+    await user.click(await screen.findByRole('checkbox', {
+      name: 'Selecionar Kit Churrasco',
+    }))
+    await user.click(screen.getByRole('checkbox', {
+      name: 'Selecionar Kit Publicado',
+    }))
+    await user.click(screen.getByRole('button', { name: 'Pausar' }))
+
+    await waitFor(() => expect(runKitAction).toHaveBeenCalledTimes(1))
+    expect(runKitAction).toHaveBeenCalledWith(6, 'pause', { operationId: 'op-1' })
+    expect(await screen.findByText(
+      '1 kit(s) pausado(s); 1 ignorado(s) por situação incompatível.',
+    )).toBeInTheDocument()
+    expect(fetchKits).toHaveBeenCalledTimes(2)
+    expect(screen.queryByText(/selecionado\(s\)/)).not.toBeInTheDocument()
+  })
+
+  it('disables actions without eligible rows and supports select all / clear', async () => {
+    const user = userEvent.setup()
+    const published = {
+      ...kit,
+      id: 6,
+      slug: 'kit-b',
+      title: 'Kit Publicado',
+      state: 'published',
+      editable: false,
+    }
+    fetchKits.mockResolvedValue(page([kit, published]))
+    render(<KitManagement userId={1} />)
+
+    await user.click(await screen.findByRole('checkbox', {
+      name: 'Selecionar Kit Churrasco',
+    }))
+    expect(screen.getByRole('button', { name: 'Publicar' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Pausar' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Retomar' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Publicar novamente' }))
+      .toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Encerrar' })).toBeDisabled()
+
+    await user.click(screen.getByRole('checkbox', {
+      name: 'Selecionar todos desta página',
+    }))
+    expect(screen.getByText('2 selecionado(s)')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Pausar' })).toBeEnabled()
+
+    await user.click(screen.getByRole('button', { name: 'Limpar seleção' }))
+    expect(screen.queryByText(/selecionado\(s\)/)).not.toBeInTheDocument()
+    expect(screen.getByRole('checkbox', {
+      name: 'Selecionar Kit Churrasco',
+    })).not.toBeChecked()
+  })
+
+  it('reports partial failure without retrying uncertain items', async () => {
+    const user = userEvent.setup()
+    const kitA = {
+      ...kit, id: 5, slug: 'kit-a', title: 'Kit A',
+      state: 'published', editable: false,
+    }
+    const kitB = {
+      ...kit, id: 6, slug: 'kit-b', title: 'Kit B',
+      state: 'published', editable: false,
+    }
+    fetchKits.mockResolvedValue(page([kitA, kitB]))
+    newOperationId.mockReturnValueOnce('op-1').mockReturnValueOnce('op-2')
+    runKitAction
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        status: 200,
+        listing: { ...kitA, state: 'paused', version: 1 },
+      })
+      .mockResolvedValueOnce({ kind: 'uncertain', status: 0 })
+    render(<KitManagement userId={1} />)
+
+    await user.click(await screen.findByRole('checkbox', {
+      name: 'Selecionar todos desta página',
+    }))
+    await user.click(screen.getByRole('button', { name: 'Pausar' }))
+
+    const alert = await screen.findByText(
+      '1 kit(s) pausado(s); 1 falharam. '
+      + 'Confira a lista antes de tentar de novo.',
+    )
+    expect(alert).toHaveAttribute('role', 'alert')
+    expect(runKitAction.mock.calls).toEqual([
+      [5, 'pause', { operationId: 'op-1' }],
+      [6, 'pause', { operationId: 'op-2' }],
+    ])
+    expect(runKitAction).toHaveBeenCalledTimes(2)
+    expect(fetchKits).toHaveBeenCalledTimes(2)
+    expect(screen.queryByText(/selecionado\(s\)/)).not.toBeInTheDocument()
+  })
+
+  it('clears kit selection on page, search and situation tab changes', async () => {
+    const user = userEvent.setup()
+    const kitA = { ...kit, id: 5, slug: 'kit-a', title: 'Kit A' }
+    const kitB = { ...kit, id: 6, slug: 'kit-b', title: 'Kit B' }
+    fetchKits
+      .mockResolvedValueOnce(page([kitA], { page: 1, pages: 2, count: 2 }))
+      .mockResolvedValueOnce(page([kitB], { page: 2, pages: 2, count: 2 }))
+      .mockResolvedValueOnce(page([kitA, kitB], { page: 1, pages: 1, count: 2 }))
+      .mockResolvedValueOnce(page([kitA, kitB], { page: 1, pages: 1, count: 2 }))
+    render(<KitManagement userId={1} />)
+
+    await user.click(await screen.findByRole('checkbox', {
+      name: 'Selecionar Kit A',
+    }))
+    expect(screen.getByText('1 selecionado(s)')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Próxima' }))
+    expect(await screen.findByRole('checkbox', { name: 'Selecionar Kit B' }))
+      .not.toBeChecked()
+    expect(screen.queryByText(/selecionado\(s\)/)).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('checkbox', { name: 'Selecionar Kit B' }))
+    expect(screen.getByText('1 selecionado(s)')).toBeInTheDocument()
+    await user.type(screen.getByLabelText('Buscar kits'), 'kit')
+    await user.click(screen.getByRole('button', { name: 'Buscar' }))
+    await waitFor(() => expect(fetchKits).toHaveBeenCalledTimes(3))
+    await user.click(await screen.findByRole('checkbox', {
+      name: 'Selecionar Kit A',
+    }))
+    expect(screen.getByText('1 selecionado(s)')).toBeInTheDocument()
+    await user.click(screen.getByRole('tab', { name: 'Rascunhos' }))
+    await waitFor(() => expect(fetchKits).toHaveBeenCalledTimes(4))
+    expect(screen.queryByText(/selecionado\(s\)/)).not.toBeInTheDocument()
+    expect(screen.getByRole('checkbox', { name: 'Selecionar Kit A' }))
+      .not.toBeChecked()
+  })
+
+  it('blocks bulk selection with a pending kit operation', async () => {
+    localStorage.setItem(kitPendingKey(1), JSON.stringify({
+      operationId: OPERATION,
+      mode: 'update',
+      kitId: 5,
+      baseVersion: 0,
+      payload: {},
+      form: {},
+    }))
+    render(<KitManagement userId={1} />)
+
+    expect(await screen.findByRole('checkbox', {
+      name: 'Selecionar Kit Churrasco',
+    })).toBeDisabled()
+    expect(screen.getByRole('checkbox', {
+      name: 'Selecionar todos desta página',
+    })).toBeDisabled()
+  })
+
+  it('blocks bulk selection while the kit editor is open', async () => {
+    const user = userEvent.setup()
+    render(<KitManagement userId={1} />)
+
+    await user.click(await screen.findByRole('button', { name: 'Editar' }))
+    await screen.findByRole('dialog')
+    expect(screen.getByRole('checkbox', {
+      name: 'Selecionar Kit Churrasco',
+    })).toBeDisabled()
   })
 })

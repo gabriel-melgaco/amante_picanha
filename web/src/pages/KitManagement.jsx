@@ -1,6 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
-import { fetchKits } from '../api/managementKits.js'
+import {
+  fetchKits,
+  runKitAction,
+} from '../api/managementKits.js'
+import { newOperationId } from '../api/managementProducts.js'
 import { formatBRL } from '../lib/cart.js'
+import {
+  BULK_ACTIONS,
+  bulkActionSummary,
+  eligibleForBulkAction,
+} from '../lib/listingBulkActions.js'
 import { loadKitPending } from '../lib/kitPending.js'
 import AuthAlert from '../components/AuthAlert.jsx'
 import FormField from '../components/FormField.jsx'
@@ -46,13 +55,25 @@ export default function KitManagement({ userId = null, typeSwitch = null }) {
   const [attempt, setAttempt] = useState(0)
   const [editor, setEditor] = useState(null)
   const [editorBusy, setEditorBusy] = useState(false)
+  const [selectedIds, setSelectedIds] = useState(() => new Set())
+  const [bulkPending, setBulkPending] = useState(false)
+  const [bulkAlert, setBulkAlert] = useState(null)
   const request = useRef(null)
   const mounted = useRef(true)
+  const bulkBlocked = (
+    bulkPending || Boolean(editor) || Boolean(pendingKit)
+  )
+  const selectedItems = kits.filter(item => selectedIds.has(item.id))
+  const allOnPageSelected = (
+    kits.length > 0 && kits.every(item => selectedIds.has(item.id))
+  )
 
   useEffect(() => {
     setPendingKit(loadKitPending(userId))
     setEditor(null)
     setEditorBusy(false)
+    setSelectedIds(new Set())
+    setBulkAlert(null)
   }, [userId])
 
   useEffect(() => {
@@ -80,6 +101,7 @@ export default function KitManagement({ userId = null, typeSwitch = null }) {
         setRefreshing(false)
         if (result.kind === 'ok') {
           if (result.kits.length === 0 && page > 1) {
+            setSelectedIds(new Set())
             setPage(Math.max(1, Math.min(page - 1, result.pages || 1)))
             return
           }
@@ -108,6 +130,7 @@ export default function KitManagement({ userId = null, typeSwitch = null }) {
   }, [filters, page, attempt, userId])
 
   function reload() {
+    setSelectedIds(new Set())
     setAttempt(value => value + 1)
   }
 
@@ -120,11 +143,82 @@ export default function KitManagement({ userId = null, typeSwitch = null }) {
     event.preventDefault()
     setFilters(current => ({ ...current, q: query.trim() }))
     setPage(1)
+    setSelectedIds(new Set())
   }
 
   function selectGroup(group) {
     setFilters(current => ({ ...current, group }))
     setPage(1)
+    setSelectedIds(new Set())
+  }
+
+  function changePage(next) {
+    setSelectedIds(new Set())
+    setPage(next)
+  }
+
+  function clearSelection() {
+    setSelectedIds(new Set())
+  }
+
+  function toggleSelected(id) {
+    setSelectedIds(current => {
+      const next = new Set(current)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+
+  function toggleAllOnPage() {
+    setSelectedIds(current => {
+      const next = new Set(current)
+      if (allOnPageSelected) {
+        kits.forEach(item => next.delete(item.id))
+      } else {
+        kits.forEach(item => next.add(item.id))
+      }
+      return next
+    })
+  }
+
+  async function runBulkAction(action) {
+    if (bulkBlocked || selectedItems.length === 0) return
+    const eligible = selectedItems.filter(item => (
+      eligibleForBulkAction(action, item.state)
+    ))
+    const skipped = selectedItems.length - eligible.length
+    if (eligible.length === 0) return
+    setBulkPending(true)
+    setBulkAlert(null)
+    let done = 0
+    let failed = 0
+    for (const item of eligible) {
+      let result
+      try {
+        result = await runKitAction(item.id, action, {
+          operationId: newOperationId(),
+        })
+      } catch {
+        result = { kind: 'uncertain', status: 0 }
+      }
+      if (!mounted.current) return
+      if (result.kind === 'ok') done += 1
+      else failed += 1
+    }
+    if (!mounted.current) return
+    setBulkPending(false)
+    reload()
+    setBulkAlert({
+      tone: failed ? 'error' : 'success',
+      text: bulkActionSummary({
+        action,
+        done,
+        failed,
+        skipped,
+        noun: 'kit(s)',
+      }),
+    })
   }
 
   return (
@@ -148,7 +242,7 @@ export default function KitManagement({ userId = null, typeSwitch = null }) {
             id: pendingKit?.kitId ?? null,
             initialPending: pendingKit,
           })}
-          disabled={Boolean(editor)}
+          disabled={Boolean(editor) || bulkPending}
         >
           {pendingKit ? 'Retomar operação pendente' : 'Novo kit'}
         </button>
@@ -161,6 +255,9 @@ export default function KitManagement({ userId = null, typeSwitch = null }) {
           Há uma operação de kit pendente para este administrador. Retome-a
           antes de criar ou editar outro kit.
         </AuthAlert>
+      )}
+      {bulkAlert && (
+        <AuthAlert tone={bulkAlert.tone}>{bulkAlert.text}</AuthAlert>
       )}
 
       <div className="listing-tabs" role="tablist" aria-label="Situação dos kits">
@@ -228,6 +325,54 @@ export default function KitManagement({ userId = null, typeSwitch = null }) {
       )}
       {status === 'ready' && kits.length > 0 && (
         <>
+          <div
+            className="product-bulk"
+            role="group"
+            aria-label="Seleção de kits"
+          >
+            <label className="field field--check">
+              <input
+                type="checkbox"
+                checked={allOnPageSelected}
+                onChange={toggleAllOnPage}
+                disabled={bulkBlocked}
+              />
+              Selecionar todos desta página
+            </label>
+            {selectedItems.length > 0 && (
+              <>
+                <span aria-live="polite">
+                  {selectedItems.length} selecionado(s)
+                </span>
+                <div className="product-bulk__actions">
+                  {BULK_ACTIONS.map(item => (
+                    <button
+                      key={item.action}
+                      className="account-secondary"
+                      type="button"
+                      onClick={() => runBulkAction(item.action)}
+                      disabled={
+                        bulkBlocked
+                        || !selectedItems.some(kit => (
+                          eligibleForBulkAction(item.action, kit.state)
+                        ))
+                      }
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                  <button
+                    className="account-secondary"
+                    type="button"
+                    onClick={clearSelection}
+                    disabled={bulkBlocked}
+                  >
+                    Limpar seleção
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
           <div className="product-table listing-table kit-table">
             <div className="product-table-header" aria-hidden="true">
               <span>Kit</span>
@@ -240,6 +385,14 @@ export default function KitManagement({ userId = null, typeSwitch = null }) {
             {kits.map(kit => (
               <div className="product-row" key={kit.id}>
                 <div className="product-identity">
+                  <input
+                    className="product-select"
+                    type="checkbox"
+                    aria-label={`Selecionar ${kit.title}`}
+                    checked={selectedIds.has(kit.id)}
+                    onChange={() => toggleSelected(kit.id)}
+                    disabled={bulkBlocked}
+                  />
                   <div className="product-identity__text">
                     <strong>{kit.title}</strong>
                     <span>{kit.slug}</span>
@@ -274,7 +427,8 @@ export default function KitManagement({ userId = null, typeSwitch = null }) {
                       initialPending: null,
                     })}
                     disabled={
-                      Boolean(editor)
+                      bulkPending
+                      || Boolean(editor)
                       || Boolean(
                         pendingKit
                         && (pendingKit.kitId ?? null) !== kit.id,
@@ -291,8 +445,8 @@ export default function KitManagement({ userId = null, typeSwitch = null }) {
             <button
               className="account-secondary"
               type="button"
-              onClick={() => setPage(value => Math.max(1, value - 1))}
-              disabled={page <= 1 || refreshing}
+              onClick={() => changePage(Math.max(1, page - 1))}
+              disabled={page <= 1 || refreshing || bulkPending}
             >
               Anterior
             </button>
@@ -302,8 +456,8 @@ export default function KitManagement({ userId = null, typeSwitch = null }) {
             <button
               className="account-secondary"
               type="button"
-              onClick={() => setPage(value => value + 1)}
-              disabled={page >= list.pages || refreshing}
+              onClick={() => changePage(page + 1)}
+              disabled={page >= list.pages || refreshing || bulkPending}
             >
               Próxima
             </button>
