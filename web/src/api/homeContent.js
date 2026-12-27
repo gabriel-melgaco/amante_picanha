@@ -12,7 +12,8 @@ export const ENDPOINTS = {
 
 const MAX_VERSION = 2147483647
 const WHITESPACE_PATTERN = /\s/
-const EMAIL_PATTERN = /^[^@\s]+@[^@\s]+\.[^@\s]+$/
+const HTTPS_PREFIX_PATTERN = /^https:\/\//i
+const EMAIL_PATTERN = /^[^@\s]+@[^@\s]+\.[^@\s]{2,}$/
 const ISO_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/
 const MANAGEMENT_KEYS = [...HOME_CONTENT_KEYS, 'version', 'updated_at']
 const KNOWN_FIELD_ERRORS = new Set([
@@ -40,7 +41,7 @@ function hasControl(value) {
 function validUrl(value) {
   if (
     typeof value !== 'string'
-    || !value.startsWith('https://')
+    || !HTTPS_PREFIX_PATTERN.test(value)
     || WHITESPACE_PATTERN.test(value)
     || hasControl(value)
   ) {

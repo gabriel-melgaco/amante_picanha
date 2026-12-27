@@ -1,3 +1,4 @@
+import re
 from urllib.parse import urlsplit
 
 from django.core.exceptions import ValidationError
@@ -5,6 +6,8 @@ from django.core.validators import validate_email
 from django.db import connection, transaction
 
 from .models import HomeContent
+
+EMAIL_PATTERN = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]{2,}")
 
 TEXT_LIMITS = {
     "hero_eyebrow": 80,
@@ -89,6 +92,22 @@ def _has_control(value):
     return any(ord(char) < 32 or ord(char) == 127 for char in value)
 
 
+def _js_length(value):
+    # The frontend validates value.length (UTF-16 code units).
+    return sum(2 if ord(char) > 0xFFFF else 1 for char in value)
+
+
+def _trim(value):
+    # Match JavaScript trim(), which also strips a leading/trailing BOM.
+    text = value.strip()
+    while text:
+        trimmed = text.strip("\ufeff").strip()
+        if trimmed == text:
+            return text
+        text = trimmed
+    return text
+
+
 def _validate_url(value):
     if (
         not value
@@ -112,13 +131,13 @@ def _validate_url(value):
     return value
 
 
-def _validate_email(value, limit):
+def _validate_email(value):
+    if not EMAIL_PATTERN.fullmatch(value):
+        raise ValueError("Informe um e-mail válido.")
     try:
         validate_email(value)
     except ValidationError:
         raise ValueError("Informe um e-mail válido.") from None
-    if len(value) > limit:
-        raise ValueError("Texto muito longo.")
     return value
 
 
@@ -127,16 +146,16 @@ def _validate_field(field, value):
         raise ValueError("Deve ser um texto.")
     if _has_control(value):
         raise ValueError("Caracteres inválidos.")
-    text = value.strip()
+    text = _trim(value)
     if not text:
         raise ValueError("Este campo é obrigatório.")
     limit = TEXT_LIMITS[field]
-    if len(text) > limit:
+    if _js_length(text) > limit:
         raise ValueError("Texto muito longo.")
     if field in URL_FIELDS:
         return _validate_url(text)
     if field in EMAIL_FIELDS:
-        return _validate_email(text, limit)
+        return _validate_email(text)
     return text
 
 

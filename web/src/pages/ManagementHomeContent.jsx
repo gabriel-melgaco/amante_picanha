@@ -177,6 +177,7 @@ export default function ManagementHomeContent() {
         </div>
       </div>
 
+      {saveError && <AuthAlert tone="error" autoFocus>{saveError}</AuthAlert>}
       {loading && (
         <p className="account-pending" role="status">Carregando textos…</p>
       )}
@@ -234,7 +235,6 @@ export default function ManagementHomeContent() {
               })}
             </fieldset>
           ))}
-          {saveError && <AuthAlert tone="error" autoFocus>{saveError}</AuthAlert>}
           {saveNotice && <AuthAlert tone="info">{saveNotice}</AuthAlert>}
           <div className="account-actions">
             <button

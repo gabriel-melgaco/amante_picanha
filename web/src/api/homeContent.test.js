@@ -57,6 +57,19 @@ describe('fetchHomeContent', () => {
     )
   })
 
+  it('accepts boundary values that the server may store', async () => {
+    const content = publicContent({
+      hero_eyebrow: '😀'.repeat(40),
+      custom_order_url: 'HTTPS://example.com/x',
+      footer_email: 'user+tag@example.com.br',
+    })
+    fetchMock.mockResolvedValue(jsonResponse({ content }))
+
+    const result = await fetchHomeContent()
+
+    expect(result).toEqual({ kind: 'ok', status: 200, content })
+  })
+
   it.each([
     ['missing key', (() => {
       const content = publicContent()
@@ -79,6 +92,14 @@ describe('fetchHomeContent', () => {
       publicContent({ footer_about_url: 'https://user:pass@example.com/' }),
     ],
     ['invalid email', publicContent({ footer_email: 'sem-arroba' })],
+    ['localhost email', publicContent({ footer_email: 'user@localhost' })],
+    ['short tld email', publicContent({ footer_email: 'a@b.c' })],
+    ['over-limit emoji', publicContent({ hero_eyebrow: '😀'.repeat(41) })],
+    ['leading bom', publicContent({ hero_eyebrow: '\ufeffTexto' })],
+    [
+      'url without slashes',
+      publicContent({ custom_order_url: 'https:example.com' }),
+    ],
   ])('rejects invalid payloads: %s', async (_label, content) => {
     fetchMock.mockResolvedValue(jsonResponse({ content }))
 
@@ -89,9 +110,14 @@ describe('fetchHomeContent', () => {
 
   it('maps HTTP and network failures', async () => {
     const cases = [
+      [400, { code: 'invalid_payload' }, 'invalid'],
       [401, { code: 'authentication_required' }, 'anonymous'],
       [403, { code: 'csrf_failed' }, 'csrf'],
+      [405, { code: 'method_not_allowed' }, 'method'],
       [409, { code: 'home_content_conflict' }, 'version_conflict'],
+      [409, { code: 'other_conflict' }, 'conflict'],
+      [413, { code: 'payload_too_large' }, 'payload_too_large'],
+      [415, { code: 'unsupported_media_type' }, 'unsupported_media_type'],
       [500, { code: 'server_error' }, 'uncertain'],
     ]
     for (const [status, body, kind] of cases) {
@@ -102,6 +128,24 @@ describe('fetchHomeContent', () => {
 
     fetchMock.mockRejectedValueOnce(new TypeError('offline'))
     expect((await fetchHomeContent()).kind).toBe('network')
+  })
+
+  it('maps aborted requests to aborted', async () => {
+    const controller = new AbortController()
+    fetchMock.mockImplementation((_url, { signal }) => (
+      new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => {
+          const error = new Error('aborted')
+          error.name = 'AbortError'
+          reject(error)
+        })
+      })
+    ))
+
+    const promise = fetchHomeContent({ signal: controller.signal })
+    controller.abort()
+
+    expect((await promise).kind).toBe('aborted')
   })
 
   it('maps timeouts to timeout', async () => {

@@ -186,6 +186,40 @@ class HomeContentServiceTests(TestCase):
             update_home_content({"hero_eyebrow": "Válido"}, None)
         self.assertIn("expected_version", ctx.exception.fields)
 
+    def test_validation_matches_client_boundaries(self):
+        accepted = update_home_content(
+            {
+                "hero_eyebrow": "😀" * 40,
+                "custom_order_url": "HTTPS://example.com/x",
+                "footer_email": "user+tag@example.com.br",
+                "featured_title": " \ufeffTexto\ufeff ",
+            },
+            0,
+        )
+        self.assertEqual(accepted.hero_eyebrow, "😀" * 40)
+        self.assertEqual(
+            accepted.custom_order_url, "HTTPS://example.com/x"
+        )
+        self.assertEqual(accepted.footer_email, "user+tag@example.com.br")
+        self.assertEqual(accepted.featured_title, "Texto")
+
+        invalid = [
+            ("footer_email", "user@localhost"),
+            ("footer_email", "a@b.c"),
+            ("hero_eyebrow", "😀" * 41),
+            ("hero_eyebrow", "\ufeff"),
+            ("custom_order_url", "https:example.com"),
+        ]
+        for field, value in invalid:
+            with self.subTest(field=field, value=repr(value)[:30]):
+                with self.assertRaises(HomeContentValidationError) as ctx:
+                    update_home_content({field: value}, 1)
+                self.assertIn(field, ctx.exception.fields)
+        stored = HomeContent.objects.get(pk=1)
+        self.assertEqual(stored.version, 1)
+        self.assertEqual(stored.hero_eyebrow, "😀" * 40)
+        self.assertEqual(stored.footer_email, "user+tag@example.com.br")
+
     def test_update_conflict_does_not_overwrite(self):
         winner = update_home_content({"hero_eyebrow": "Primeiro"}, 0)
         self.assertEqual(winner.version, 1)
@@ -350,6 +384,22 @@ class HomeContentAPITests(APITestCase):
         self.assertIsInstance(content["updated_at"], str)
         self.assertEqual(HomeContent.objects.count(), 1)
 
+        invalid = self.patch_home(
+            {
+                "expected_version": 1,
+                "footer_email": "contato@example.com",
+                "hero_eyebrow": "",
+            }
+        )
+        self.assertEqual(invalid.status_code, 400)
+        stored_after_invalid = HomeContent.objects.get(pk=1)
+        self.assertEqual(
+            stored_after_invalid.footer_email,
+            EXPECTED_DEFAULTS["footer_email"],
+        )
+        self.assertEqual(stored_after_invalid.hero_eyebrow, "Novo topo")
+        self.assertEqual(stored_after_invalid.version, 1)
+
         stale = self.patch_home(
             {"expected_version": 0, "hero_eyebrow": "Outro"}
         )
@@ -408,7 +458,9 @@ class HomeContentAPITests(APITestCase):
         )
 
         invalid_cases = [
+            ("hero_eyebrow", 123),
             ("hero_eyebrow", ""),
+            ("hero_eyebrow", "   "),
             ("hero_eyebrow", "x" * 81),
             ("cut_body", "Linha\nquebrada"),
             ("custom_order_url", "http://example.com"),

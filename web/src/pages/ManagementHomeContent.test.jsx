@@ -268,10 +268,10 @@ describe('ManagementHomeContent', () => {
     const user = userEvent.setup()
     render(<ManagementHomeContent />)
 
-    const heroInput = await waitFor(() => {
-      const element = document.getElementById('home-content-hero_eyebrow')
-      expect(element).toBeInTheDocument()
-      return element
+    await waitFor(() => {
+      expect(
+        document.getElementById('home-content-hero_eyebrow'),
+      ).toBeInTheDocument()
     })
     await user.click(screen.getByRole('button', { name: 'Salvar textos' }))
 
@@ -288,6 +288,42 @@ describe('ManagementHomeContent', () => {
         document.getElementById('home-content-hero_eyebrow'),
       ).toHaveValue('Recarregado')
     })
+  })
+
+  it('keeps the conflict warning visible when the reload fails', async () => {
+    fetchManagedHomeContent
+      .mockResolvedValueOnce(ok(content({ hero_eyebrow: 'Antigo' })))
+      .mockResolvedValueOnce({ kind: 'network', status: 0 })
+    updateManagedHomeContent.mockResolvedValue({
+      kind: 'version_conflict',
+      status: 409,
+      code: 'home_content_conflict',
+    })
+    const user = userEvent.setup()
+    render(<ManagementHomeContent />)
+
+    await waitFor(() => {
+      expect(
+        document.getElementById('home-content-hero_eyebrow'),
+      ).toBeInTheDocument()
+    })
+    await user.click(screen.getByRole('button', { name: 'Salvar textos' }))
+
+    expect(
+      await screen.findByText(
+        'Os textos mudaram em outra sessão. Recarregue antes de salvar.',
+      ),
+    ).toBeInTheDocument()
+    expect(
+      await screen.findByText(
+        'Não foi possível carregar os textos da página inicial.',
+      ),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        'Os textos mudaram em outra sessão. Recarregue antes de salvar.',
+      ),
+    ).toBeInTheDocument()
   })
 
   it('shows the access denied message on a denied save', async () => {
