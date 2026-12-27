@@ -1072,8 +1072,15 @@ describe('KitManagement bulk actions', () => {
       ...kit, id: 6, slug: 'kit-b', title: 'Kit B',
       state: 'published', editable: false,
     }
-    fetchKits.mockResolvedValue(page([kitA, kitB]))
-    newOperationId.mockReturnValueOnce('op-1').mockReturnValueOnce('op-2')
+    const kitC = {
+      ...kit, id: 7, slug: 'kit-c', title: 'Kit C',
+      state: 'published', editable: false,
+    }
+    fetchKits.mockResolvedValue(page([kitA, kitB, kitC]))
+    newOperationId
+      .mockReturnValueOnce('op-1')
+      .mockReturnValueOnce('op-2')
+      .mockReturnValueOnce('op-3')
     runKitAction
       .mockResolvedValueOnce({
         kind: 'ok',
@@ -1081,6 +1088,11 @@ describe('KitManagement bulk actions', () => {
         listing: { ...kitA, state: 'paused', version: 1 },
       })
       .mockResolvedValueOnce({ kind: 'uncertain', status: 0 })
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        status: 200,
+        listing: { ...kitC, state: 'paused', version: 1 },
+      })
     render(<KitManagement userId={1} />)
 
     await user.click(await screen.findByRole('checkbox', {
@@ -1089,15 +1101,16 @@ describe('KitManagement bulk actions', () => {
     await user.click(screen.getByRole('button', { name: 'Pausar' }))
 
     const alert = await screen.findByText(
-      '1 kit(s) pausado(s); 1 falharam. '
+      '2 kit(s) pausado(s); 1 falharam. '
       + 'Confira a lista antes de tentar de novo.',
     )
     expect(alert).toHaveAttribute('role', 'alert')
     expect(runKitAction.mock.calls).toEqual([
       [5, 'pause', { operationId: 'op-1' }],
       [6, 'pause', { operationId: 'op-2' }],
+      [7, 'pause', { operationId: 'op-3' }],
     ])
-    expect(runKitAction).toHaveBeenCalledTimes(2)
+    expect(runKitAction).toHaveBeenCalledTimes(3)
     expect(fetchKits).toHaveBeenCalledTimes(2)
     expect(screen.queryByText(/selecionado\(s\)/)).not.toBeInTheDocument()
   })
@@ -1136,6 +1149,27 @@ describe('KitManagement bulk actions', () => {
     expect(screen.queryByText(/selecionado\(s\)/)).not.toBeInTheDocument()
     expect(screen.getByRole('checkbox', { name: 'Selecionar Kit A' }))
       .not.toBeChecked()
+  })
+
+  it('clears kit selection when clearing the search', async () => {
+    const user = userEvent.setup()
+    render(<KitManagement userId={1} />)
+
+    await screen.findByText('Kit Churrasco')
+    await user.type(screen.getByLabelText('Buscar kits'), 'churrasco')
+    await user.click(screen.getByRole('button', { name: 'Buscar' }))
+    await waitFor(() => expect(fetchKits).toHaveBeenCalledTimes(2))
+    await user.click(await screen.findByRole('checkbox', {
+      name: 'Selecionar Kit Churrasco',
+    }))
+    expect(screen.getByText('1 selecionado(s)')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Limpar' }))
+    await waitFor(() => expect(fetchKits).toHaveBeenCalledTimes(3))
+    expect(screen.queryByText(/selecionado\(s\)/)).not.toBeInTheDocument()
+    expect(screen.getByRole('checkbox', {
+      name: 'Selecionar Kit Churrasco',
+    })).not.toBeChecked()
   })
 
   it('blocks bulk selection with a pending kit operation', async () => {

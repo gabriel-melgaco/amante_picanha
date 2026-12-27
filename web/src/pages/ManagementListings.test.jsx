@@ -1316,14 +1316,22 @@ describe('ManagementListings', () => {
     fetchListings.mockResolvedValue(page([
       namedSummary(11, 'Faca A', 'draft'),
       namedSummary(12, 'Faca B', 'draft'),
+      namedSummary(13, 'Faca C', 'draft'),
     ]))
-    newOperationId.mockReturnValueOnce('op-1').mockReturnValueOnce('op-2')
+    newOperationId
+      .mockReturnValueOnce('op-1')
+      .mockReturnValueOnce('op-2')
+      .mockReturnValueOnce('op-3')
     runListingAction
       .mockResolvedValueOnce({
         kind: 'ok',
         listing: detail({ state: 'published' }),
       })
       .mockResolvedValueOnce({ kind: 'uncertain', status: 0 })
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        listing: detail({ state: 'published' }),
+      })
     render(<ManagementListings />)
 
     await user.click(await screen.findByRole('checkbox', {
@@ -1332,14 +1340,15 @@ describe('ManagementListings', () => {
     await user.click(screen.getByRole('button', { name: 'Publicar' }))
 
     const alert = await screen.findByText(
-      '1 anúncio(s) publicado(s); 1 falharam. '
+      '2 anúncio(s) publicado(s); 1 falharam. '
       + 'Confira a lista antes de tentar de novo.',
     )
     expect(alert).toHaveAttribute('role', 'alert')
-    expect(runListingAction).toHaveBeenCalledTimes(2)
+    expect(runListingAction).toHaveBeenCalledTimes(3)
     expect(runListingAction.mock.calls).toEqual([
       [11, 'publish', { operationId: 'op-1' }],
       [12, 'publish', { operationId: 'op-2' }],
+      [13, 'publish', { operationId: 'op-3' }],
     ])
     expect(fetchListings).toHaveBeenCalledTimes(2)
     expect(screen.queryByText(/selecionado\(s\)/)).not.toBeInTheDocument()

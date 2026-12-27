@@ -146,6 +146,13 @@ export default function KitManagement({ userId = null, typeSwitch = null }) {
     setSelectedIds(new Set())
   }
 
+  function clearSearch() {
+    setQuery('')
+    setFilters(current => ({ ...current, q: '' }))
+    setPage(1)
+    setSelectedIds(new Set())
+  }
+
   function selectGroup(group) {
     setFilters(current => ({ ...current, group }))
     setPage(1)
@@ -290,11 +297,7 @@ export default function KitManagement({ userId = null, typeSwitch = null }) {
             <button
               className="account-secondary"
               type="button"
-              onClick={() => {
-                setQuery('')
-                setFilters(current => ({ ...current, q: '' }))
-                setPage(1)
-              }}
+              onClick={clearSearch}
             >
               Limpar
             </button>
