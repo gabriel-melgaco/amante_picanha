@@ -56,13 +56,14 @@ const SECTIONS = buildSections()
 
 export default function ManagementHomeContent() {
   const { refresh } = useAuth()
-  const [phase, setPhase] = useState('loading')
+  const [reloadKey, setReloadKey] = useState(0)
+  const [loadedKey, setLoadedKey] = useState(null)
+  const [loadFailed, setLoadFailed] = useState(false)
   const [form, setForm] = useState(null)
   const [fieldErrors, setFieldErrors] = useState({})
   const [saveError, setSaveError] = useState('')
   const [saveNotice, setSaveNotice] = useState('')
   const [saving, setSaving] = useState(false)
-  const [reloadKey, setReloadKey] = useState(0)
   const mounted = useRef(true)
 
   useEffect(() => {
@@ -74,26 +75,31 @@ export default function ManagementHomeContent() {
 
   useEffect(() => {
     const controller = new AbortController()
-    setPhase('loading')
     fetchManagedHomeContent({ signal: controller.signal }).then(
       result => {
         if (!mounted.current || controller.signal.aborted) return
         if (result.kind === 'ok') {
           setForm(contentToForm(result.content))
           setFieldErrors({})
-          setPhase('ready')
+          setLoadFailed(false)
+          setLoadedKey(reloadKey)
           return
         }
         if (result.kind === 'anonymous') refresh({ quiet: true })
-        setPhase('error')
+        setLoadFailed(true)
+        setLoadedKey(reloadKey)
       },
       () => {
         if (!mounted.current || controller.signal.aborted) return
-        setPhase('error')
+        setLoadFailed(true)
+        setLoadedKey(reloadKey)
       },
     )
     return () => controller.abort()
   }, [reloadKey, refresh])
+
+  const loading = loadedKey !== reloadKey
+  const loadError = !loading && loadFailed
 
   function updateField(key, value) {
     setForm(current => (current ? { ...current, [key]: value } : current))
@@ -171,10 +177,10 @@ export default function ManagementHomeContent() {
         </div>
       </div>
 
-      {phase === 'loading' && (
+      {loading && (
         <p className="account-pending" role="status">Carregando textos…</p>
       )}
-      {phase === 'error' && (
+      {loadError && (
         <>
           <AuthAlert tone="error" autoFocus>
             {LOAD_ERROR_MESSAGE}
@@ -190,7 +196,7 @@ export default function ManagementHomeContent() {
           </div>
         </>
       )}
-      {phase === 'ready' && form && (
+      {!loading && !loadError && form && (
         <form
           className="account-form home-content-form"
           onSubmit={saveContent}

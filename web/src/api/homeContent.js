@@ -11,7 +11,6 @@ export const ENDPOINTS = {
 }
 
 const MAX_VERSION = 2147483647
-const CONTROL_PATTERN = /[\u0000-\u001f\u007f]/
 const WHITESPACE_PATTERN = /\s/
 const EMAIL_PATTERN = /^[^@\s]+@[^@\s]+\.[^@\s]+$/
 const ISO_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/
@@ -30,12 +29,20 @@ function hasExactKeys(value, keys) {
   )
 }
 
+function hasControl(value) {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index)
+    if (code < 32 || code === 127) return true
+  }
+  return false
+}
+
 function validUrl(value) {
   if (
     typeof value !== 'string'
     || !value.startsWith('https://')
     || WHITESPACE_PATTERN.test(value)
-    || CONTROL_PATTERN.test(value)
+    || hasControl(value)
   ) {
     return false
   }
@@ -57,7 +64,7 @@ function validEmail(value) {
     typeof value === 'string'
     && value.length > 0
     && !WHITESPACE_PATTERN.test(value)
-    && !CONTROL_PATTERN.test(value)
+    && !hasControl(value)
     && EMAIL_PATTERN.test(value)
   )
 }
@@ -65,7 +72,7 @@ function validEmail(value) {
 function validField(field, value) {
   if (typeof value !== 'string') return false
   if (value.length === 0 || value.length > field.maxLength) return false
-  if (CONTROL_PATTERN.test(value)) return false
+  if (hasControl(value)) return false
   if (value.trim() !== value) return false
   if (field.kind === 'url') return validUrl(value)
   if (field.kind === 'email') return validEmail(value)

@@ -249,7 +249,9 @@ describe('ManagementHomeContent', () => {
       expect(fetchManagedHomeContent).toHaveBeenCalledTimes(2)
     })
     await waitFor(() => {
-      expect(heroInput).toHaveValue('Valor novo do servidor')
+      expect(
+        document.getElementById('home-content-hero_eyebrow'),
+      ).toHaveValue('Valor novo do servidor')
     })
     expect(screen.getByText('Versão 1')).toBeInTheDocument()
   })
@@ -282,7 +284,9 @@ describe('ManagementHomeContent', () => {
       expect(fetchManagedHomeContent).toHaveBeenCalledTimes(2)
     })
     await waitFor(() => {
-      expect(heroInput).toHaveValue('Recarregado')
+      expect(
+        document.getElementById('home-content-hero_eyebrow'),
+      ).toHaveValue('Recarregado')
     })
   })
 
