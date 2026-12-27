@@ -30,6 +30,8 @@ def csrf_failure(request, reason=""):
         "/api/payments/"
     ) or request.path == "/api/management/payments" or request.path.startswith(
         "/api/management/payments/"
+    ) or request.path == "/api/management/content" or request.path.startswith(
+        "/api/management/content/"
     ):
         from accounts.views import error_response as management_error_response
 

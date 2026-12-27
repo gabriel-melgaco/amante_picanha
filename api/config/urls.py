@@ -9,6 +9,7 @@ urlpatterns = [
     path('api/auth/google/callback/', google_callback, name='google_callback'),
     path('api/accounts/', include('accounts.urls')),
     path('api/audience/', include('analytics.urls')),
+    path('api/content/', include('content.urls')),
     path('api/clients/', include('clients.urls')),
     path('api/categories/', include('categories.urls')),
     path(
@@ -42,5 +43,9 @@ urlpatterns = [
     path(
         'api/management/dashboard/',
         include('analytics.management_urls'),
+    ),
+    path(
+        'api/management/content/',
+        include('content.management_urls'),
     ),
 ]

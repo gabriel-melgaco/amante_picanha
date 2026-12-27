@@ -1,8 +1,10 @@
+import json
 import threading
 
 from django.db import connections
 from django.test import TestCase, TransactionTestCase
 
+from accounts.tests.utils import APITestCase
 from content.models import HomeContent
 from content.services import (
     EDITABLE_FIELDS,
@@ -235,3 +237,254 @@ class HomeContentConcurrencyTests(TransactionTestCase):
         )
         self.assertEqual(HomeContent.objects.count(), 1)
         self.assertEqual(HomeContent.objects.get(pk=1).version, 1)
+
+
+class HomeContentAPITests(APITestCase):
+    public_url = "/api/content/home/"
+    management_url = "/api/management/content/home/"
+
+    def make_admin(self):
+        user = self.create_user(
+            "admin-home@example.com", verified=True
+        )
+        self.grant_admin(user)
+        self.client.force_login(user)
+        return user
+
+    def patch_home(self, payload, token=None):
+        if token is None:
+            token = self.csrf_token()
+        return self.client.patch(
+            self.management_url,
+            data=json.dumps(payload),
+            content_type="application/json",
+            HTTP_X_CSRFTOKEN=token,
+        )
+
+    def assert_private(self, response):
+        self.assert_no_store(response)
+        self.assertIn("Cookie", response["Vary"])
+
+    def test_public_endpoint_returns_defaults_and_updates_without_caching(
+        self,
+    ):
+        response = self.client.get(self.public_url)
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(set(body), {"content"})
+        self.assertEqual(set(body["content"]), set(EXPECTED_DEFAULTS))
+        self.assertEqual(body["content"], EXPECTED_DEFAULTS)
+        self.assertEqual(HomeContent.objects.count(), 0)
+        self.assert_private(response)
+
+        post = self.client.post(self.public_url)
+        self.assertEqual(post.status_code, 405)
+        self.assertEqual(post.json()["code"], "method_not_allowed")
+
+        update_home_content({"hero_eyebrow": "Topo atualizado"}, 0)
+        refreshed = self.client.get(self.public_url)
+        self.assertEqual(
+            refreshed.json()["content"]["hero_eyebrow"], "Topo atualizado"
+        )
+
+    def test_management_auth_gate(self):
+        response = self.client.get(self.management_url)
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.json()["code"], "authentication_required")
+
+        response = self.patch_home(
+            {"expected_version": 0, "hero_eyebrow": "Anônimo"}
+        )
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.json()["code"], "authentication_required")
+
+        plain = self.create_user("plain-home@example.com", verified=True)
+        self.client.force_login(plain)
+        response = self.client.get(self.management_url)
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.json()["code"], "admin_access_denied")
+
+        unverified = self.create_user(
+            "unverified-home@example.com", verified=False
+        )
+        self.client.force_login(unverified)
+        response = self.client.get(self.management_url)
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(
+            response.json()["code"], "email_verification_required"
+        )
+
+        inactive = self.create_user(
+            "inactive-home@example.com", verified=True
+        )
+        self.client.force_login(inactive)
+        type(inactive).objects.filter(pk=inactive.pk).update(is_active=False)
+        response = self.client.get(self.management_url)
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.json()["code"], "authentication_required")
+
+        self.make_admin()
+        response = self.client.get(self.management_url)
+        self.assertEqual(response.status_code, 200)
+        content = response.json()["content"]
+        self.assertEqual(
+            set(content), set(EXPECTED_DEFAULTS) | {"version", "updated_at"}
+        )
+        for field, value in EXPECTED_DEFAULTS.items():
+            self.assertEqual(content[field], value)
+        self.assertEqual(content["version"], 0)
+        self.assertIsNone(content["updated_at"])
+        self.assertEqual(HomeContent.objects.count(), 0)
+        self.assert_private(response)
+
+    def test_patch_updates_partially_and_enforces_version(self):
+        self.make_admin()
+        response = self.patch_home(
+            {"expected_version": 0, "hero_eyebrow": "  Novo topo  "}
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        content = response.json()["content"]
+        self.assertEqual(content["hero_eyebrow"], "Novo topo")
+        self.assertEqual(content["footer_email"], EXPECTED_DEFAULTS["footer_email"])
+        self.assertEqual(content["version"], 1)
+        self.assertIsInstance(content["updated_at"], str)
+        self.assertEqual(HomeContent.objects.count(), 1)
+
+        stale = self.patch_home(
+            {"expected_version": 0, "hero_eyebrow": "Outro"}
+        )
+        self.assertEqual(stale.status_code, 409)
+        self.assertEqual(stale.json()["code"], "home_content_conflict")
+        self.assertEqual(
+            stale.json()["detail"],
+            "Os textos mudaram em outra sessão. Recarregue antes de salvar.",
+        )
+        stored = HomeContent.objects.get(pk=1)
+        self.assertEqual(stored.hero_eyebrow, "Novo topo")
+        self.assertEqual(stored.version, 1)
+
+        second = self.patch_home(
+            {"expected_version": 1, "footer_email": "contato@example.com"}
+        )
+        self.assertEqual(second.status_code, 200)
+        self.assertEqual(second.json()["content"]["version"], 2)
+        self.assertEqual(
+            second.json()["content"]["hero_eyebrow"], "Novo topo"
+        )
+
+    def test_patch_validation_and_expected_version_errors(self):
+        self.make_admin()
+
+        response = self.patch_home({})
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()["code"], "validation_error")
+        self.assertEqual(
+            response.json()["fields"]["expected_version"],
+            ["Informe a versão atual."],
+        )
+
+        for version in (True, -1, "0"):
+            with self.subTest(expected_version=version):
+                response = self.patch_home(
+                    {"expected_version": version, "hero_eyebrow": "Ok"}
+                )
+                self.assertEqual(response.status_code, 400)
+                self.assertIn("expected_version", response.json()["fields"])
+
+        response = self.patch_home(
+            {"expected_version": 0, "desconhecido": "x"}
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(
+            response.json()["fields"]["non_field_errors"],
+            ["Campo desconhecido."],
+        )
+
+        response = self.patch_home({"expected_version": 0})
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(
+            response.json()["fields"]["non_field_errors"],
+            ["Nenhum campo para atualizar."],
+        )
+
+        invalid_cases = [
+            ("hero_eyebrow", ""),
+            ("hero_eyebrow", "x" * 81),
+            ("cut_body", "Linha\nquebrada"),
+            ("custom_order_url", "http://example.com"),
+            ("footer_email", "sem-arroba"),
+        ]
+        for field, value in invalid_cases:
+            with self.subTest(field=field, value=repr(value)[:30]):
+                response = self.patch_home(
+                    {"expected_version": 0, field: value}
+                )
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(response.json()["code"], "validation_error")
+                self.assertIn(field, response.json()["fields"])
+        self.assertEqual(HomeContent.objects.count(), 0)
+
+    def test_patch_rejects_bad_body_and_csrf(self):
+        self.make_admin()
+        token = self.csrf_token()
+
+        malformed = self.client.patch(
+            self.management_url,
+            data='{"expected_version":',
+            content_type="application/json",
+            HTTP_X_CSRFTOKEN=token,
+        )
+        self.assertEqual(malformed.status_code, 400)
+        self.assertEqual(malformed.json()["code"], "invalid_json")
+
+        array_body = self.client.patch(
+            self.management_url,
+            data="[]",
+            content_type="application/json",
+            HTTP_X_CSRFTOKEN=token,
+        )
+        self.assertEqual(array_body.status_code, 400)
+        self.assertEqual(array_body.json()["code"], "invalid_payload")
+
+        wrong_type = self.client.patch(
+            self.management_url,
+            data=json.dumps({"expected_version": 0, "hero_eyebrow": "x"}),
+            content_type="text/plain",
+            HTTP_X_CSRFTOKEN=token,
+        )
+        self.assertEqual(wrong_type.status_code, 415)
+        self.assertEqual(
+            wrong_type.json()["code"], "unsupported_media_type"
+        )
+
+        oversized = self.client.patch(
+            self.management_url,
+            data=json.dumps(
+                {"expected_version": 0, "hero_eyebrow": "x" * 20000}
+            ),
+            content_type="application/json",
+            HTTP_X_CSRFTOKEN=token,
+        )
+        self.assertEqual(oversized.status_code, 413)
+        self.assertEqual(oversized.json()["code"], "payload_too_large")
+
+        put = self.put_json(
+            self.management_url,
+            {"expected_version": 0, "hero_eyebrow": "x"},
+        )
+        self.assertEqual(put.status_code, 405)
+        self.assertEqual(put.json()["code"], "method_not_allowed")
+
+        no_csrf = self.client.patch(
+            self.management_url,
+            data=json.dumps({"expected_version": 0, "hero_eyebrow": "x"}),
+            content_type="application/json",
+        )
+        self.assertEqual(no_csrf.status_code, 403)
+        self.assertEqual(no_csrf.json()["code"], "csrf_failed")
+
+        ok = self.patch_home(
+            {"expected_version": 0, "hero_eyebrow": "Com token"}, token
+        )
+        self.assertEqual(ok.status_code, 200)
+        self.assertEqual(ok.json()["content"]["version"], 1)
