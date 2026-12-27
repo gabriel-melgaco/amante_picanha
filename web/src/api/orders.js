@@ -4,6 +4,7 @@ import {
   requestJson,
 } from './accounts.js'
 import { validPaymentAttemptSummary } from './payments.js'
+import { SHIPPING_PROGRESS_LABELS } from '../lib/shippingProgress.js'
 import { validShippingQuote } from './shippingQuotes.js'
 
 export const ENDPOINTS = {
@@ -78,6 +79,8 @@ const SUMMARY_KEYS = [
   'reservation_expires_at',
   'payment',
 ]
+const MANAGEMENT_SUMMARY_KEYS = [...SUMMARY_KEYS, 'shipping_progress']
+const SHIPPING_PROGRESS_KEYS = ['stage', 'label', 'alert']
 const DETAIL_KEYS = [
   'order_id',
   'status',
@@ -347,14 +350,35 @@ function validCommonOrder(order, keys) {
   return true
 }
 
-export function validOrderSummary(order) {
-  if (!validCommonOrder(order, SUMMARY_KEYS)) return false
+function validSummaryFields(order, keys) {
+  if (!validCommonOrder(order, keys)) return false
   return (
     order.payment === null
     || (
       validPaymentAttemptSummary(order.payment)
       && order.payment.order_id === order.order_id
     )
+  )
+}
+
+function validShippingProgress(value) {
+  return Boolean(
+    hasExactKeys(value, SHIPPING_PROGRESS_KEYS)
+    && typeof value.stage === 'string'
+    && Object.hasOwn(SHIPPING_PROGRESS_LABELS, value.stage)
+    && value.label === SHIPPING_PROGRESS_LABELS[value.stage]
+    && validText(value.alert, 120),
+  )
+}
+
+export function validOrderSummary(order) {
+  return validSummaryFields(order, SUMMARY_KEYS)
+}
+
+export function validManagedOrderSummary(order) {
+  return Boolean(
+    validSummaryFields(order, MANAGEMENT_SUMMARY_KEYS)
+    && validShippingProgress(order.shipping_progress),
   )
 }
 
@@ -876,7 +900,7 @@ function parseDetailResponse(result, validator = validOrderDetail) {
   return result.data.order
 }
 
-function parsePagination(result) {
+function parsePagination(result, validateSummary = validOrderSummary) {
   const data = result.data
   if (
     !data
@@ -890,7 +914,7 @@ function parsePagination(result) {
     || !Number.isInteger(data.pages)
     || data.pages < 0
     || !Array.isArray(data.results)
-    || !data.results.every(validOrderSummary)
+    || !data.results.every(validateSummary)
   ) {
     return null
   }
@@ -977,12 +1001,20 @@ export async function cancelOrder(id, { signal } = {}) {
   return writeFailure(result)
 }
 
-function managementQuery({ page, pageSize, status, createdFrom, createdTo }) {
+function managementQuery({
+  page,
+  pageSize,
+  status,
+  shipping,
+  createdFrom,
+  createdTo,
+}) {
   const query = new URLSearchParams({
     page: String(page),
     page_size: String(pageSize),
   })
   if (status) query.set('status', status)
+  if (shipping) query.set('shipping', shipping)
   if (createdFrom) query.set('created_from', createdFrom)
   if (createdTo) query.set('created_to', createdTo)
   return query
@@ -992,6 +1024,7 @@ export async function fetchManagedOrders({
   page = 1,
   pageSize = 20,
   status = '',
+  shipping = '',
   createdFrom = '',
   createdTo = '',
   signal,
@@ -1000,6 +1033,7 @@ export async function fetchManagedOrders({
     page,
     pageSize,
     status,
+    shipping,
     createdFrom,
     createdTo,
   })
@@ -1008,7 +1042,7 @@ export async function fetchManagedOrders({
     { signal },
   )
   if (!result.ok) return failure(result)
-  const data = parsePagination(result)
+  const data = parsePagination(result, validManagedOrderSummary)
   if (!data) return { kind: 'invalid_response', status: result.status }
   return {
     kind: 'ok',

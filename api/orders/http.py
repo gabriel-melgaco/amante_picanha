@@ -20,6 +20,7 @@ KNOWN_FIELDS = frozenset(
         "page",
         "page_size",
         "status",
+        "shipping",
         "created_from",
         "created_to",
         "invoice_key",
@@ -158,14 +159,14 @@ def _status_label(status):
     return Order.Status(status).label
 
 
-def serialize_order_summary(order, *, now=None):
+def serialize_order_summary(order, *, now=None, include_shipping_progress=False):
     from .services import effective_order_status
 
     status = effective_order_status(order, now=now)
     item_count = getattr(order, "item_count", None)
     if item_count is None:
         item_count = order.items.count()
-    return {
+    summary = {
         "order_id": str(order.pk),
         "status": status,
         "status_label": _status_label(status),
@@ -178,6 +179,11 @@ def serialize_order_summary(order, *, now=None):
         "reservation_expires_at": _iso(order.reservation_expires_at),
         "payment": _serialize_latest_payment(order),
     }
+    if include_shipping_progress:
+        from shipping.progress import serialize_shipping_progress
+
+        summary["shipping_progress"] = serialize_shipping_progress(order)
+    return summary
 
 
 def _serialize_latest_payment(order):

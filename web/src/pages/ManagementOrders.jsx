@@ -7,6 +7,7 @@ import {
 } from '../api/orders.js'
 import { formatBRL } from '../lib/cart.js'
 import { paymentReviewMessage } from '../lib/paymentMessages.js'
+import { shippingProgressFromOrder } from '../lib/shippingProgress.js'
 import AdminMelhorEnvioShipment from '../components/AdminMelhorEnvioShipment.jsx'
 import AuthAlert from '../components/AuthAlert.jsx'
 
@@ -17,6 +18,19 @@ const STATUS_OPTIONS = [
   ['paid', 'Pago'],
   ['expired', 'Expirado'],
   ['cancelled', 'Cancelado'],
+]
+const SHIPPING_OPTIONS = [
+  ['', 'Todos'],
+  ['not_started', 'Não iniciado'],
+  ['cart', 'No carrinho'],
+  ['purchased', 'Frete comprado'],
+  ['label_generated', 'Etiqueta gerada'],
+  ['partially_posted', 'Parcialmente enviado'],
+  ['posted', 'Enviado'],
+  ['delivered', 'Entregue'],
+  ['attention', 'Atenção no envio'],
+  ['review', 'Revisar envio'],
+  ['not_shipped', 'Ainda não enviado (pago)'],
 ]
 const TIMELINE_LABELS = {
   created: 'Pedido criado',
@@ -46,11 +60,18 @@ function optionLabels(options) {
 export default function ManagementOrders() {
   const { refresh } = useAuth()
   const statusId = useId()
+  const shippingId = useId()
   const fromId = useId()
   const toId = useId()
-  const [filters, setFilters] = useState({ status: '', from: '', to: '' })
+  const [filters, setFilters] = useState({
+    status: '',
+    shipping: '',
+    from: '',
+    to: '',
+  })
   const [applied, setApplied] = useState({
     status: '',
+    shipping: '',
     createdFrom: '',
     createdTo: '',
   })
@@ -85,6 +106,7 @@ export default function ManagementOrders() {
       page,
       pageSize: PAGE_SIZE,
       status: applied.status,
+      shipping: applied.shipping,
       createdFrom: applied.createdFrom,
       createdTo: applied.createdTo,
       signal: controller.signal,
@@ -161,15 +183,36 @@ export default function ManagementOrders() {
     setPage(1)
     setApplied({
       status: filters.status,
+      shipping: filters.shipping,
+      createdFrom: filters.from.trim(),
+      createdTo: filters.to.trim(),
+    })
+  }
+
+  function applyPaidNotShipped() {
+    setFilters(current => ({
+      ...current,
+      status: 'paid',
+      shipping: 'not_shipped',
+    }))
+    setPage(1)
+    setApplied({
+      status: 'paid',
+      shipping: 'not_shipped',
       createdFrom: filters.from.trim(),
       createdTo: filters.to.trim(),
     })
   }
 
   function clearFilters() {
-    setFilters({ status: '', from: '', to: '' })
+    setFilters({ status: '', shipping: '', from: '', to: '' })
     setPage(1)
-    setApplied({ status: '', createdFrom: '', createdTo: '' })
+    setApplied({
+      status: '',
+      shipping: '',
+      createdFrom: '',
+      createdTo: '',
+    })
   }
 
   async function handleCancel() {
@@ -203,6 +246,13 @@ export default function ManagementOrders() {
     setActionError('')
     setAttempt(value => value + 1)
   }
+
+  const detailSummary = detail.order && list.phase === 'ready'
+    ? list.results.find(order => order.order_id === detail.order.order_id)
+    : null
+  const detailProgress = detail.order
+    ? (detailSummary?.shipping_progress ?? shippingProgressFromOrder(detail.order))
+    : null
 
   return (
     <section className="account-section admin-orders" aria-labelledby="orders-admin-title">
@@ -255,9 +305,24 @@ export default function ManagementOrders() {
                   <p className="eyebrow">Pedido administrativo</p>
                   <h3>Pedido {detail.order.order_id}</h3>
                 </div>
-                <span className={`order-status order-status--${detail.order.status}`}>
-                  {detail.order.status_label}
-                </span>
+                <div className="order-detail-header__statuses">
+                  <span className={`order-status order-status--${detail.order.status}`}>
+                    {detail.order.status_label}
+                  </span>
+                  {detailProgress && (
+                    <div className={`order-detail-shipping order-detail-shipping--${detailProgress.stage}`}>
+                      <span className="order-detail-shipping__label">Envio</span>
+                      <span className={`order-shipping-progress order-shipping-progress--${detailProgress.stage}`}>
+                        {detailProgress.label}
+                      </span>
+                      {detailProgress.alert && (
+                        <span className="order-shipping-progress__alert">
+                          {detailProgress.alert}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
               </header>
 
               <div className="order-admin-snapshots">
@@ -425,6 +490,21 @@ export default function ManagementOrders() {
               </select>
             </div>
             <div>
+              <label htmlFor={shippingId}>Andamento do envio</label>
+              <select
+                id={shippingId}
+                value={filters.shipping}
+                onChange={event => setFilters(current => ({
+                  ...current,
+                  shipping: event.target.value,
+                }))}
+              >
+                {SHIPPING_OPTIONS.map(([value, label]) => (
+                  <option key={value || 'all'} value={value}>{label}</option>
+                ))}
+              </select>
+            </div>
+            <div>
               <label htmlFor={fromId}>Criados a partir de</label>
               <input
                 id={fromId}
@@ -450,6 +530,13 @@ export default function ManagementOrders() {
             </div>
             <div className="account-actions">
               <button className="account-submit" type="submit">Filtrar</button>
+              <button
+                className="account-secondary"
+                type="button"
+                onClick={applyPaidNotShipped}
+              >
+                Pagos e ainda não enviados
+              </button>
               <button
                 className="account-secondary"
                 type="button"
@@ -480,32 +567,52 @@ export default function ManagementOrders() {
           )}
           {list.phase === 'ready' && list.results.length > 0 && (
             <ul className="orders-list orders-admin-list">
-              {list.results.map(order => (
-                <li key={order.order_id} className="order-card">
-                  <header className="order-card-header">
-                    <h3>Pedido {order.order_id}</h3>
-                    <span className={`order-status order-status--${order.status}`}>
-                      {order.status_label}
-                    </span>
-                  </header>
-                  <p className="order-card-total">
-                    Total <strong>{formatBRL(order.total)}</strong>
-                  </p>
-                  <p className="order-card-meta">
-                    {order.item_count} {order.item_count === 1 ? 'item' : 'itens'}
-                    {' · '}
-                    Criado em {formatDateTime(order.created_at)}
-                  </p>
-                  <button
-                    className="account-secondary"
-                    type="button"
-                    aria-label={`Ver detalhe do pedido ${order.order_id}`}
-                    onClick={() => setSelectedId(order.order_id)}
-                  >
-                    Abrir detalhe
-                  </button>
-                </li>
-              ))}
+              {list.results.map(order => {
+                const progress = order.shipping_progress
+                return (
+                  <li key={order.order_id} className="order-card order-admin-card">
+                    <div className="order-admin-card__identity">
+                      <h3>Pedido {order.order_id}</h3>
+                      <p className="order-card-meta">
+                        {order.item_count} {order.item_count === 1 ? 'item' : 'itens'}
+                        {' · '}
+                        Criado em {formatDateTime(order.created_at)}
+                      </p>
+                    </div>
+                    <p className="order-card-total order-admin-card__fact">
+                      <span className="order-admin-card__label">Total</span>
+                      <strong>{formatBRL(order.total)}</strong>
+                    </p>
+                    <div className="order-admin-card__fact">
+                      <span className="order-admin-card__label">Pagamento</span>
+                      <span className={`order-status order-status--${order.status}`}>
+                        {order.status_label}
+                      </span>
+                    </div>
+                    <div className="order-admin-card__fact order-admin-card__shipping">
+                      <span className="order-admin-card__label">Envio</span>
+                      <span
+                        className={`order-shipping-progress order-shipping-progress--${progress.stage}`}
+                      >
+                        {progress.label}
+                      </span>
+                      {progress.alert && (
+                        <span className="order-shipping-progress__alert">
+                          {progress.alert}
+                        </span>
+                      )}
+                    </div>
+                    <button
+                      className="account-secondary order-admin-card__action"
+                      type="button"
+                      aria-label={`Ver detalhe do pedido ${order.order_id}`}
+                      onClick={() => setSelectedId(order.order_id)}
+                    >
+                      Abrir detalhe
+                    </button>
+                  </li>
+                )
+              })}
             </ul>
           )}
           {list.phase === 'ready' && list.pages > 1 && (

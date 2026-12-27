@@ -15,6 +15,7 @@ import {
   purchaseManagedOrderMelhorEnvio,
   syncManagedOrderMelhorEnvio,
   validManagedOrderDetail,
+  validManagedOrderSummary,
   validOrderDetail,
   validOrderMelhorEnvio,
   validOrderSummary,
@@ -44,6 +45,19 @@ const SUMMARY = {
   created_at: '2026-12-21T22:00:00+00:00',
   reservation_expires_at: '2026-12-21T22:30:00+00:00',
   payment: null,
+}
+
+const SHIPPING_PROGRESS = {
+  stage: 'label_generated',
+  label: 'Etiqueta gerada — ainda não enviado',
+  alert: '',
+}
+
+const MANAGEMENT_SUMMARY = {
+  ...SUMMARY,
+  status: 'paid',
+  status_label: 'Pago',
+  shipping_progress: SHIPPING_PROGRESS,
 }
 
 const PAYMENT = {
@@ -480,6 +494,7 @@ describe('orders API contracts', () => {
       page: 2,
       pageSize: 20,
       status: 'expired',
+      shipping: 'label_generated',
       createdFrom: '2026-12-01',
       createdTo: '2026-12-21',
     })
@@ -488,6 +503,7 @@ describe('orders API contracts', () => {
     expect(url).toContain('/api/management/orders/?')
     expect(url).toContain('page=2')
     expect(url).toContain('status=expired')
+    expect(url).toContain('shipping=label_generated')
     expect(url).toContain('created_from=2026-12-01')
     expect(url).toContain('created_to=2026-12-21')
 
@@ -499,6 +515,63 @@ describe('orders API contracts', () => {
     expect(fetchMock.mock.calls.at(-1)[0]).toBe(
       `/api/management/orders/${ORDER_ID}/cancel/`,
     )
+  })
+
+  it('validates strict management shipping progress summaries', () => {
+    expect(validManagedOrderSummary(MANAGEMENT_SUMMARY)).toBe(true)
+    expect(validOrderSummary(MANAGEMENT_SUMMARY)).toBe(false)
+    expect(validManagedOrderSummary(SUMMARY)).toBe(false)
+    expect(validManagedOrderSummary({
+      ...MANAGEMENT_SUMMARY,
+      shipping_progress: { ...SHIPPING_PROGRESS, extra: true },
+    })).toBe(false)
+    expect(validManagedOrderSummary({
+      ...MANAGEMENT_SUMMARY,
+      shipping_progress: { ...SHIPPING_PROGRESS, stage: 'unknown' },
+    })).toBe(false)
+    expect(validManagedOrderSummary({
+      ...MANAGEMENT_SUMMARY,
+      shipping_progress: { ...SHIPPING_PROGRESS, label: 'Enviado' },
+    })).toBe(false)
+    expect(validManagedOrderSummary({
+      ...MANAGEMENT_SUMMARY,
+      shipping_progress: { ...SHIPPING_PROGRESS, alert: 1 },
+    })).toBe(false)
+    expect(validManagedOrderSummary({
+      ...MANAGEMENT_SUMMARY,
+      shipping_progress: {
+        stage: 'attention',
+        label: 'Atenção no envio',
+        alert: 'Falha no carrinho',
+      },
+    })).toBe(true)
+  })
+
+  it('parses strict management summaries and rejects malformed shipping progress', async () => {
+    resetAuthApiForTests()
+    mockFetch(jsonResponse({
+      count: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+      results: [MANAGEMENT_SUMMARY],
+    }))
+    const list = await fetchManagedOrders()
+    expect(list.kind).toBe('ok')
+    expect(list.results).toEqual([MANAGEMENT_SUMMARY])
+
+    resetAuthApiForTests()
+    mockFetch(jsonResponse({
+      count: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+      results: [{ ...MANAGEMENT_SUMMARY, shipping_progress: { stage: 'posted' } }],
+    }))
+    expect(await fetchManagedOrders()).toEqual({
+      kind: 'invalid_response',
+      status: 200,
+    })
   })
 
   it('validates melhor_envio summary and shipments strictly', () => {

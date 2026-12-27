@@ -643,7 +643,12 @@ class FulfillmentAPIAuthAndContractTests(FulfillmentAPITestBase):
         management_list = self.client.get("/api/management/orders/")
         self.assertEqual(management_list.status_code, 200)
         self.assertEqual(
-            set(management_list.json()["results"][0]), SUMMARY_KEYS
+            set(management_list.json()["results"][0]),
+            SUMMARY_KEYS | {"shipping_progress"},
+        )
+        self.assertEqual(
+            management_list.json()["results"][0]["shipping_progress"]["stage"],
+            "cart",
         )
         self.assertNotIn("melhor_envio", management_list.json()["results"][0])
 

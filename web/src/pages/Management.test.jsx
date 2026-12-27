@@ -666,6 +666,11 @@ describe('Management', () => {
         item_count: 1,
         created_at: '2026-12-21T22:00:00+00:00',
         reservation_expires_at: '2026-12-21T22:30:00+00:00',
+        shipping_progress: {
+          stage: 'not_paid',
+          label: 'Pagamento não confirmado',
+          alert: '',
+        },
       }],
     })
     renderPage('/management/orders')

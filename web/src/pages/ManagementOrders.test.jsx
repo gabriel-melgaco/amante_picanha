@@ -44,6 +44,12 @@ function summary(overrides = {}) {
     item_count: 1,
     created_at: '2026-12-21T22:00:00+00:00',
     reservation_expires_at: '2026-12-21T22:30:00+00:00',
+    payment: null,
+    shipping_progress: {
+      stage: 'not_paid',
+      label: 'Pagamento não confirmado',
+      alert: '',
+    },
     ...overrides,
   }
 }
@@ -254,6 +260,151 @@ describe('ManagementOrders', () => {
     await waitFor(() => expect(cancelManagedOrder).toHaveBeenCalledWith(ORDER_ID))
     expect(await screen.findByText('Cancelado')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Cancelar pedido' })).not.toBeInTheDocument()
+  })
+
+  it('shows separate payment and shipping statuses with distinct alerts', async () => {
+    fetchManagedOrders.mockResolvedValue({
+      kind: 'ok',
+      status: 200,
+      count: 1,
+      page: 1,
+      pageSize: 20,
+      pages: 1,
+      results: [summary({
+        status: 'paid',
+        status_label: 'Pago',
+        shipping_progress: {
+          stage: 'label_generated',
+          label: 'Etiqueta gerada — ainda não enviado',
+          alert: '',
+        },
+      })],
+    })
+    const { unmount } = render(<ManagementOrders />)
+    expect(await screen.findByText('Pago')).toBeInTheDocument()
+    const progress = screen.getByText('Etiqueta gerada — ainda não enviado')
+    expect(progress).toHaveClass('order-shipping-progress--label_generated')
+    expect(screen.getByText('Pagamento')).toBeInTheDocument()
+    expect(screen.getByText('Envio')).toBeInTheDocument()
+    expect(document.querySelector('.order-shipping-progress--posted')).not.toBeInTheDocument()
+    unmount()
+
+    fetchManagedOrders.mockResolvedValue({
+      kind: 'ok',
+      status: 200,
+      count: 1,
+      page: 1,
+      pageSize: 20,
+      pages: 1,
+      results: [summary({
+        status: 'paid',
+        status_label: 'Pago',
+        shipping_progress: {
+          stage: 'attention',
+          label: 'Atenção no envio',
+          alert: 'Falha no carrinho',
+        },
+      })],
+    })
+    render(<ManagementOrders />)
+    expect(await screen.findByText('Atenção no envio')).toBeInTheDocument()
+    expect(screen.getByText('Falha no carrinho')).toBeInTheDocument()
+  })
+
+  it('filters by shipping progress combined with status and applies the shortcut and clear', async () => {
+    const user = userEvent.setup()
+    render(<ManagementOrders />)
+    await screen.findByText('Aguardando pagamento')
+
+    await user.selectOptions(screen.getByLabelText('Status'), 'paid')
+    await user.selectOptions(screen.getByLabelText('Andamento do envio'), 'label_generated')
+    await user.click(screen.getByRole('button', { name: 'Filtrar' }))
+    await waitFor(() => {
+      expect(fetchManagedOrders).toHaveBeenLastCalledWith(expect.objectContaining({
+        page: 1,
+        status: 'paid',
+        shipping: 'label_generated',
+      }))
+    })
+
+    await user.click(screen.getByRole('button', { name: 'Pagos e ainda não enviados' }))
+    await waitFor(() => {
+      expect(fetchManagedOrders).toHaveBeenLastCalledWith(expect.objectContaining({
+        page: 1,
+        status: 'paid',
+        shipping: 'not_shipped',
+      }))
+    })
+    expect(screen.getByLabelText('Status')).toHaveValue('paid')
+    expect(screen.getByLabelText('Andamento do envio')).toHaveValue('not_shipped')
+
+    await user.click(screen.getByRole('button', { name: 'Limpar filtros' }))
+    await waitFor(() => {
+      expect(fetchManagedOrders).toHaveBeenLastCalledWith(expect.objectContaining({
+        page: 1,
+        status: '',
+        shipping: '',
+        createdFrom: '',
+        createdTo: '',
+      }))
+    })
+    expect(screen.getByLabelText('Andamento do envio')).toHaveValue('')
+  })
+
+  it('preserves the shipping filter when opening and returning from detail', async () => {
+    const user = userEvent.setup()
+    render(<ManagementOrders />)
+    await screen.findByText('Aguardando pagamento')
+    await user.selectOptions(screen.getByLabelText('Andamento do envio'), 'posted')
+    await user.click(screen.getByRole('button', { name: 'Filtrar' }))
+    await waitFor(() => {
+      expect(fetchManagedOrders).toHaveBeenLastCalledWith(
+        expect.objectContaining({ shipping: 'posted' }),
+      )
+    })
+    await user.click(screen.getByRole('button', {
+      name: `Ver detalhe do pedido ${ORDER_ID}`,
+    }))
+    expect(await screen.findByText('Ana Silva')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Voltar à lista' }))
+    expect(screen.getByLabelText('Andamento do envio')).toHaveValue('posted')
+  })
+
+  it('shows the shipping progress in the detail header above the shipment section', async () => {
+    const user = userEvent.setup()
+    fetchManagedOrders.mockResolvedValue({
+      kind: 'ok',
+      status: 200,
+      count: 1,
+      page: 1,
+      pageSize: 20,
+      pages: 1,
+      results: [summary({
+        status: 'paid',
+        status_label: 'Pago',
+        shipping_progress: {
+          stage: 'label_generated',
+          label: 'Etiqueta gerada — ainda não enviado',
+          alert: '',
+        },
+      })],
+    })
+    fetchManagedOrder.mockResolvedValue({
+      kind: 'ok',
+      status: 200,
+      order: paidFixture({ shipments: [shipment({ status: 'generated', status_label: 'Etiqueta gerada' })] }),
+    })
+    render(<ManagementOrders />)
+    await screen.findByText('Etiqueta gerada — ainda não enviado')
+    await user.click(screen.getByRole('button', {
+      name: `Ver detalhe do pedido ${ORDER_ID}`,
+    }))
+    const heading = await screen.findByRole('heading', { name: 'Envio pelo Melhor Envio' })
+    const progress = screen.getByText('Etiqueta gerada — ainda não enviado')
+    expect(progress).toBeInTheDocument()
+    expect(
+      progress.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
   })
 
   it('shows safe errors and retries without losing filters', async () => {

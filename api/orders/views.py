@@ -4,7 +4,7 @@ from datetime import date, datetime, time, timedelta
 
 from django.contrib.auth import get_user_model
 from django.db import DatabaseError
-from django.db.models import Q
+from django.db.models import Prefetch, Q
 from django.utils import timezone
 from django.views import View
 
@@ -22,6 +22,11 @@ from shipping.errors import (
     MelhorEnvioDomainError,
     ShippingConflict,
     ShippingValidationError,
+)
+from shipping.models import MelhorEnvioShipment
+from shipping.progress import (
+    SHIPPING_PROGRESS_FILTERS,
+    filter_orders_by_shipping_progress,
 )
 from shipping.quote_services import serialize_quote_public
 
@@ -307,6 +312,11 @@ class ManagementOrderListView(View):
         status = request.GET.get("status", "").strip()
         if status and status not in Order.Status.values:
             return field_error_response({"status": ["Status inválido."]})
+        shipping = request.GET.get("shipping", "").strip()
+        if shipping and shipping not in SHIPPING_PROGRESS_FILTERS:
+            return field_error_response(
+                {"shipping": ["Andamento de envio inválido."]}
+            )
         if status == Order.Status.EXPIRED:
             orders = orders.filter(
                 Q(status=Order.Status.EXPIRED)
@@ -364,12 +374,24 @@ class ManagementOrderListView(View):
             orders = orders.filter(
                 created_at__lt=self._day_start(parsed_to + timedelta(days=1))
             )
+        if shipping:
+            orders = filter_orders_by_shipping_progress(orders, shipping)
+        orders = orders.prefetch_related(
+            Prefetch(
+                "melhor_envio_shipments",
+                queryset=MelhorEnvioShipment.objects.order_by(
+                    "attempt", "volume_index"
+                ),
+            )
+        )
         return private_json(
             paginated_payload(
                 orders,
                 page,
                 page_size,
-                lambda order: serialize_order_summary(order, now=now),
+                lambda order: serialize_order_summary(
+                    order, now=now, include_shipping_progress=True
+                ),
             )
         )
 
