@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef } from 'react'
 import { groupProducts } from '../data/categories.js'
+import { DEFAULT_HOME_CONTENT } from '../lib/homeContent.js'
 import Collection from './Collection.jsx'
 import Footer from './Footer.jsx'
 
@@ -22,6 +23,7 @@ export default function Catalog({
   categories,
   categoriesStatus,
   retryCategories,
+  content = DEFAULT_HOME_CONTENT,
 }) {
   const ref = useRef(null)
   const groups = useMemo(
@@ -70,14 +72,17 @@ export default function Catalog({
           title={group.title}
           products={group.products}
           searchHit={searchHit}
+          content={content}
         />
       ))}
       <aside className="custom-order" aria-labelledby="custom-order-title">
-        <h2 id="custom-order-title">Não encontrou o que procurava?</h2>
-        <p>Fale com nossa equipe e encomende uma faca personalizada do seu jeito.</p>
-        <a href={`https://api.whatsapp.com/send?phone=5522981866809&text=${encodeURIComponent('Olá! Gostaria de encomendar uma faca personalizada. Podem me ajudar?')}`} target="_blank" rel="noopener noreferrer">Encomendar faca personalizada</a>
+        <h2 id="custom-order-title">{content.custom_order_title}</h2>
+        <p>{content.custom_order_body}</p>
+        <a href={content.custom_order_url} target="_blank" rel="noopener noreferrer">{content.custom_order_cta_label}</a>
       </aside>
-      {status === 'success' && categoriesStatus === 'success' && <Footer />}
+      {status === 'success' && categoriesStatus === 'success' && (
+        <Footer content={content} />
+      )}
     </section>
   )
 }

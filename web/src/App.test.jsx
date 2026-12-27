@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App.jsx'
+import { DEFAULT_HOME_CONTENT } from './lib/homeContent.js'
 
 vi.mock('./components/KnifeScene.jsx', async () => {
   const React = await import('react')
@@ -71,6 +72,57 @@ describe('App routes', () => {
     expect(screen.getByRole('button', { name: /Abrir carrinho/ })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Facas' })).toHaveAttribute('href', '/#facas')
     expect(screen.getByRole('link', { name: 'Entrar' })).toHaveAttribute('href', '/account/login')
+  })
+
+  it('renders edited home content returned by the public content API', async () => {
+    fetch.mockImplementation(async (url) => {
+      if (url === '/api/categories/') return jsonResponse(categoriesResponse)
+      if (url === '/api/content/home/') {
+        return jsonResponse({
+          content: {
+            ...DEFAULT_HOME_CONTENT,
+            hero_eyebrow: 'Topo editado',
+            footer_brand: '© Loja Editada',
+          },
+        })
+      }
+      return jsonResponse({
+        detail: 'Autenticação necessária.',
+        code: 'authentication_required',
+      }, 401)
+    })
+
+    renderApp('/')
+    await waitFor(() => {
+      expect(fetch).toHaveBeenCalledWith(
+        '/api/content/home/',
+        expect.anything(),
+      )
+    })
+    expect(await screen.findByText('Topo editado')).toBeInTheDocument()
+    expect(await screen.findByText('© Loja Editada')).toBeInTheDocument()
+  })
+
+  it('keeps default home texts when the public content API fails', async () => {
+    fetch.mockImplementation(async (url) => {
+      if (url === '/api/categories/') return jsonResponse(categoriesResponse)
+      if (url === '/api/content/home/') {
+        return jsonResponse({ code: 'server_error' }, 500)
+      }
+      return jsonResponse({
+        detail: 'Autenticação necessária.',
+        code: 'authentication_required',
+      }, 401)
+    })
+
+    renderApp('/')
+
+    expect(
+      await screen.findByText('Amante da Picanha', { selector: '.eyebrow' }),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(
+      'Acessórios personalizados',
+    )
   })
 
   it('renders /account/login directly without the 3D loader blocking it', () => {

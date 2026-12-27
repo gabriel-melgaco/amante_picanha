@@ -1,9 +1,11 @@
-export default function Footer() {
+import { DEFAULT_HOME_CONTENT } from '../lib/homeContent.js'
+
+export default function Footer({ content = DEFAULT_HOME_CONTENT }) {
   return (
     <footer>
-      <p><strong>© Amante da Picanha</strong> · CNPJ 42.442.510/0001-57</p>
-      <p>Marca e fotos dos produtos do <a href="https://www.amantedapicanha.com/">site oficial da Amante da Picanha</a>. Os preços desta apresentação são ilustrativos.</p>
-      <p>Atendimento por <a href="https://api.whatsapp.com/send?phone=5522981866809">WhatsApp (22) 98186-6809</a> ou pelo e-mail <a href="mailto:carlao.a_oliveira@hotmail.com">carlao.a_oliveira@hotmail.com</a>.</p>
+      <p><strong>{content.footer_brand}</strong> · {content.footer_document}</p>
+      <p>{content.footer_about_prefix} <a href={content.footer_about_url}>{content.footer_about_link_label}</a>{content.footer_about_suffix}</p>
+      <p>{content.footer_contact_prefix} <a href={content.footer_whatsapp_url}>{content.footer_whatsapp_label}</a> {content.footer_contact_email_prefix} <a href={`mailto:${content.footer_email}`}>{content.footer_email}</a>.</p>
     </footer>
   )
 }

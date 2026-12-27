@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { carouselPosition, wrapIndex } from '../lib/carousel.js'
+import { DEFAULT_HOME_CONTENT } from '../lib/homeContent.js'
 import ProductCard from './ProductCard.jsx'
 
 const DRAG_START_PX = 7
@@ -10,7 +11,13 @@ const DRAG_SCALE = 0.65
 /**
  * @param {{ slug: string, title: string, products: import('../data/mock-products.js').Product[], searchHit: { slug: string, productSlug?: string }|null }} props
  */
-export default function Collection({ slug, title, products, searchHit }) {
+export default function Collection({
+  slug,
+  title,
+  products,
+  searchHit,
+  content = DEFAULT_HOME_CONTENT,
+}) {
   const total = products.length
   const carousel = total >= 2
   const [current, setCurrent] = useState(0)
@@ -127,7 +134,7 @@ export default function Collection({ slug, title, products, searchHit }) {
         <h2>{title}</h2>
         <p>
           {products.some(product => product.listing)
-            ? 'Preços e disponibilidade sujeitos a confirmação.'
+            ? content.collection_note
             : 'Catálogo demonstrativo · Preços ilustrativos'}
         </p>
       </header>

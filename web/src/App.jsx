@@ -9,6 +9,7 @@ import { searchProducts } from './lib/search.js'
 import { mocksEnabled } from './api/products.js'
 import { useProducts } from './hooks/useProducts.js'
 import { useCategories } from './hooks/useCategories.js'
+import { useHomeContent } from './hooks/useHomeContent.js'
 import { AuthProvider } from './auth/AuthContext.jsx'
 import HomePage from './pages/HomePage.jsx'
 import ListingDetail from './pages/ListingDetail.jsx'
@@ -45,6 +46,9 @@ export default function App() {
     status: categoriesStatus,
     retry: retryCategories,
   } = useCategories(adminRoute ? null : pathname)
+  const { content: homeContent } = useHomeContent(
+    normalizedPath === '' ? 'home' : null,
+  )
 
   useEffect(() => {
     if (adminRoute) return undefined
@@ -92,6 +96,7 @@ export default function App() {
                 categories={categories}
                 categoriesStatus={categoriesStatus}
                 retryCategories={retryCategories}
+                homeContent={homeContent}
               />
             )}
           />

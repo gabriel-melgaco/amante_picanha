@@ -6,6 +6,7 @@ import { MemoryRouter, useLocation } from 'react-router-dom'
 import { describe, expect, it, vi } from 'vitest'
 import { CartProvider } from '../lib/CartContext.jsx'
 import { featuredProducts } from '../lib/catalog.js'
+import { DEFAULT_HOME_CONTENT } from '../lib/homeContent.js'
 import Collection from './Collection.jsx'
 
 const styles = readFileSync(resolve(process.cwd(), 'src/styles.css'), 'utf8')
@@ -41,7 +42,7 @@ function CurrentPath() {
   )
 }
 
-function renderCollection(products, searchHit = null) {
+function renderCollection(products, searchHit = null, content = undefined) {
   return render(
     <MemoryRouter>
       <CurrentPath />
@@ -51,6 +52,7 @@ function renderCollection(products, searchHit = null) {
           title="Facas"
           products={products}
           searchHit={searchHit}
+          content={content}
         />
       </CartProvider>
     </MemoryRouter>,
@@ -173,6 +175,15 @@ describe('listing catalog', () => {
       'product-price--highlight',
     )
     expect(screen.getByText('-28.61%')).toBeInTheDocument()
+  })
+
+  it('uses a custom collection note when content is provided', () => {
+    renderCollection([listingProduct()], null, {
+      ...DEFAULT_HOME_CONTENT,
+      collection_note: 'Nota personalizada.',
+    })
+
+    expect(screen.getByText('Nota personalizada.')).toBeInTheDocument()
   })
 
   it('renders one card per listing with two variants and no mock purchase', () => {

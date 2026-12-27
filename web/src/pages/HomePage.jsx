@@ -10,6 +10,7 @@ import KnifeScene from '../components/KnifeScene.jsx'
 import Loader from '../components/Loader.jsx'
 import Socials from '../components/Socials.jsx'
 import { featuredProducts } from '../lib/catalog.js'
+import { DEFAULT_HOME_CONTENT } from '../lib/homeContent.js'
 
 export default function HomePage({
   products,
@@ -19,6 +20,7 @@ export default function HomePage({
   categories,
   categoriesStatus,
   retryCategories,
+  homeContent = DEFAULT_HOME_CONTENT,
 }) {
   const [sceneReady, setSceneReady] = useState(false)
   const [loaderGone, setLoaderGone] = useState(false)
@@ -37,8 +39,8 @@ export default function HomePage({
       {!loaderGone && <Loader hiding={sceneReady} />}
       <Backdrop />
       <KnifeScene onReady={() => setSceneReady(true)} />
-      <Socials />
-      <Chapters />
+      <Socials content={homeContent} />
+      <Chapters content={homeContent} />
       <HashScroller
         ready={status === 'success' && categoriesStatus === 'success'}
       />
@@ -46,9 +48,10 @@ export default function HomePage({
       {status === 'success' && featured.length > 0 && (
         <Collection
           slug="destaques"
-          title="Destaques"
+          title={homeContent.featured_title}
           products={featured}
           searchHit={catalogHit}
+          content={homeContent}
         />
       )}
       <Catalog
@@ -59,6 +62,7 @@ export default function HomePage({
         categories={categories}
         categoriesStatus={categoriesStatus}
         retryCategories={retryCategories}
+        content={homeContent}
       />
       <BackToTop />
     </>
