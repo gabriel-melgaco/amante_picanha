@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import ManagementPayments from './ManagementPayments.jsx'
@@ -248,5 +248,66 @@ describe('ManagementPayments', () => {
     await user.click(screen.getByRole('button', { name: 'Salvar configurações' }))
     await waitFor(() => expect(updateManagedPaymentSettings).toHaveBeenCalled())
     expect(await screen.findByText(/As configurações mudaram em outra sessão/)).toBeInTheDocument()
+  })
+
+  it('shows pagination totals even with a single page', async () => {
+    render(<ManagementPayments />)
+
+    expect(await screen.findByText('Página 1 de 1 · 1 tentativa(s)'))
+      .toBeInTheDocument()
+    expect(screen.getByText('Página 1 de 1 · 1 incidente(s)'))
+      .toBeInTheDocument()
+  })
+
+  it('navigates between payment attempt and incident pages', async () => {
+    fetchManagedPaymentAttempts.mockImplementation(async ({ page }) => ({
+      kind: 'ok',
+      status: 200,
+      count: 21,
+      page,
+      pageSize: 20,
+      pages: 2,
+      results: [attempt()],
+    }))
+    fetchManagedPaymentIncidents.mockImplementation(async ({ page }) => ({
+      kind: 'ok',
+      status: 200,
+      count: 3,
+      page,
+      pageSize: 20,
+      pages: 2,
+      results: [incident()],
+    }))
+    const user = userEvent.setup()
+    render(<ManagementPayments />)
+
+    expect(await screen.findByText('Página 1 de 2 · 21 tentativa(s)'))
+      .toBeInTheDocument()
+    expect(await screen.findByText('Página 1 de 2 · 3 incidente(s)'))
+      .toBeInTheDocument()
+
+    const attemptsNav = screen.getByRole('navigation', {
+      name: 'Paginação de tentativas',
+    })
+    await user.click(within(attemptsNav).getByRole('button', { name: 'Próxima' }))
+    await waitFor(() => {
+      expect(fetchManagedPaymentAttempts).toHaveBeenLastCalledWith(
+        expect.objectContaining({ page: 2 }),
+      )
+    })
+    expect(await screen.findByText('Página 2 de 2 · 21 tentativa(s)'))
+      .toBeInTheDocument()
+
+    const incidentsNav = screen.getByRole('navigation', {
+      name: 'Paginação de incidentes',
+    })
+    await user.click(within(incidentsNav).getByRole('button', { name: 'Próxima' }))
+    await waitFor(() => {
+      expect(fetchManagedPaymentIncidents).toHaveBeenLastCalledWith(
+        expect.objectContaining({ page: 2 }),
+      )
+    })
+    expect(await screen.findByText('Página 2 de 2 · 3 incidente(s)'))
+      .toBeInTheDocument()
   })
 })

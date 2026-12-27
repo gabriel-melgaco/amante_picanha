@@ -7,6 +7,8 @@ import {
 } from '../api/categories.js'
 import AuthAlert from '../components/AuthAlert.jsx'
 
+const PAGE_SIZE = 20
+
 function normalize(value) {
   return value.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
 }
@@ -54,6 +56,7 @@ export default function ManagementCategories() {
   const [refreshing, setRefreshing] = useState(false)
   const [attempt, setAttempt] = useState(0)
   const [filter, setFilter] = useState('')
+  const [page, setPage] = useState(1)
   const [form, setForm] = useState(null)
   const [formErrors, setFormErrors] = useState({})
   const [alert, setAlert] = useState(null)
@@ -136,6 +139,12 @@ export default function ManagementCategories() {
       || normalize(category.path).includes(filterNeedle)
     ))
   }, [categories, filterNeedle])
+  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE))
+  const currentPage = Math.min(page, totalPages)
+  const visibleCategories = filtered.slice(
+    (currentPage - 1) * PAGE_SIZE,
+    currentPage * PAGE_SIZE,
+  )
 
   function reload() {
     setAttempt(value => value + 1)
@@ -545,7 +554,10 @@ export default function ManagementCategories() {
             id="category-filter"
             type="search"
             value={filter}
-            onChange={event => setFilter(event.target.value)}
+            onChange={event => {
+              setPage(1)
+              setFilter(event.target.value)
+            }}
             placeholder="Nome, slug ou caminho"
           />
         </div>
@@ -572,7 +584,7 @@ export default function ManagementCategories() {
             <span>Ações</span>
           </div>
           <ul className="category-list">
-            {filtered.map(category => {
+            {visibleCategories.map(category => {
               const ownLabel = category.is_active ? 'Ativa' : 'Inativa'
               const effectiveLabel = category.effective_active
                 ? 'Disponível'
@@ -631,6 +643,30 @@ export default function ManagementCategories() {
               )
             })}
           </ul>
+        </div>
+      )}
+
+      {filtered.length > 0 && (
+        <div className="pagination">
+          <button
+            className="account-secondary"
+            type="button"
+            disabled={currentPage <= 1}
+            onClick={() => setPage(Math.max(1, currentPage - 1))}
+          >
+            Anterior
+          </button>
+          <span>
+            Página {currentPage} de {totalPages} · {filtered.length} categoria(s)
+          </span>
+          <button
+            className="account-secondary"
+            type="button"
+            disabled={currentPage >= totalPages}
+            onClick={() => setPage(currentPage + 1)}
+          >
+            Próxima
+          </button>
         </div>
       )}
     </section>

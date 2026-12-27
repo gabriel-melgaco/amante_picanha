@@ -544,4 +544,41 @@ describe('ManagementOrders', () => {
     expect(alert.textContent).not.toContain('mensagem crua do provedor')
     expect(screen.getByText('Ana Silva')).toBeInTheDocument()
   })
+
+  it('shows pagination controls with the total even on a single page', async () => {
+    render(<ManagementOrders />)
+
+    expect(await screen.findByText('Página 1 de 1 · 1 pedido(s)'))
+      .toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Anterior' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Próxima' })).toBeDisabled()
+  })
+
+  it('navigates between order pages', async () => {
+    fetchManagedOrders.mockImplementation(async ({ page }) => ({
+      kind: 'ok',
+      status: 200,
+      count: 25,
+      page,
+      pageSize: 20,
+      pages: 2,
+      results: [summary()],
+    }))
+    const user = userEvent.setup()
+    render(<ManagementOrders />)
+
+    expect(await screen.findByText('Página 1 de 2 · 25 pedido(s)'))
+      .toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Próxima' }))
+
+    await waitFor(() => {
+      expect(fetchManagedOrders).toHaveBeenLastCalledWith(
+        expect.objectContaining({ page: 2 }),
+      )
+    })
+    expect(await screen.findByText('Página 2 de 2 · 25 pedido(s)'))
+      .toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Anterior' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Próxima' })).toBeDisabled()
+  })
 })

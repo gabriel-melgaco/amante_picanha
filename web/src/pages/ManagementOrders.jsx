@@ -80,6 +80,7 @@ export default function ManagementOrders() {
   const [list, setList] = useState({
     phase: 'loading',
     results: [],
+    count: 0,
     pages: 0,
     error: null,
   })
@@ -118,6 +119,7 @@ export default function ManagementOrders() {
           setList({
             phase: 'ready',
             results: result.results,
+            count: result.count,
             pages: result.pages,
             error: null,
           })
@@ -127,6 +129,7 @@ export default function ManagementOrders() {
         setList({
           phase: 'error',
           results: [],
+          count: 0,
           pages: 0,
           error: result,
         })
@@ -136,6 +139,7 @@ export default function ManagementOrders() {
         setList({
           phase: 'error',
           results: [],
+          count: 0,
           pages: 0,
           error: { kind: 'network' },
         })
@@ -615,7 +619,7 @@ export default function ManagementOrders() {
               })}
             </ul>
           )}
-          {list.phase === 'ready' && list.pages > 1 && (
+          {list.phase === 'ready' && list.results.length > 0 && (
             <div className="orders-pagination" role="navigation" aria-label="Paginação administrativa">
               <button
                 className="account-secondary"
@@ -625,7 +629,9 @@ export default function ManagementOrders() {
               >
                 Anterior
               </button>
-              <span>Página {page} de {list.pages}</span>
+              <span>
+                Página {page} de {Math.max(1, list.pages)} · {list.count} pedido(s)
+              </span>
               <button
                 className="account-secondary"
                 type="button"

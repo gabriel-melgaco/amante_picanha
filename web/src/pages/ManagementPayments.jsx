@@ -160,6 +160,7 @@ export default function ManagementPayments() {
   const [attempts, setAttempts] = useState({
     phase: 'loading',
     results: [],
+    count: 0,
     page: 1,
     pages: 0,
     error: null,
@@ -169,6 +170,7 @@ export default function ManagementPayments() {
   const [incidents, setIncidents] = useState({
     phase: 'loading',
     results: [],
+    count: 0,
     page: 1,
     pages: 0,
     error: null,
@@ -220,6 +222,7 @@ export default function ManagementPayments() {
           setAttempts({
             phase: 'ready',
             results: result.results,
+            count: result.count,
             page: result.page,
             pages: result.pages,
             error: null,
@@ -227,13 +230,14 @@ export default function ManagementPayments() {
           return
         }
         if (result.kind === 'anonymous') refresh({ quiet: true })
-        setAttempts({ phase: 'error', results: [], page: 1, pages: 0, error: result })
+        setAttempts({ phase: 'error', results: [], count: 0, page: 1, pages: 0, error: result })
       },
       () => {
         if (!mounted.current || controller.signal.aborted) return
         setAttempts({
           phase: 'error',
           results: [],
+          count: 0,
           page: 1,
           pages: 0,
           error: { kind: 'network' },
@@ -258,6 +262,7 @@ export default function ManagementPayments() {
           setIncidents({
             phase: 'ready',
             results: result.results,
+            count: result.count,
             page: result.page,
             pages: result.pages,
             error: null,
@@ -265,13 +270,14 @@ export default function ManagementPayments() {
           return
         }
         if (result.kind === 'anonymous') refresh({ quiet: true })
-        setIncidents({ phase: 'error', results: [], page: 1, pages: 0, error: result })
+        setIncidents({ phase: 'error', results: [], count: 0, page: 1, pages: 0, error: result })
       },
       () => {
         if (!mounted.current || controller.signal.aborted) return
         setIncidents({
           phase: 'error',
           results: [],
+          count: 0,
           page: 1,
           pages: 0,
           error: { kind: 'network' },
@@ -553,27 +559,27 @@ export default function ManagementPayments() {
                 </li>
               ))}
             </ul>
-            {attempts.pages > 1 && (
-              <div className="orders-pagination" role="navigation" aria-label="Paginação de tentativas">
-                <button
-                  className="account-secondary"
-                  type="button"
-                  disabled={attemptPage <= 1}
-                  onClick={() => setAttemptPage(value => Math.max(1, value - 1))}
-                >
-                  Anterior
-                </button>
-                <span>Página {attemptPage} de {attempts.pages}</span>
-                <button
-                  className="account-secondary"
-                  type="button"
-                  disabled={attemptPage >= attempts.pages}
-                  onClick={() => setAttemptPage(value => value + 1)}
-                >
-                  Próxima
-                </button>
-              </div>
-            )}
+            <div className="orders-pagination" role="navigation" aria-label="Paginação de tentativas">
+              <button
+                className="account-secondary"
+                type="button"
+                disabled={attemptPage <= 1}
+                onClick={() => setAttemptPage(value => Math.max(1, value - 1))}
+              >
+                Anterior
+              </button>
+              <span>
+                Página {attemptPage} de {Math.max(1, attempts.pages)} · {attempts.count} tentativa(s)
+              </span>
+              <button
+                className="account-secondary"
+                type="button"
+                disabled={attemptPage >= attempts.pages}
+                onClick={() => setAttemptPage(value => value + 1)}
+              >
+                Próxima
+              </button>
+            </div>
           </>
         )}
       </section>
@@ -639,27 +645,27 @@ export default function ManagementPayments() {
                 )
               })}
             </ul>
-            {incidents.pages > 1 && (
-              <div className="orders-pagination" role="navigation" aria-label="Paginação de incidentes">
-                <button
-                  className="account-secondary"
-                  type="button"
-                  disabled={incidentPage <= 1}
-                  onClick={() => setIncidentPage(value => Math.max(1, value - 1))}
-                >
-                  Anterior
-                </button>
-                <span>Página {incidentPage} de {incidents.pages}</span>
-                <button
-                  className="account-secondary"
-                  type="button"
-                  disabled={incidentPage >= incidents.pages}
-                  onClick={() => setIncidentPage(value => value + 1)}
-                >
-                  Próxima
-                </button>
-              </div>
-            )}
+            <div className="orders-pagination" role="navigation" aria-label="Paginação de incidentes">
+              <button
+                className="account-secondary"
+                type="button"
+                disabled={incidentPage <= 1}
+                onClick={() => setIncidentPage(value => Math.max(1, value - 1))}
+              >
+                Anterior
+              </button>
+              <span>
+                Página {incidentPage} de {Math.max(1, incidents.pages)} · {incidents.count} incidente(s)
+              </span>
+              <button
+                className="account-secondary"
+                type="button"
+                disabled={incidentPage >= incidents.pages}
+                onClick={() => setIncidentPage(value => value + 1)}
+              >
+                Próxima
+              </button>
+            </div>
           </>
         )}
       </section>

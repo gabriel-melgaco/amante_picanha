@@ -440,4 +440,47 @@ describe('ManagementCategories', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(/sessão expirou/i)
     expect(refreshMock).toHaveBeenCalledWith({ quiet: true })
   })
+
+  it('paginates the category list and resets to page one when filtering', async () => {
+    const many = Array.from({ length: 21 }, (_, index) => {
+      const number = String(index + 1).padStart(2, '0')
+      return category({
+        id: index + 1,
+        name: `Categoria ${number}`,
+        slug: `categoria-${number}`,
+        path: `Categoria ${number}`,
+      })
+    })
+    fetchManagedCategories.mockResolvedValue({
+      kind: 'ok',
+      status: 200,
+      categories: many,
+    })
+    const user = userEvent.setup()
+    renderPanel()
+
+    expect(await screen.findByText('Categoria 01', { selector: '.category-path' }))
+      .toBeInTheDocument()
+    expect(screen.getByText('Categoria 20', { selector: '.category-path' }))
+      .toBeInTheDocument()
+    expect(screen.queryByText('Categoria 21', { selector: '.category-path' }))
+      .not.toBeInTheDocument()
+    expect(screen.getByText('Página 1 de 2 · 21 categoria(s)')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Anterior' })).toBeDisabled()
+
+    await user.click(screen.getByRole('button', { name: 'Próxima' }))
+
+    expect(await screen.findByText('Categoria 21', { selector: '.category-path' }))
+      .toBeInTheDocument()
+    expect(screen.queryByText('Categoria 01', { selector: '.category-path' }))
+      .not.toBeInTheDocument()
+    expect(screen.getByText('Página 2 de 2 · 21 categoria(s)')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Próxima' })).toBeDisabled()
+
+    await user.type(screen.getByLabelText('Buscar categorias'), 'Categoria 21')
+
+    expect(screen.getByText('Página 1 de 1 · 1 categoria(s)')).toBeInTheDocument()
+    expect(screen.getByText('Categoria 21', { selector: '.category-path' }))
+      .toBeInTheDocument()
+  })
 })
