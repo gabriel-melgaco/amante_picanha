@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import SvgDefs from './components/SvgDefs.jsx'
 import Nav from './components/Nav.jsx'
+import AudienceTracker from './components/AudienceTracker.jsx'
 import CartDialog from './components/CartDialog.jsx'
 import { CartProvider } from './lib/CartContext.jsx'
 import { searchProducts } from './lib/search.js'
@@ -68,6 +69,7 @@ export default function App() {
   return (
     <CartProvider products={products} productsLoaded={status === 'success' && mockCatalog}>
       <AuthProvider>
+        <AudienceTracker />
         <SvgDefs />
         {!adminRoute && (
           <Nav

@@ -37,12 +37,12 @@ function ListingsIcon() {
   )
 }
 
-function ShippingIcon() {
+function OperationsIcon() {
   return (
     <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M3 6h11v10H3zM14 9h4l3 3v4h-7z" />
-      <circle cx="7" cy="18" r="1.7" />
-      <circle cx="17" cy="18" r="1.7" />
+      <path d="M8 4h8v3H8z" />
+      <path d="M6 6h2v2h8V6h2v14H6z" />
+      <path d="M9 11h6M9 15h4" />
     </svg>
   )
 }
@@ -181,15 +181,15 @@ export default function AdminLayout({ user, section, children }) {
               <ListingsIcon />
               Anúncios
             </Link>
+            <p className="admin-nav-label">Operação</p>
             <Link
               to="/management/shipping"
               aria-current={section === 'shipping' ? 'page' : undefined}
               onClick={() => setMenuOpen(false)}
             >
-              <ShippingIcon />
+              <OperationsIcon />
               Frete
             </Link>
-            <p className="admin-nav-label">Operação</p>
             <Link
               to="/management/orders"
               aria-current={section === 'orders' ? 'page' : undefined}

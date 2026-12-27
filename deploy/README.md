@@ -685,3 +685,20 @@ JSON. O Nginx já encaminha `/api/`, `/admin/` e `/static/` para `api:8000`.
 - As imagens `node:24-alpine`, `nginx:stable-alpine` e
   `cloudflare/cloudflared:latest` podem ser fixadas em versões específicas se
   você quiser builds mais reprodutíveis.
+
+## Painel administrativo e audiência
+
+- `SITE_ENVIRONMENT`: use `sandbox` em desenvolvimento (selo visível “Dados de
+  teste (sandbox)”) e `production` no servidor de produção. O valor é
+  independente de `DEBUG`; em produção, somente pedidos pagos com tentativa de
+  pagamento `approved` no ambiente `production` entram na receita. Pedidos sem
+  origem comprovada aparecem no painel como pendentes de classificação.
+- `AUDIENCE_TRACKING_ENABLED`: permanece `false` por padrão até a revisão de
+  privacidade descrita em `docs/superpowers/specs/2026-12-27-admin-dashboard-design.md`.
+  Ao ativar, defina `AUDIENCE_HMAC_SECRET` dedicado (ou aceite a derivação de
+  `DJANGO_SECRET_KEY`), configure `AUDIENCE_TRUSTED_PROXY_COUNT` conforme o
+  ingresso (ex.: `1` atrás do Nginx/Cloudflare Tunnel, para ler o IP real apenas
+  do proxy confiável) e ajuste retenção/limites se necessário.
+- A coleta não usa cookies nem identificador persistente: HMAC diário do IP,
+  descartado em até 48 h; agregados diários retidos por até 180 dias. O
+  histórico anterior à ativação fica zerado (sem backfill).

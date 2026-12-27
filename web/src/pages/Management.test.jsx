@@ -58,6 +58,10 @@ vi.mock('../api/payments.js', () => ({
   fetchManagedPaymentIncidents: vi.fn(),
 }))
 
+vi.mock('../api/dashboard.js', () => ({
+  fetchManagementDashboard: vi.fn(),
+}))
+
 vi.mock('../api/managementShipping.js', () => ({
   fetchShippingSettings: vi.fn(),
   updateShippingSettings: vi.fn(),
@@ -76,6 +80,7 @@ vi.mock('../api/managementShipping.js', () => ({
 
 import { fetchAdminAccess } from '../api/accounts.js'
 import { fetchManagedCategories } from '../api/categories.js'
+import { fetchManagementDashboard } from '../api/dashboard.js'
 import { fetchProducts } from '../api/managementProducts.js'
 import { fetchManagedOrders } from '../api/orders.js'
 import {
@@ -134,6 +139,78 @@ function managedCategory(overrides) {
   }
 }
 
+function dashboardFixture() {
+  return {
+    environment: 'sandbox',
+    is_sandbox: true,
+    financial_scope: 'commercial_revenue',
+    generated_at: '2026-12-27T15:00:00+00:00',
+    timezone: 'America/Sao_Paulo',
+    period: {
+      key: '7d',
+      start: '2026-12-21',
+      end: '2026-12-27',
+      days: 7,
+    },
+    audience: {
+      enabled: true,
+      visits: 10,
+      estimated_daily_unique_sum: 8,
+      series: [
+        '2026-12-21', '2026-12-22', '2026-12-23', '2026-12-24',
+        '2026-12-25', '2026-12-26', '2026-12-27',
+      ].map((date, index) => ({
+        date,
+        visits: index === 0 ? 10 : 0,
+        estimated_daily_unique: index === 0 ? 8 : 0,
+      })),
+    },
+    sales: {
+      reference: 'paid_at',
+      paid_orders: 2,
+      revenue: '290.00',
+      average_ticket: '145.00',
+      product_subtotal: '250.00',
+      contracted_shipping: '40.00',
+      series: [
+        '2026-12-21', '2026-12-22', '2026-12-23', '2026-12-24',
+        '2026-12-25', '2026-12-26', '2026-12-27',
+      ].map((date, index) => ({
+        date,
+        paid_orders: index === 1 ? 2 : 0,
+        revenue: index === 1 ? '290.00' : '0.00',
+      })),
+    },
+    orders: {
+      reference: 'created_at',
+      statuses: {
+        awaiting_payment: 1,
+        paid: 2,
+        cancelled: 1,
+        expired: 1,
+      },
+    },
+    shipping: {
+      reference: 'paid_at',
+      stages: {
+        not_started: 1,
+        cart: 0,
+        purchased: 0,
+        label_generated: 1,
+        partially_posted: 0,
+        posted: 0,
+        delivered: 0,
+        attention: 0,
+        review: 0,
+      },
+      posted_or_delivered: 0,
+      awaiting_action_or_shipment: 2,
+    },
+    pending_classification: { paid_orders: 0, total: '0.00' },
+    financial_review: { paid_orders: 0, total: '0.00' },
+  }
+}
+
 function deferred() {
   let resolve
   let reject
@@ -167,6 +244,11 @@ beforeEach(() => {
     count: 0,
     page: 1,
     pages: 0,
+  })
+  fetchManagementDashboard.mockResolvedValue({
+    kind: 'ok',
+    status: 200,
+    dashboard: dashboardFixture(),
   })
   fetchShippingSettings.mockResolvedValue({
     kind: 'ok',

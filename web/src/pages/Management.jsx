@@ -11,6 +11,7 @@ import ManagementProducts from './ManagementProducts.jsx'
 import ManagementShipping from './ManagementShipping.jsx'
 import ManagementOrders from './ManagementOrders.jsx'
 import ManagementPayments from './ManagementPayments.jsx'
+import ManagementDashboard from './ManagementDashboard.jsx'
 
 function VerificationMessage() {
   return (
@@ -277,32 +278,7 @@ export default function Management() {
       ) : showPayments ? (
         <ManagementPayments key={accessKey} />
       ) : (
-        <section className="admin-overview" aria-labelledby="admin-overview-title">
-          <p className="eyebrow">Painel administrativo</p>
-          <h2 id="admin-overview-title">Visão geral</h2>
-          <p>
-            Administre a árvore de categorias e o cadastro de produtos com
-            variantes e saldo individual. Criar um produto não o publica nem o
-            torna comprável.
-          </p>
-          <div className="account-actions">
-            <Link className="account-submit account-submit--link" to="/management/categories">
-              Gerenciar categorias
-            </Link>
-            <Link className="account-submit account-submit--link" to="/management/products">
-              Gerenciar produtos
-            </Link>
-            <Link className="account-submit account-submit--link" to="/management/listings">
-              Gerenciar anúncios
-            </Link>
-            <Link className="account-submit account-submit--link" to="/management/orders">
-              Gerenciar pedidos
-            </Link>
-            <Link className="account-submit account-submit--link" to="/management/payments">
-              Gerenciar pagamentos
-            </Link>
-          </div>
-        </section>
+        <ManagementDashboard key={accessKey} />
       )}
     </AdminLayout>
   )

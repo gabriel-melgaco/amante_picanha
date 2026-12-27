@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 from celery.schedules import crontab
+from django.core.exceptions import ImproperlyConfigured
 
 from accounts.email import (
     DUMMY_EMAIL_BACKEND,
@@ -18,9 +19,63 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 
 SECRET_KEY = os.environ.get('DJANGO_SECRET_KEY', 'dev-insecure')
 DEBUG = os.environ.get('DJANGO_DEBUG', 'true').lower() != 'false'
+SITE_ENVIRONMENT = os.environ.get('SITE_ENVIRONMENT', 'sandbox').strip().lower()
+if SITE_ENVIRONMENT not in ('sandbox', 'production'):
+    raise ImproperlyConfigured('SITE_ENVIRONMENT deve ser sandbox ou production.')
 ALLOWED_HOSTS = [h.strip() for h in os.environ.get('DJANGO_ALLOWED_HOSTS', 'localhost,127.0.0.1').split(',') if h.strip()]
 
+
+def _env_positive_int(name, default):
+    raw = os.environ.get(name, str(default))
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        raise ImproperlyConfigured(f'{name} deve ser um inteiro positivo.') from None
+    if value < 1:
+        raise ImproperlyConfigured(f'{name} deve ser um inteiro positivo.')
+    return value
+
+
+def _env_nonnegative_int(name, default):
+    raw = os.environ.get(name, str(default))
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        raise ImproperlyConfigured(f'{name} deve ser um inteiro não negativo.') from None
+    if value < 0:
+        raise ImproperlyConfigured(f'{name} deve ser um inteiro não negativo.')
+    return value
+
+
+# Privacy-preserving audience collection. Disabled until explicitly reviewed
+# and enabled in the environment; identifiers use a short-lived daily HMAC.
+AUDIENCE_TRACKING_ENABLED = (
+    os.environ.get('AUDIENCE_TRACKING_ENABLED', 'false').lower() == 'true'
+)
+AUDIENCE_HMAC_SECRET = os.environ.get('AUDIENCE_HMAC_SECRET', '') or SECRET_KEY
+AUDIENCE_SESSION_INACTIVITY_MINUTES = _env_positive_int(
+    'AUDIENCE_SESSION_INACTIVITY_MINUTES', 30
+)
+AUDIENCE_VISITOR_RETENTION_HOURS = _env_positive_int(
+    'AUDIENCE_VISITOR_RETENTION_HOURS', 48
+)
+AUDIENCE_AGGREGATE_RETENTION_DAYS = _env_positive_int(
+    'AUDIENCE_AGGREGATE_RETENTION_DAYS', 180
+)
+AUDIENCE_RATE_LIMIT_PER_MINUTE = _env_positive_int(
+    'AUDIENCE_RATE_LIMIT_PER_MINUTE', 30
+)
+AUDIENCE_TRUSTED_PROXY_COUNT = _env_nonnegative_int(
+    'AUDIENCE_TRUSTED_PROXY_COUNT', 0
+)
+AUDIENCE_INTERNAL_IPS = [
+    item.strip()
+    for item in os.environ.get('AUDIENCE_INTERNAL_IPS', '').split(',')
+    if item.strip()
+]
+
 INSTALLED_APPS = [
+    'analytics',
     'categories',
     'products',
     'listings',
