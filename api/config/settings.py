@@ -76,6 +76,7 @@ AUDIENCE_INTERNAL_IPS = [
 
 INSTALLED_APPS = [
     'analytics',
+    'content',
     'categories',
     'products',
     'listings',
