@@ -1399,6 +1399,7 @@ describe('ManagementListings', () => {
     expect(screen.getByRole('checkbox', {
       name: 'Selecionar todos desta página',
     })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Editar' })).toBeEnabled()
   })
 
   it('blocks bulk selection while the editor is open', async () => {

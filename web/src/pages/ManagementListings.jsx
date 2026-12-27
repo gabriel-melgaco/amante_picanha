@@ -503,7 +503,8 @@ export default function ManagementListings() {
                     type="button"
                     onClick={() => setEditor({ key: Date.now(), id: listing.id })}
                     disabled={
-                      bulkBlocked
+                      bulkPending
+                      || Boolean(editor)
                       || Boolean(
                         pendingOperation
                         && pendingOperation.listingId !== listing.id,
