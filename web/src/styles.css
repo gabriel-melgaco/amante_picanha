@@ -857,8 +857,10 @@ body.dialog-open{overflow:hidden}
 
 /* Kits: storefront and management */
 .listing-type-switch{display:flex;gap:.4rem;margin-bottom:1rem;padding-bottom:.45rem;border-bottom:1px solid var(--line)}
-.listing-type-switch button{min-height:44px;padding:.45rem .85rem;border:1px solid transparent;border-radius:.45rem;background:transparent;color:var(--mut);font:inherit;font-size:.82rem;cursor:pointer}
+.listing-type-switch button{display:inline-flex;align-items:center;gap:.45rem;min-height:44px;padding:.45rem .85rem;border:1px solid transparent;border-radius:.45rem;background:transparent;color:var(--mut);font:inherit;font-size:.82rem;cursor:pointer}
 .listing-type-switch button[aria-selected='true']{border-color:var(--accent);background:rgba(134,189,232,.12);color:var(--fg)}
+.listing-type-switch svg{flex:none}
+.listing-type-switch button[aria-selected='true'] svg{color:var(--accent)}
 .kit-card-items{list-style:none;margin:.35rem 0;padding:0;display:flex;flex-direction:column;gap:.2rem;color:#4b5e6d;font-size:.74rem;line-height:1.35}
 .kit-card-items li::before{content:'• ';color:#1b6f9c}
 .card--kit .product-info{color:#16242f}

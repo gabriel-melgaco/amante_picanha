@@ -125,8 +125,20 @@ describe('ManagementListings kit navigation', () => {
     ).toBeInTheDocument()
     expect(screen.getByRole('tab', { name: 'Publicados' }))
       .toHaveAttribute('aria-selected', 'true')
+    const individualTab = screen.getByRole('tab', {
+      name: 'Anúncios individuais',
+    })
+    const kitsTab = screen.getByRole('tab', { name: 'Kits' })
+    for (const tab of [individualTab, kitsTab]) {
+      const icon = tab.querySelector('svg')
+      expect(icon).not.toBeNull()
+      expect(icon).toHaveAttribute('aria-hidden', 'true')
+      expect(icon).toHaveAttribute('focusable', 'false')
+    }
+    expect(individualTab.querySelector('svg').innerHTML)
+      .not.toBe(kitsTab.querySelector('svg').innerHTML)
 
-    await user.click(screen.getByRole('tab', { name: 'Kits' }))
+    await user.click(kitsTab)
     expect(await screen.findByText('Kit Churrasco')).toBeInTheDocument()
     expect(
       screen.getByRole('button', { name: 'Novo kit' }),

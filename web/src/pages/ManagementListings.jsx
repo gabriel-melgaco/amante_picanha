@@ -17,6 +17,25 @@ const LISTING_TABS = [
   { id: 'ended', label: 'Encerrados' },
 ]
 
+function IndividualListingsIcon() {
+  return (
+    <svg aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M20.6 13.4 13.4 20.6a2 2 0 0 1-2.8 0L3 13V3h10l7.6 7.6a2 2 0 0 1 0 2.8Z" />
+      <circle cx="7.5" cy="7.5" r="1.5" />
+    </svg>
+  )
+}
+
+function KitsIcon() {
+  return (
+    <svg aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+      <path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Z" />
+      <path d="m4.3 7.6 7.7 4.3 7.7-4.3" />
+      <path d="M12 12v9" />
+    </svg>
+  )
+}
+
 function formatWindow(listing) {
   if (!listing.starts_at && !listing.ends_at) return 'Sem janela'
   const format = value => (
@@ -144,6 +163,7 @@ export default function ManagementListings() {
         aria-selected={catalogMode === 'listings'}
         onClick={() => setCatalogMode('listings')}
       >
+        <IndividualListingsIcon />
         Anúncios individuais
       </button>
       <button
@@ -152,6 +172,7 @@ export default function ManagementListings() {
         aria-selected={catalogMode === 'kits'}
         onClick={() => setCatalogMode('kits')}
       >
+        <KitsIcon />
         Kits
       </button>
     </div>
