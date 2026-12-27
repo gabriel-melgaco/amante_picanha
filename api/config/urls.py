@@ -11,6 +11,7 @@ urlpatterns = [
     path('api/audience/', include('analytics.urls')),
     path('api/content/', include('content.urls')),
     path('api/clients/', include('clients.urls')),
+    path('api/management/clients/', include('clients.management_urls')),
     path('api/categories/', include('categories.urls')),
     path(
         'api/management/categories/',

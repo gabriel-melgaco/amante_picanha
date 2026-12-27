@@ -1013,6 +1013,8 @@ body.dialog-open{overflow:hidden}
 .order-admin-filters input,.order-admin-filters select{min-height:44px;padding:.5rem .65rem;border:1px solid var(--line);border-radius:.45rem;background:#fff;color:#16242f;color-scheme:light;font:inherit}
 .order-admin-filters .account-actions{margin-top:0;flex-wrap:wrap}
 .order-admin-card{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(4.5rem,.7fr) minmax(0,1fr) minmax(0,1.5fr) auto;align-items:center;gap:.65rem 1rem}
+.admin-client-card{display:grid;grid-template-columns:minmax(0,2fr) repeat(3,minmax(0,1fr));gap:.75rem 1rem;overflow-wrap:anywhere}
+.admin-client-card h3,.admin-client-card p{margin:.15rem 0}
 .order-admin-card__identity{display:grid;gap:.2rem;min-width:0}
 .order-admin-card__identity h3{margin:0;font-size:1rem;overflow-wrap:anywhere}
 .order-admin-card__fact{margin:0;display:grid;gap:.2rem;min-width:0;justify-items:start}
@@ -1031,6 +1033,7 @@ body.dialog-open{overflow:hidden}
 .order-detail-shipping{display:grid;gap:.2rem;justify-items:end;font-size:.8rem;min-width:0}
 .order-detail-shipping__label{font-size:.68rem;letter-spacing:.08em;text-transform:uppercase;color:var(--mut)}
 @media(max-width:820px){
+  .admin-client-card{grid-template-columns:repeat(2,minmax(0,1fr))}
   .order-admin-card{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:.55rem .75rem}
   .order-admin-card__identity{grid-column:1/-1}
   .order-admin-card__action{grid-column:1/-1;width:100%;min-height:44px}
@@ -1060,6 +1063,7 @@ body.dialog-open{overflow:hidden}
 .admin-melhor-envio__link{margin:0}
 .admin-melhor-envio__link a{display:inline-flex;align-items:center;min-height:44px;color:var(--accent)}
 @media(max-width:560px){
+  .admin-client-card{grid-template-columns:minmax(0,1fr)}
   .order-detail-items>li{flex-direction:column}
   .order-admin-filters{flex-direction:column;align-items:stretch}
 }

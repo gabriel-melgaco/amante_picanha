@@ -200,6 +200,14 @@ export default function AdminLayout({ user, section, children }) {
             </Link>
             <p className="admin-nav-label">Operação</p>
             <Link
+              to="/management/clients"
+              aria-current={section === 'clients' ? 'page' : undefined}
+              onClick={() => setMenuOpen(false)}
+            >
+              <OperationsIcon />
+              Clientes
+            </Link>
+            <Link
               to="/management/shipping"
               aria-current={section === 'shipping' ? 'page' : undefined}
               onClick={() => setMenuOpen(false)}

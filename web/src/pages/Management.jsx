@@ -10,6 +10,7 @@ import ManagementListings from './ManagementListings.jsx'
 import ManagementProducts from './ManagementProducts.jsx'
 import ManagementShipping from './ManagementShipping.jsx'
 import ManagementOrders from './ManagementOrders.jsx'
+import ManagementClients from './ManagementClients.jsx'
 import ManagementPayments from './ManagementPayments.jsx'
 import ManagementDashboard from './ManagementDashboard.jsx'
 import ManagementHomeContent from './ManagementHomeContent.jsx'
@@ -40,6 +41,7 @@ export default function Management() {
   const showHomeContent = normalizedPath === '/management/home'
   const showShipping = normalizedPath === '/management/shipping'
   const showOrders = normalizedPath === '/management/orders'
+  const showClients = normalizedPath === '/management/clients'
   const showPayments = normalizedPath === '/management/payments'
   const [access, setAccess] = useState({ state: 'loading', key: null })
   const [attempt, setAttempt] = useState(0)
@@ -263,6 +265,8 @@ export default function Management() {
                   ? 'shipping'
                 : showOrders
                   ? 'orders'
+                  : showClients
+                    ? 'clients'
                   : showPayments
                     ? 'payments'
                     : 'overview'
@@ -281,6 +285,8 @@ export default function Management() {
         <ManagementShipping key={accessKey} />
       ) : showOrders ? (
         <ManagementOrders key={accessKey} />
+      ) : showClients ? (
+        <ManagementClients key={accessKey} />
       ) : showPayments ? (
         <ManagementPayments key={accessKey} />
       ) : (
