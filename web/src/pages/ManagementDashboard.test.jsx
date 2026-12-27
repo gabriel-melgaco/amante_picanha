@@ -137,15 +137,12 @@ describe('ManagementDashboard', () => {
     expect(screen.getByRole('status')).toHaveTextContent('Carregando visão geral…')
     expect(container.querySelectorAll('.dashboard-skeleton-card')).toHaveLength(6)
     expect(screen.queryByText('Dados de teste (sandbox)')).not.toBeInTheDocument()
-    // Shortcuts stay available even while the dashboard is loading.
-    expect(screen.getByRole('link', { name: 'Gerenciar pedidos' }))
-      .toHaveAttribute('href', '/management/orders')
 
     pending.resolve({ kind: 'ok', status: 200, dashboard: makeDashboard() })
     expect(await screen.findByText('Dados de teste (sandbox)')).toBeInTheDocument()
   })
 
-  it('renders cards in pt-BR, sandbox badge, informative components and links', async () => {
+  it('renders cards in pt-BR, sandbox badge and informative components', async () => {
     fetchManagementDashboard.mockResolvedValue({
       kind: 'ok',
       status: 200,
@@ -170,14 +167,9 @@ describe('ManagementDashboard', () => {
     const summary = document.querySelector('.dashboard-period-summary')
     expect(summary).toHaveTextContent('Período: 21/12/2026 a 27/12/2026')
     expect(summary).toHaveTextContent('Última atualização:')
-    expect(screen.getByRole('link', { name: 'Gerenciar pedidos' }))
-      .toHaveAttribute('href', '/management/orders')
-    expect(screen.getByRole('link', { name: 'Gerenciar pagamentos' }))
-      .toHaveAttribute('href', '/management/payments')
-    expect(screen.getByRole('link', { name: 'Gerenciar categorias' }))
-      .toHaveAttribute('href', '/management/categories')
-    expect(screen.getByRole('link', { name: 'Gerenciar produtos' }))
-      .toHaveAttribute('href', '/management/products')
+    expect(
+      screen.queryByRole('navigation', { name: 'Atalhos administrativos' }),
+    ).not.toBeInTheDocument()
     expect(screen.getByRole('img', { name: /visitas e visitantes únicos/i }))
       .toBeInTheDocument()
     expect(screen.getByRole('img', { name: /valor vendido por dia/i }))

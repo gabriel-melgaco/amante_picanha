@@ -1217,8 +1217,6 @@ body.dialog-open{overflow:hidden}
 .dashboard-chart-data table{width:100%;border-collapse:collapse;font-size:.78rem}
 .dashboard-chart-data th,.dashboard-chart-data td{padding:.38rem .45rem;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap}
 .dashboard-chart-data thead th{color:var(--mut);font-weight:600}
-.admin-dashboard-links{display:flex;flex-wrap:wrap;gap:.65rem;margin-top:1.6rem;padding-top:1.2rem;border-top:1px solid var(--line)}
-.admin-dashboard-links .account-submit{margin-top:0}
 @media(max-width:700px){
   .admin-dashboard{padding:1rem}
   .admin-dashboard-header{align-items:stretch}
@@ -1229,6 +1227,4 @@ body.dialog-open{overflow:hidden}
   .dashboard-custom-period .account-secondary{width:100%}
   .dashboard-status-grid{grid-template-columns:1fr}
   .dashboard-shipping-stages{grid-template-columns:1fr}
-  .admin-dashboard-links{flex-direction:column}
-  .admin-dashboard-links .account-submit{width:100%}
 }

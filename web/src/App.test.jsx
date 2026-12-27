@@ -180,8 +180,8 @@ describe('App routes', () => {
       screen.queryByRole('searchbox', { name: 'Buscar produtos' }),
     ).not.toBeInTheDocument()
     expect(
-      screen.getByRole('link', { name: 'Gerenciar categorias' }),
-    ).toHaveAttribute('href', '/management/categories')
+      screen.queryByRole('navigation', { name: 'Atalhos administrativos' }),
+    ).not.toBeInTheDocument()
   })
 
   it('opens Minha conta from the header without leaving the catalog', async () => {

@@ -1,5 +1,4 @@
 import { useEffect, useId, useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
 import { useAuth } from '../auth/useAuth.js'
 import { fetchManagementDashboard } from '../api/dashboard.js'
 import { formatBRL, formatCents, priceCents } from '../lib/cart.js'
@@ -618,23 +617,6 @@ export default function ManagementDashboard() {
         </>
       )}
 
-      <nav className="admin-dashboard-links" aria-label="Atalhos administrativos">
-        <Link className="account-submit account-submit--link" to="/management/orders">
-          Gerenciar pedidos
-        </Link>
-        <Link className="account-submit account-submit--link" to="/management/payments">
-          Gerenciar pagamentos
-        </Link>
-        <Link className="account-submit account-submit--link" to="/management/categories">
-          Gerenciar categorias
-        </Link>
-        <Link className="account-submit account-submit--link" to="/management/products">
-          Gerenciar produtos
-        </Link>
-        <Link className="account-submit account-submit--link" to="/management/listings">
-          Gerenciar anúncios
-        </Link>
-      </nav>
     </section>
   )
 }
