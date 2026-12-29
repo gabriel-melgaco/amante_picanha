@@ -1162,6 +1162,19 @@ body.dialog-open{overflow:hidden}
 .home-content-form{display:grid;gap:1.25rem;max-width:56rem}
 .home-content-form fieldset{border:0;margin:0;padding:0;display:grid;gap:.85rem;min-width:0}
 .home-content-form legend{padding:0;margin-bottom:.15rem;font:700 1.1rem/1.2 var(--font-display);color:var(--fg)}
+.home-editable{pointer-events:auto;cursor:text;outline:1px dashed transparent;outline-offset:4px;border-radius:2px}
+a.home-editable{cursor:pointer}
+.home-editable:hover{outline-color:rgba(134,189,232,.7)}
+.home-editable:focus-visible{outline:2px solid var(--accent);outline-offset:4px}
+.home-edit-bar{position:fixed;z-index:12;top:calc(env(safe-area-inset-top,0px) + 5.5rem);left:50%;transform:translateX(-50%);display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:.5rem .75rem;max-width:min(92vw,34rem);padding:.5rem .85rem;border:1px solid var(--line);border-radius:.5rem;background:rgba(21,34,46,.94);color:var(--fg);font-size:.78rem;line-height:1.4;text-align:center;box-shadow:0 8px 24px rgba(3,9,15,.35);backdrop-filter:blur(8px)}
+.home-edit-bar--error{border-color:rgba(227,154,154,.55);background:rgba(78,35,35,.95);color:#f6d2d2}
+.home-edit-bar--success{border-color:rgba(134,189,232,.55);background:rgba(34,62,84,.95)}
+.home-edit-bar-retry{min-height:32px;padding:0 .65rem;border:1px solid currentColor;border-radius:.35rem;background:transparent;color:inherit;font:inherit;cursor:pointer}
+.home-edit-bar-retry:hover,.home-edit-bar-retry:focus-visible{background:rgba(255,255,255,.1)}
+.home-content-editor{position:fixed;z-index:20;display:grid;gap:.85rem;max-height:calc(100dvh - 1rem);overflow:auto;padding:1rem;border:1px solid var(--line);border-radius:.65rem;background:linear-gradient(160deg,rgba(34,53,68,.99),rgba(21,34,46,1));color:var(--fg);box-shadow:0 24px 70px rgba(0,0,0,.45)}
+.home-content-editor h2{font:700 1.1rem/1.2 var(--font-display)}
+.home-content-editor .field textarea{min-height:6.5rem;resize:vertical}
+.home-content-editor .account-actions{margin-top:0}
 .dashboard-custom-period .field{min-width:10.5rem}
 .dashboard-custom-period .field input{color-scheme:dark}
 .dashboard-custom-period .field-error{flex-basis:100%;margin:0}

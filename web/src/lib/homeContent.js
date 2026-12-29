@@ -315,6 +315,10 @@ export const HOME_CONTENT_FIELDS = [
 
 export const HOME_CONTENT_KEYS = HOME_CONTENT_FIELDS.map(field => field.key)
 
+export const HOME_CONTENT_FIELD_MAP = Object.fromEntries(
+  HOME_CONTENT_FIELDS.map(field => [field.key, field]),
+)
+
 export const DEFAULT_HOME_CONTENT = Object.fromEntries(
   HOME_CONTENT_FIELDS.map(field => [field.key, field.defaultValue]),
 )
