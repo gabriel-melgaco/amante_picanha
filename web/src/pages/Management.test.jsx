@@ -62,11 +62,6 @@ vi.mock('../api/dashboard.js', () => ({
   fetchManagementDashboard: vi.fn(),
 }))
 
-vi.mock('../api/homeContent.js', () => ({
-  fetchManagedHomeContent: vi.fn(),
-  updateManagedHomeContent: vi.fn(),
-}))
-
 vi.mock('../api/managementShipping.js', () => ({
   fetchShippingSettings: vi.fn(),
   updateShippingSettings: vi.fn(),
@@ -86,9 +81,7 @@ vi.mock('../api/managementShipping.js', () => ({
 import { fetchAdminAccess } from '../api/accounts.js'
 import { fetchManagedCategories } from '../api/categories.js'
 import { fetchManagementDashboard } from '../api/dashboard.js'
-import { fetchManagedHomeContent } from '../api/homeContent.js'
 import { fetchProducts } from '../api/managementProducts.js'
-import { DEFAULT_HOME_CONTENT } from '../lib/homeContent.js'
 import { fetchManagedOrders } from '../api/orders.js'
 import {
   fetchDispatchBoxes,
@@ -114,7 +107,6 @@ function page(path = '/management') {
         <Route path="/management/shipping" element={<Management />} />
         <Route path="/management/orders" element={<Management />} />
         <Route path="/management/payments" element={<Management />} />
-        <Route path="/management/home" element={<Management />} />
         <Route path="/account/login" element={<p>Login</p>} />
         <Route path="/account" element={<p>Conta</p>} />
         <Route path="/account/verify-email" element={<p>Verificação</p>} />
@@ -258,15 +250,6 @@ beforeEach(() => {
     status: 200,
     dashboard: dashboardFixture(),
   })
-  fetchManagedHomeContent.mockResolvedValue({
-    kind: 'ok',
-    status: 200,
-    content: {
-      ...DEFAULT_HOME_CONTENT,
-      version: 0,
-      updated_at: null,
-    },
-  })
   fetchShippingSettings.mockResolvedValue({
     kind: 'ok',
     status: 200,
@@ -400,6 +383,9 @@ describe('Management', () => {
       'href',
       '/management/categories',
     )
+    expect(
+      screen.queryByRole('link', { name: 'Página inicial' }),
+    ).not.toBeInTheDocument()
     expect(fetchAdminAccess).toHaveBeenCalledTimes(1)
   })
 
@@ -461,22 +447,6 @@ describe('Management', () => {
     expect(fetchShippingSettings).toHaveBeenCalledTimes(1)
     expect(fetchShippingOrigin).toHaveBeenCalledTimes(1)
     expect(fetchDispatchBoxes).toHaveBeenCalledTimes(1)
-  })
-
-  it('keeps the access gate on the home content route and renders the Página inicial menu entry', async () => {
-    renderPage('/management/home')
-
-    expect(await screen.findByText('user@example.com')).toBeInTheDocument()
-    const link = screen.getByRole('link', { name: 'Página inicial' })
-    expect(link).toHaveAttribute('href', '/management/home')
-    expect(link).toHaveAttribute('aria-current', 'page')
-    expect(
-      await screen.findByRole('heading', { name: 'Página inicial' }),
-    ).toBeInTheDocument()
-    await waitFor(() => {
-      expect(fetchManagedHomeContent).toHaveBeenCalledTimes(1)
-    })
-    expect(await screen.findByText('Versão 0')).toBeInTheDocument()
   })
 
   it('keeps the access gate on the payments route and renders the Pagamentos menu entry', async () => {

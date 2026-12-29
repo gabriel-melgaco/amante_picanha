@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import SvgDefs from './components/SvgDefs.jsx'
 import Nav from './components/Nav.jsx'
 import AudienceTracker from './components/AudienceTracker.jsx'
 import CartDialog from './components/CartDialog.jsx'
+import { HomeContentEditorProvider } from './components/HomeContentEditor.jsx'
 import { CartProvider } from './lib/CartContext.jsx'
 import { searchProducts } from './lib/search.js'
 import { mocksEnabled } from './api/products.js'
@@ -11,6 +12,7 @@ import { useProducts } from './hooks/useProducts.js'
 import { useCategories } from './hooks/useCategories.js'
 import { useHomeContent } from './hooks/useHomeContent.js'
 import { AuthProvider } from './auth/AuthContext.jsx'
+import { useAuth } from './auth/useAuth.js'
 import HomePage from './pages/HomePage.jsx'
 import ListingDetail from './pages/ListingDetail.jsx'
 import AccountLogin from './pages/AccountLogin.jsx'
@@ -29,6 +31,57 @@ import AccountPanel from './components/AccountPanel.jsx'
 import Orders from './pages/Orders.jsx'
 import OrderDetail from './pages/OrderDetail.jsx'
 
+function HomeRoute({
+  products,
+  status,
+  retry,
+  search,
+  categories,
+  categoriesStatus,
+  retryCategories,
+}) {
+  const { status: authStatus, capabilities, refresh } = useAuth()
+  const canEdit = (
+    authStatus === 'authenticated'
+    && capabilities?.can_access_admin === true
+  )
+  const home = useHomeContent('home', { canEdit })
+  const onSessionExpired = useCallback(() => {
+    refresh({ quiet: true })
+  }, [refresh])
+
+  useEffect(() => {
+    if (canEdit && home.errorKind === 'anonymous') {
+      refresh({ quiet: true })
+    }
+  }, [canEdit, home.errorKind, refresh])
+
+  return (
+    <HomeContentEditorProvider
+      canEdit={canEdit}
+      version={home.version}
+      status={home.status}
+      errorKind={home.errorKind}
+      saving={home.saving}
+      content={home.content}
+      saveFields={home.saveFields}
+      reload={home.reload}
+      onSessionExpired={onSessionExpired}
+    >
+      <HomePage
+        products={products}
+        status={status}
+        retry={retry}
+        search={search}
+        categories={categories}
+        categoriesStatus={categoriesStatus}
+        retryCategories={retryCategories}
+        homeContent={home.content}
+      />
+    </HomeContentEditorProvider>
+  )
+}
+
 export default function App() {
   const { products, status, retry } = useProducts()
   const mockCatalog = mocksEnabled()
@@ -46,9 +99,6 @@ export default function App() {
     status: categoriesStatus,
     retry: retryCategories,
   } = useCategories(adminRoute ? null : pathname)
-  const { content: homeContent } = useHomeContent(
-    normalizedPath === '' ? 'home' : null,
-  )
 
   useEffect(() => {
     if (adminRoute) return undefined
@@ -88,7 +138,7 @@ export default function App() {
           <Route
             path="/"
             element={(
-              <HomePage
+              <HomeRoute
                 products={products}
                 status={status}
                 retry={retry}
@@ -96,7 +146,6 @@ export default function App() {
                 categories={categories}
                 categoriesStatus={categoriesStatus}
                 retryCategories={retryCategories}
-                homeContent={homeContent}
               />
             )}
           />
@@ -123,7 +172,6 @@ export default function App() {
           <Route path="/management/categories" element={<Management />} />
           <Route path="/management/products" element={<Management />} />
           <Route path="/management/listings" element={<Management />} />
-          <Route path="/management/home" element={<Management />} />
           <Route path="/management/shipping" element={<Management />} />
           <Route path="/management/orders" element={<Management />} />
 <Route path="/management/clients" element={<Management />} />

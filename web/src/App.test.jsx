@@ -174,10 +174,57 @@ describe('App routes', () => {
     expect(await screen.findByRole('heading', { name: 'Entrar' })).toBeInTheDocument()
   })
 
-  it('redirects an anonymous /management/home visit to the existing login', async () => {
+  it('redirects /management/home to the home page', async () => {
     renderApp('/management/home')
 
-    expect(await screen.findByRole('heading', { name: 'Entrar' })).toBeInTheDocument()
+    expect(
+      await screen.findByRole('heading', { level: 1 }),
+    ).toHaveTextContent('Acessórios personalizados')
+    expect(
+      screen.queryByRole('heading', { name: 'Administração' }),
+    ).not.toBeInTheDocument()
+  })
+
+  it('loads managed content and shows the edit hint for administrators on the home page', async () => {
+    fetch.mockImplementation(async (url) => {
+      if (url === '/api/categories/') return jsonResponse(categoriesResponse)
+      if (url === '/api/accounts/me/') {
+        return jsonResponse({
+          user: { id: 1, email: 'admin@example.com', display_name: 'Admin' },
+          capabilities: { can_access_admin: true },
+        })
+      }
+      if (url === '/api/content/home/') {
+        return jsonResponse({ content: DEFAULT_HOME_CONTENT })
+      }
+      if (url === '/api/management/content/home/') {
+        return jsonResponse({
+          content: {
+            ...DEFAULT_HOME_CONTENT,
+            hero_eyebrow: 'Topo admin',
+            version: 2,
+            updated_at: null,
+          },
+        })
+      }
+      return jsonResponse({
+        detail: 'Autenticação necessária.',
+        code: 'authentication_required',
+      }, 401)
+    })
+
+    renderApp('/')
+
+    expect(await screen.findByText('Topo admin')).toBeInTheDocument()
+    expect(
+      await screen.findByText('Duplo clique em um texto para editar.'),
+    ).toBeInTheDocument()
+    await waitFor(() => {
+      expect(fetch).toHaveBeenCalledWith(
+        '/api/management/content/home/',
+        expect.anything(),
+      )
+    })
   })
 
   it('renders the protected /account/orders login prompt without order data', async () => {
