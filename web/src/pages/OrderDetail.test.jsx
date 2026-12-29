@@ -46,6 +46,7 @@ function disabledOptions(overrides = {}) {
     pix: {
       enabled: false,
       amount: '120.00',
+      discount_percent: '0.0000',
       expires_minutes: 30,
       reason: 'payment_provider_disabled',
     },
@@ -164,7 +165,7 @@ function enabledOptions(overrides = {}) {
     settings_version: 2,
     base_amount: '120.00',
     provider_ready: true,
-    pix: { enabled: true, amount: '120.00', expires_minutes: 30 },
+    pix: { enabled: true, amount: '120.00', discount_percent: '0.0000', expires_minutes: 30 },
     card: {
       enabled: true,
       max_installments: 2,

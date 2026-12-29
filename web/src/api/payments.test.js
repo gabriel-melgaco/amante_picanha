@@ -70,7 +70,7 @@ const OPTIONS = {
   settings_version: 1,
   base_amount: '120.00',
   provider_ready: true,
-  pix: { enabled: true, amount: '120.00', expires_minutes: 30 },
+  pix: { enabled: true, amount: '120.00', discount_percent: '0.0000', expires_minutes: 30 },
   card: {
     enabled: true,
     max_installments: 2,
@@ -192,6 +192,10 @@ describe('payments API contracts', () => {
     expect(validPaymentOptions(OPTIONS)).toBe(true)
     expect(validPaymentOptions({
       ...OPTIONS,
+      pix: { ...OPTIONS.pix, amount: '108.00', discount_percent: '10.0000' },
+    })).toBe(true)
+    expect(validPaymentOptions({
+      ...OPTIONS,
       pix: { ...OPTIONS.pix, amount: '119.00' },
     })).toBe(false)
     expect(validPaymentOptions({
@@ -224,6 +228,7 @@ describe('payments API contracts', () => {
       id: 1,
       card_enabled: true,
       pix_enabled: true,
+      pix_discount_percent: '0.0000',
       max_installments: 2,
       seller_absorbs_installments: true,
       store_surcharge_enabled: true,
@@ -376,6 +381,7 @@ describe('payments API contracts', () => {
       id: 1,
       card_enabled: true,
       pix_enabled: true,
+      pix_discount_percent: '0.0000',
       max_installments: 1,
       seller_absorbs_installments: true,
       store_surcharge_enabled: false,

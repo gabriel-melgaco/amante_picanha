@@ -29,6 +29,7 @@ function settings(overrides = {}) {
     id: 1,
     card_enabled: true,
     pix_enabled: true,
+    pix_discount_percent: '0.0000',
     max_installments: 2,
     seller_absorbs_installments: false,
     store_surcharge_enabled: true,
@@ -135,6 +136,8 @@ describe('ManagementPayments', () => {
     await user.type(screen.getByLabelText('Máximo de parcelas (0 a 36)'), '1')
     await user.clear(screen.getByLabelText('Acréscimo da loja da parcela 1x'))
     await user.type(screen.getByLabelText('Acréscimo da loja da parcela 1x'), '1.0000')
+    await user.clear(screen.getByLabelText('Desconto no Pix (%)'))
+    await user.type(screen.getByLabelText('Desconto no Pix (%)'), '10')
     await user.click(screen.getByRole('button', { name: 'Salvar configurações' }))
 
     await waitFor(() => {
@@ -142,6 +145,7 @@ describe('ManagementPayments', () => {
         expected_version: 4,
         card_enabled: true,
         pix_enabled: true,
+        pix_discount_percent: '10',
         max_installments: 1,
         seller_absorbs_installments: false,
         store_surcharge_enabled: true,
@@ -169,6 +173,7 @@ describe('ManagementPayments', () => {
         expected_version: 4,
         card_enabled: true,
         pix_enabled: true,
+        pix_discount_percent: '0.0000',
         max_installments: 2,
         seller_absorbs_installments: false,
         store_surcharge_enabled: false,

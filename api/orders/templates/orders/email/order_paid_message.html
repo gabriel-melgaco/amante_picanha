@@ -13,6 +13,7 @@
       </ul>
       <p style="margin:4px 0;">Subtotal: {{ subtotal }}</p>
       <p style="margin:4px 0;">Frete: {{ shipping_amount }}</p>
+      {% if payment_adjustment_label %}<p style="margin:4px 0;">{{ payment_adjustment_label }}: {{ payment_adjustment }}</p>{% endif %}
       <p style="margin:4px 0;"><strong>Total: {{ total }}</strong></p>
       <p style="margin:28px 0;">
         <a href="{{ order_url }}" style="background:#8b1e1e;color:#ffffff;padding:12px 20px;text-decoration:none;border-radius:4px;display:inline-block;">Ver meu pedido</a>

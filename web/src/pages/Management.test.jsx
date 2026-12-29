@@ -320,6 +320,7 @@ beforeEach(() => {
       id: 1,
       card_enabled: false,
       pix_enabled: false,
+      pix_discount_percent: '0.0000',
       max_installments: 0,
       seller_absorbs_installments: false,
       store_surcharge_enabled: false,

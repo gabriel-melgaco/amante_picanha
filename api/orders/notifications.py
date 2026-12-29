@@ -58,6 +58,7 @@ def _buyer_name(order):
 
 
 def _delivery_context(notification):
+    from payments.models import PaymentAttempt
     from shipping.fulfillment_services import (
         _safe_tracking_url,
         refreshed_active_attempt,
@@ -66,6 +67,13 @@ def _delivery_context(notification):
     from .services import effective_order_deadline
 
     order = notification.order
+    payment = (
+        PaymentAttempt.objects.filter(order=order, status=PaymentAttempt.Status.APPROVED)
+        .order_by("-approved_at")
+        .first()
+        if notification.kind == OrderEmailNotification.Kind.PAID
+        else None
+    )
     items = [
         {
             "name": item.name,
@@ -112,7 +120,14 @@ def _delivery_context(notification):
         "items": items,
         "subtotal": _format_brl(order.subtotal),
         "shipping_amount": _format_brl(order.shipping_amount),
-        "total": _format_brl(order.total),
+        "total": _format_brl(payment.total_amount if payment else order.total),
+        "payment_adjustment_label": (
+            "Desconto Pix" if payment and payment.method == PaymentAttempt.Method.PIX
+            and payment.surcharge_amount < 0
+            else "Acréscimo da loja" if payment and payment.surcharge_amount > 0
+            else ""
+        ),
+        "payment_adjustment": _format_brl(abs(payment.surcharge_amount)) if payment else "",
         "order_url": f"{base_url}/account/orders/{order.pk}",
         "payment_deadline": _format_datetime(effective_order_deadline(order)),
         "paid_at": _format_datetime(order.paid_at or timezone.now()),

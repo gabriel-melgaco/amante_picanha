@@ -328,6 +328,23 @@ def compute_plan(base_amount, rate_percent, installments):
     }
 
 
+def compute_pix_plan(base_amount, discount_percent):
+    base = Decimal(base_amount).quantize(CENT, rounding=ROUND_HALF_UP)
+    rate = Decimal(discount_percent).quantize(RATE_QUANT, rounding=ROUND_HALF_UP)
+    discount = min(
+        (base * rate / Decimal("100")).quantize(CENT, rounding=ROUND_HALF_UP),
+        max(base - CENT, Decimal("0.00")),
+    )
+    total = base - discount
+    return {
+        "base_amount": base,
+        "rate_percent": rate,
+        "surcharge_amount": -discount if discount else Decimal("0.00"),
+        "total_amount": total,
+        "installment_amount": total,
+    }
+
+
 def _lock_config():
     if connection.vendor == "postgresql":
         with connection.cursor() as cursor:
@@ -360,6 +377,7 @@ def _validate_settings_changes(changes):
     allowed = {
         "card_enabled",
         "pix_enabled",
+        "pix_discount_percent",
         "max_installments",
         "seller_absorbs_installments",
         "store_surcharge_enabled",
@@ -382,6 +400,13 @@ def _validate_settings_changes(changes):
         clean["pix_enabled"] = _boolean(
             changes["pix_enabled"], "pix_enabled"
         )
+    if "pix_discount_percent" in changes:
+        discount = _parse_rate_percent(changes["pix_discount_percent"], "pix_discount_percent")
+        if discount >= 100:
+            raise PaymentValidationError(
+                {"pix_discount_percent": ["Use um desconto menor que 100%."]}
+            )
+        clean["pix_discount_percent"] = discount
     if "seller_absorbs_installments" in changes:
         clean["seller_absorbs_installments"] = _boolean(
             changes["seller_absorbs_installments"],
@@ -449,6 +474,7 @@ def update_payment_settings(changes, expected_version):
         for field in (
             "card_enabled",
             "pix_enabled",
+            "pix_discount_percent",
             "max_installments",
             "seller_absorbs_installments",
             "store_surcharge_enabled",
@@ -510,6 +536,7 @@ def update_payment_settings(changes, expected_version):
             update_fields=[
                 "card_enabled",
                 "pix_enabled",
+                "pix_discount_percent",
                 "max_installments",
                 "seller_absorbs_installments",
                 "store_surcharge_enabled",
@@ -550,6 +577,7 @@ def public_payment_options(order, *, now=None):
     settings_obj = get_payment_settings()
     runtime = get_mercado_pago_runtime()
     base = Decimal(order.total).quantize(CENT, rounding=ROUND_HALF_UP)
+    pix_plan = compute_pix_plan(base, settings_obj.pix_discount_percent)
     pix_ready = bool(settings_obj.pix_enabled and runtime.ready)
     card_ready_setting, card_reason = _settings_card_ready(settings_obj)
     card_ready = bool(card_ready_setting and runtime.ready)
@@ -562,7 +590,8 @@ def public_payment_options(order, *, now=None):
         "provider_ready": runtime.ready,
         "pix": {
             "enabled": pix_ready,
-            "amount": _money(base),
+            "amount": _money(pix_plan["total_amount"]),
+            "discount_percent": _rate_text(settings_obj.pix_discount_percent),
             "expires_minutes": PIX_VALIDITY_MINUTES,
             **(
                 {}
@@ -2579,8 +2608,8 @@ def create_payment_attempt(user, order_id, data, *, now=None, gateway=None):
                 "payment_method_unavailable",
                 "O pagamento via Pix não está habilitado.",
             )
-        plan = compute_plan(order.total, Decimal("0.0000"), 1)
-        rate_percent = Decimal("0.0000")
+        plan = compute_pix_plan(order.total, settings_obj.pix_discount_percent)
+        rate_percent = settings_obj.pix_discount_percent
     else:
         card_ready, reason = _settings_card_ready(settings_obj)
         if not card_ready:

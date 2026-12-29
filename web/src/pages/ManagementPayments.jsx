@@ -107,6 +107,7 @@ function settingsToForm(settings) {
   return {
     card_enabled: settings.card_enabled,
     pix_enabled: settings.pix_enabled,
+    pix_discount_percent: settings.pix_discount_percent,
     max_installments: String(max),
     seller_absorbs_installments: settings.seller_absorbs_installments,
     store_surcharge_enabled: settings.store_surcharge_enabled,
@@ -117,6 +118,10 @@ function settingsToForm(settings) {
 
 function validateForm(form) {
   const errors = {}
+  if (!RATE_PATTERN.test(form.pix_discount_percent)
+    || Number(form.pix_discount_percent) >= 100) {
+    errors.pix_discount_percent = 'Informe um desconto Pix entre 0 e menos de 100% (até 4 casas).'
+  }
   if (!/^\d{1,2}$/.test(form.max_installments)) {
     errors.max_installments = 'Informe um inteiro entre 0 e 36.'
   } else {
@@ -330,6 +335,7 @@ export default function ManagementPayments() {
         expected_version: form.version,
         card_enabled: form.card_enabled,
         pix_enabled: form.pix_enabled,
+        pix_discount_percent: form.pix_discount_percent.trim(),
         max_installments: max,
         seller_absorbs_installments: form.seller_absorbs_installments,
         store_surcharge_enabled: form.store_surcharge_enabled,
@@ -420,6 +426,18 @@ export default function ManagementPayments() {
               />
               <span>Habilitar Pix</span>
             </label>
+            <div className="payment-field">
+              <label htmlFor="pix-discount-percent">Desconto no Pix (%)</label>
+              <input
+                id="pix-discount-percent"
+                type="text"
+                inputMode="decimal"
+                value={form.pix_discount_percent}
+                onChange={event => setForm({ ...form, pix_discount_percent: event.target.value })}
+                aria-describedby="pix-discount-help"
+              />
+              <small id="pix-discount-help">Aplicado ao total do pedido, incluindo o frete.</small>
+            </div>
             <label className="payment-toggle">
               <input
                 type="checkbox"
@@ -549,7 +567,9 @@ export default function ManagementPayments() {
                   </header>
                   <p className="order-card-total">
                     Total <strong>{formatBRL(item.total_amount)}</strong> · {item.installments}x ·
-                    Acréscimo da loja {formatBRL(item.surcharge_amount)} ({formatRate(item.rate_percent)}%)
+                    {item.method === 'pix' && Number(item.surcharge_amount) < 0
+                      ? <>Desconto Pix {formatBRL(String(-Number(item.surcharge_amount)))} ({formatRate(item.rate_percent)}%)</>
+                      : <>Acréscimo da loja {formatBRL(item.surcharge_amount)} ({formatRate(item.rate_percent)}%)</>}
                   </p>
                   <p className="order-card-meta">
                     {item.environment} · Criado em {formatDateTime(item.created_at)}

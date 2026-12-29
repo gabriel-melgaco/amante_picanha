@@ -1587,6 +1587,9 @@ export default function OrderPayment({
             {Number(attempt.surcharge_amount) > 0 && (
               <> (acréscimo da loja {formatBRL(attempt.surcharge_amount)})</>
             )}
+            {attempt.method === 'pix' && Number(attempt.surcharge_amount) < 0 && (
+              <> (desconto Pix de {formatBRL(String(-Number(attempt.surcharge_amount)))})</>
+            )}
           </p>
           {attempt.method === 'pix' && (
             <PixPanel
@@ -1631,6 +1634,7 @@ export default function OrderPayment({
                     type="button"
                     role="tab"
                     aria-label="Pix"
+                    aria-describedby={Number(options.pix.discount_percent) > 0 ? 'pix-discount-description' : undefined}
                     aria-selected={method === 'pix'}
                     disabled={submitting}
                     className={`payment-method-tab ${method === 'pix' ? 'account-submit' : 'account-secondary'}`}
@@ -1640,7 +1644,9 @@ export default function OrderPayment({
                     }}
                   >
                     <PaymentIcon name="pix" />
-                    <span>Pix <small>QR Code ou copia e cola</small></span>
+                    <span>Pix <small id={Number(options.pix.discount_percent) > 0 ? 'pix-discount-description' : undefined}>{Number(options.pix.discount_percent) > 0
+                      ? `${Number(options.pix.discount_percent)}% de desconto · ${formatBRL(options.pix.amount)}`
+                      : 'QR Code ou copia e cola'}</small></span>
                   </button>
                 )}
                 {cardEnabled && (
@@ -1671,7 +1677,10 @@ export default function OrderPayment({
               {method === 'pix' && pixEnabled && (
                 <div className="payment-pix-start">
                   <p>
-                    Valor via Pix: <strong>{formatBRL(options.pix.amount)}</strong>.
+                    Valor via Pix: <strong>{formatBRL(options.pix.amount)}</strong>
+                    {Number(options.pix.discount_percent) > 0 && (
+                      <> com {Number(options.pix.discount_percent)}% de desconto no total do pedido</>
+                    )}.
                     O QR Code será válido por {options.pix.expires_minutes} minutos após a geração.
                   </p>
                   <button

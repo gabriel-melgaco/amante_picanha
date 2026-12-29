@@ -1,4 +1,5 @@
 from datetime import timedelta
+from decimal import Decimal
 from unittest.mock import call, patch
 
 from django.core import mail
@@ -24,6 +25,8 @@ class PaymentOrderEmailTests(PaymentAPITestBase):
         mail.outbox.clear()
 
     def test_paid_transition_sends_one_paid_email(self):
+        self.payment_settings.pix_discount_percent = Decimal("10.0000")
+        self.payment_settings.save(update_fields=["pix_discount_percent"])
         order, _listing, _variant, _quote = self.make_payment_order()
         captured = {}
 
@@ -61,7 +64,9 @@ class PaymentOrderEmailTests(PaymentAPITestBase):
             )
             self.assertIn("Pagamento confirmado", message.subject)
             self.assertIn(order_url, message.body)
-            self.assertIn("R$ 120,00", message.body)
+            self.assertIn("Subtotal: R$ 100,00", message.body)
+            self.assertIn("Desconto Pix: R$ 12,00", message.body)
+            self.assertIn("Total: R$ 108,00", message.body)
             self.assertEqual(
                 [
                     item

@@ -8,6 +8,7 @@ class PaymentSettingsAdmin(admin.ModelAdmin):
     fields = (
         "card_enabled",
         "pix_enabled",
+        "pix_discount_percent",
         "max_installments",
         "seller_absorbs_installments",
         "store_surcharge_enabled",
@@ -19,6 +20,7 @@ class PaymentSettingsAdmin(admin.ModelAdmin):
     list_display = (
         "card_enabled",
         "pix_enabled",
+        "pix_discount_percent",
         "max_installments",
         "seller_absorbs_installments",
         "store_surcharge_enabled",

@@ -7,6 +7,7 @@ Itens:
 {% endfor %}
 Subtotal: {{ subtotal }}
 Frete: {{ shipping_amount }}
+{% if payment_adjustment_label %}{{ payment_adjustment_label }}: {{ payment_adjustment }}{% endif %}
 Total: {{ total }}
 
 Detalhes do pedido:

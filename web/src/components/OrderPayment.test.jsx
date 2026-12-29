@@ -87,7 +87,7 @@ function enabledOptions() {
     settings_version: 2,
     base_amount: '120.00',
     provider_ready: true,
-    pix: { enabled: true, amount: '120.00', expires_minutes: 30 },
+    pix: { enabled: true, amount: '120.00', discount_percent: '0.0000', expires_minutes: 30 },
     card: {
       enabled: true,
       max_installments: 2,
@@ -310,6 +310,18 @@ describe('OrderPayment idempotency and recovery', () => {
 
     pending.resolve({ kind: 'not_sent', status: 0 })
     await waitFor(() => expect(screen.queryByText('Processando pagamento…')).not.toBeInTheDocument())
+  })
+
+  it('shows the Pix discount and final amount on the payment button', async () => {
+    fetchPaymentOptions.mockResolvedValue({
+      kind: 'ok', status: 200,
+      options: { ...enabledOptions(), pix: { ...enabledOptions().pix, amount: '108.00', discount_percent: '10.0000' } },
+    })
+    renderPayment()
+    const pix = await screen.findByRole('tab', { name: 'Pix' })
+    expect(pix).toHaveTextContent('10% de desconto')
+    expect(pix).toHaveTextContent('R$ 108,00')
+    expect(screen.getByText(/Valor via Pix:/)).toHaveTextContent('10% de desconto no total do pedido')
   })
 
   it('shows a success transition only as identified while the order is still awaiting payment', async () => {

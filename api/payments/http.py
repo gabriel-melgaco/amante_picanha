@@ -33,6 +33,7 @@ PAYMENT_KNOWN_FIELDS = frozenset(
         "expected_version",
         "card_enabled",
         "pix_enabled",
+        "pix_discount_percent",
         "max_installments",
         "seller_absorbs_installments",
         "store_surcharge_enabled",
@@ -294,6 +295,7 @@ def serialize_settings(settings_obj):
         "id": settings_obj.pk,
         "card_enabled": bool(settings_obj.card_enabled),
         "pix_enabled": bool(settings_obj.pix_enabled),
+        "pix_discount_percent": _rate_text(settings_obj.pix_discount_percent),
         "max_installments": settings_obj.max_installments,
         "seller_absorbs_installments": bool(
             settings_obj.seller_absorbs_installments

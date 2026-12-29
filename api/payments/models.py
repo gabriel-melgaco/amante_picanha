@@ -10,6 +10,7 @@ class PaymentSettings(models.Model):
 
     card_enabled = models.BooleanField(default=False)
     pix_enabled = models.BooleanField(default=False)
+    pix_discount_percent = models.DecimalField(max_digits=7, decimal_places=4, default=0)
     max_installments = models.PositiveSmallIntegerField(default=0)
     # Historical operator declaration; it does not verify MP's buyer total.
     seller_absorbs_installments = models.BooleanField(default=False)
@@ -25,6 +26,10 @@ class PaymentSettings(models.Model):
             models.CheckConstraint(
                 condition=Q(max_installments__lte=36),
                 name="payments_settings_max_installments_bounded",
+            ),
+            models.CheckConstraint(
+                condition=Q(pix_discount_percent__gte=0, pix_discount_percent__lt=100),
+                name="payments_settings_pix_discount_bounded",
             ),
             models.CheckConstraint(
                 condition=(

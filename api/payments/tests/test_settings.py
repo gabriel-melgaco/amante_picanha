@@ -37,6 +37,7 @@ class PaymentSettingsDefaultTests(TestCase):
         settings_obj = get_payment_settings()
         self.assertFalse(settings_obj.card_enabled)
         self.assertFalse(settings_obj.pix_enabled)
+        self.assertEqual(settings_obj.pix_discount_percent, 0)
         self.assertEqual(settings_obj.max_installments, 0)
         self.assertFalse(settings_obj.seller_absorbs_installments)
         self.assertFalse(settings_obj.store_surcharge_enabled)
@@ -104,6 +105,45 @@ class PaymentSettingsDefaultTests(TestCase):
 class PaymentSettingsAPITests(PaymentAPITestBase):
     settings_url = "/api/management/payments/settings/"
 
+    def test_pix_discount_is_validated_and_charged_on_order_total(self):
+        for invalid in ("100", "-1", "10.00001", 10):
+            with self.subTest(invalid=invalid):
+                with self.assertRaises(PaymentValidationError):
+                    update_payment_settings(
+                        {"pix_discount_percent": invalid}, self.payment_settings.version
+                    )
+
+        updated = update_payment_settings(
+            {"pix_discount_percent": "10.0000"}, self.payment_settings.version
+        )
+        self.assertEqual(updated.pix_discount_percent, Decimal("10.0000"))
+        order, _listing, _variant, _quote = self.make_payment_order(
+            price="100.00", shipping="20.00"
+        )
+        options = self.order_payment_options(order.pk)
+        self.assertEqual(options["base_amount"], "120.00")
+        self.assertEqual(options["pix"]["discount_percent"], "10.0000")
+        self.assertEqual(options["pix"]["amount"], "108.00")
+
+        captured = {}
+
+        def create(payload, key):
+            captured["payload"] = payload
+            return provider_order(payload)
+
+        self.gateway.create_handler = create
+        response = self.post_attempt(order.pk, self.attempt_payload("pix"))
+        self.assertEqual(response.status_code, 201, response.content.decode())
+        attempt = response.json()["attempt"]
+        self.assertEqual(attempt["base_amount"], "120.00")
+        self.assertEqual(attempt["surcharge_amount"], "-12.00")
+        self.assertEqual(attempt["total_amount"], "108.00")
+        self.assertEqual(captured["payload"]["total_amount"], "108.00")
+        self.assertEqual(
+            captured["payload"]["transactions"]["payments"][0]["amount"],
+            "108.00",
+        )
+
     def test_management_requires_explicit_admin_grant_and_keeps_secrets_out(self):
         clean_user = self.create_user("not-admin-pay@example.com", verified=True)
         self.client.force_login(clean_user)
@@ -120,6 +160,7 @@ class PaymentSettingsAPITests(PaymentAPITestBase):
         settings_obj = body["settings"]
         self.assertTrue(settings_obj["card_enabled"])
         self.assertTrue(settings_obj["pix_enabled"])
+        self.assertEqual(settings_obj["pix_discount_percent"], "0.0000")
         self.assertEqual(settings_obj["max_installments"], 3)
         self.assertTrue(settings_obj["store_surcharge_enabled"])
         self.assertEqual(
@@ -144,6 +185,7 @@ class PaymentSettingsAPITests(PaymentAPITestBase):
             "expected_version": current.version,
             "card_enabled": True,
             "pix_enabled": False,
+            "pix_discount_percent": "10.0000",
             "max_installments": 2,
             "seller_absorbs_installments": False,
             "store_surcharge_enabled": True,
@@ -163,6 +205,7 @@ class PaymentSettingsAPITests(PaymentAPITestBase):
         self.assertEqual(updated["max_installments"], 2)
         self.assertEqual(updated["version"], current.version + 1)
         self.assertFalse(updated["pix_enabled"])
+        self.assertEqual(updated["pix_discount_percent"], "10.0000")
 
         stale = {
             **payload,

@@ -76,6 +76,7 @@ const SETTINGS_KEYS = [
   'id',
   'card_enabled',
   'pix_enabled',
+  'pix_discount_percent',
   'max_installments',
   'seller_absorbs_installments',
   'store_surcharge_enabled',
@@ -185,6 +186,12 @@ function validMoney(value) {
   return moneyCents(value) !== null
 }
 
+function signedMoneyCents(value) {
+  if (typeof value !== 'string' || !value.startsWith('-')) return moneyCents(value)
+  const cents = moneyCents(value.slice(1))
+  return cents === null ? null : -cents
+}
+
 function validRate(value) {
   return typeof value === 'string' && RATE_PATTERN.test(value)
 }
@@ -224,7 +231,7 @@ function validAttemptCore(attempt) {
     || attempt.installments > 36
     || !validMoney(attempt.base_amount)
     || !validRate(attempt.rate_percent)
-    || !validMoney(attempt.surcharge_amount)
+    || signedMoneyCents(attempt.surcharge_amount) === null
     || !validMoney(attempt.total_amount)
     || !validMoney(attempt.installment_amount)
     || !['sandbox', 'production'].includes(attempt.environment)
@@ -243,13 +250,14 @@ function validAttemptCore(attempt) {
     return false
   }
   const base = moneyCents(attempt.base_amount)
-  const surcharge = moneyCents(attempt.surcharge_amount)
+  const surcharge = signedMoneyCents(attempt.surcharge_amount)
   const total = moneyCents(attempt.total_amount)
   return Boolean(
     base !== null
     && surcharge !== null
     && total !== null
     && total === base + surcharge
+    && (attempt.method === 'pix' || surcharge >= 0)
     && (attempt.method !== 'pix' || attempt.installments === 1),
   )
 }
@@ -385,13 +393,16 @@ export function validPaymentOptions(options) {
     return false
   }
   const pix = options.pix
-  const pixKeys = ['enabled', 'amount', 'expires_minutes']
+  const pixKeys = ['enabled', 'amount', 'discount_percent', 'expires_minutes']
   if (pix && pix.enabled === false) pixKeys.push('reason')
   if (
     !hasExactKeys(pix, pixKeys)
     || typeof pix.enabled !== 'boolean'
     || !validMoney(pix.amount)
-    || pix.amount !== options.base_amount
+    || !validRate(pix.discount_percent)
+    || Number(pix.discount_percent) >= 100
+    || moneyCents(pix.amount) > moneyCents(options.base_amount)
+    || (Number(pix.discount_percent) === 0 && pix.amount !== options.base_amount)
     || !Number.isInteger(pix.expires_minutes)
     || pix.expires_minutes < 1
     || pix.expires_minutes > 60
@@ -468,6 +479,8 @@ export function validPaymentSettings(settings) {
     || !Number.isInteger(settings.id)
     || typeof settings.card_enabled !== 'boolean'
     || typeof settings.pix_enabled !== 'boolean'
+    || !validRate(settings.pix_discount_percent)
+    || Number(settings.pix_discount_percent) >= 100
     || !Number.isInteger(settings.max_installments)
     || settings.max_installments < 0
     || settings.max_installments > 36
@@ -503,7 +516,7 @@ export function validAdminPaymentAttempt(attempt) {
     && Number.isInteger(attempt.installments)
     && validMoney(attempt.base_amount)
     && validRate(attempt.rate_percent)
-    && validMoney(attempt.surcharge_amount)
+    && signedMoneyCents(attempt.surcharge_amount) !== null
     && validMoney(attempt.total_amount)
     && validMoney(attempt.installment_amount)
     && ['sandbox', 'production'].includes(attempt.environment)
