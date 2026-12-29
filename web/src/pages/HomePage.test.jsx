@@ -1,8 +1,13 @@
 import { render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { describe, expect, it, vi } from 'vitest'
+import { HomeContentEditorProvider } from '../components/HomeContentEditor.jsx'
 import { CartProvider } from '../lib/CartContext.jsx'
-import { DEFAULT_HOME_CONTENT } from '../lib/homeContent.js'
+import {
+  DEFAULT_HOME_CONTENT,
+  HOME_CONTENT_KEYS,
+} from '../lib/homeContent.js'
 import HomePage from './HomePage.jsx'
 
 vi.mock('../components/KnifeScene.jsx', async () => {
@@ -75,6 +80,56 @@ function renderHome(homeContent) {
       </CartProvider>
     </MemoryRouter>,
   )
+}
+
+function renderEditableHome(homeContent, overrides = {}) {
+  const content = homeContent ?? DEFAULT_HOME_CONTENT
+  const saveFields = overrides.saveFields ?? vi.fn()
+  const reload = overrides.reload ?? vi.fn()
+  const onSessionExpired = overrides.onSessionExpired ?? vi.fn()
+  const homeProducts = overrides.products ?? [
+    listingProduct({
+      id: 9,
+      slug: 'faca-destaque',
+      name: 'Faca Destaque',
+      featured: true,
+    }),
+  ]
+  const view = render(
+    <MemoryRouter>
+      <CartProvider products={homeProducts} productsLoaded>
+        <HomeContentEditorProvider
+          canEdit={overrides.canEdit ?? false}
+          version={overrides.version ?? null}
+          status={overrides.status ?? 'success'}
+          errorKind={overrides.errorKind ?? null}
+          saving={overrides.saving ?? false}
+          content={content}
+          saveFields={saveFields}
+          reload={reload}
+          onSessionExpired={onSessionExpired}
+        >
+          <HomePage
+            products={homeProducts}
+            status="success"
+            retry={() => {}}
+            search={null}
+            categories={categories}
+            categoriesStatus="success"
+            retryCategories={() => {}}
+            homeContent={content}
+          />
+        </HomeContentEditorProvider>
+      </CartProvider>
+    </MemoryRouter>,
+  )
+  return {
+    ...view,
+    user: userEvent.setup(),
+    saveFields,
+    reload,
+    onSessionExpired,
+  }
 }
 
 describe('HomePage', () => {
@@ -213,5 +268,124 @@ describe('HomePage', () => {
       screen.getByRole('link', { name: 'Encomendar faca personalizada' }),
     ).toBeInTheDocument()
     expect(screen.getByText('© Amante da Picanha')).toBeInTheDocument()
+  })
+
+  it('maps all editable home fields only for administrators', () => {
+    const { container } = renderEditableHome(undefined, {
+      canEdit: true,
+      version: 0,
+    })
+
+    const fields = new Set([
+      ...[...container.querySelectorAll('[data-home-edit-field]')]
+        .map(node => node.getAttribute('data-home-edit-field')),
+      ...[...container.querySelectorAll('[data-home-edit-related]')]
+        .flatMap(node => node.getAttribute('data-home-edit-related').split(' ')),
+    ])
+    expect(fields).toEqual(new Set(HOME_CONTENT_KEYS))
+  })
+
+  it('keeps public home free of editing affordances', () => {
+    const { container } = renderEditableHome(undefined, {
+      canEdit: false,
+      version: null,
+    })
+
+    expect(container.querySelector('[data-home-edit-field]')).toBeNull()
+    expect(container.querySelector('.home-edit-bar')).toBeNull()
+  })
+
+  it('marks the collection note only when listings are present', () => {
+    const { container } = renderEditableHome(undefined, {
+      canEdit: true,
+      version: 0,
+    })
+    expect(
+      container.querySelectorAll('#destaques [data-home-edit-field="collection_note"]'),
+    ).toHaveLength(1)
+    expect(
+      container.querySelectorAll('#facas [data-home-edit-field="collection_note"]'),
+    ).toHaveLength(1)
+
+    const demo = renderEditableHome(undefined, {
+      canEdit: true,
+      version: 0,
+      products: [
+        listingProduct({
+          id: 10,
+          slug: 'faca-demo',
+          name: 'Faca Demo',
+          featured: true,
+          listing: false,
+        }),
+      ],
+    })
+    expect(
+      demo.container.querySelector('[data-home-edit-field="collection_note"]'),
+    ).toBeNull()
+    expect(
+      demo.container.querySelectorAll('[data-home-edit-field]').length,
+    ).toBeGreaterThan(0)
+    expect(
+      screen.getAllByText('Catálogo demonstrativo · Preços ilustrativos').length,
+    ).toBeGreaterThan(0)
+  })
+
+  it('edits the CTA label and URL from the home link', async () => {
+    const saveFields = vi.fn().mockResolvedValue({ kind: 'ok', status: 200 })
+    const { user } = renderEditableHome(undefined, {
+      canEdit: true,
+      version: 0,
+      saveFields,
+    })
+
+    await user.dblClick(
+      screen.getByRole('link', { name: 'Encomendar faca personalizada' }),
+    )
+    const label = screen.getByLabelText('Texto do botão de encomenda')
+    const url = screen.getByLabelText('Link do botão de encomenda (URL https)')
+    await user.clear(label)
+    await user.type(label, 'Peça agora')
+    await user.clear(url)
+    await user.type(url, 'https://example.com/pedido')
+    await user.click(screen.getByRole('button', { name: 'Salvar' }))
+
+    expect(saveFields).toHaveBeenCalledWith({
+      custom_order_cta_label: 'Peça agora',
+      custom_order_url: 'https://example.com/pedido',
+    })
+  })
+
+  it('edits footer link pair, email and social icon fields', async () => {
+    const { user } = renderEditableHome(undefined, {
+      canEdit: true,
+      version: 0,
+    })
+
+    await user.dblClick(
+      screen.getByRole('link', { name: 'site oficial da Amante da Picanha' }),
+    )
+    expect(
+      screen.getByLabelText('Rodapé — texto do link do site oficial'),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByLabelText('Rodapé — URL do site oficial (https)'),
+    ).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Cancelar' }))
+
+    await user.dblClick(
+      screen.getByRole('link', { name: 'carlao.a_oliveira@hotmail.com' }),
+    )
+    expect(
+      screen.getByLabelText('Rodapé — e-mail de contato'),
+    ).toBeInTheDocument()
+    expect(screen.getAllByRole('textbox')).toHaveLength(1)
+    await user.click(screen.getByRole('button', { name: 'Cancelar' }))
+
+    await user.dblClick(screen.getByAltText('Instagram'))
+    expect(
+      screen.getByLabelText('Instagram (URL https)'),
+    ).toBeInTheDocument()
+    expect(screen.getAllByRole('textbox')).toHaveLength(1)
   })
 })

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef } from 'react'
 import { groupProducts } from '../data/categories.js'
 import { DEFAULT_HOME_CONTENT } from '../lib/homeContent.js'
 import Collection from './Collection.jsx'
+import EditableText from './EditableText.jsx'
 import Footer from './Footer.jsx'
 
 /**
@@ -76,9 +77,27 @@ export default function Catalog({
         />
       ))}
       <aside className="custom-order" aria-labelledby="custom-order-title">
-        <h2 id="custom-order-title">{content.custom_order_title}</h2>
-        <p>{content.custom_order_body}</p>
-        <a href={content.custom_order_url} target="_blank" rel="noopener noreferrer">{content.custom_order_cta_label}</a>
+        <h2 id="custom-order-title">
+          <EditableText
+            field="custom_order_title"
+            value={content.custom_order_title}
+          />
+        </h2>
+        <p>
+          <EditableText
+            field="custom_order_body"
+            value={content.custom_order_body}
+          />
+        </p>
+        <EditableText
+          as="a"
+          field="custom_order_cta_label"
+          related={['custom_order_url']}
+          href={content.custom_order_url}
+          target="_blank"
+          rel="noopener noreferrer"
+          value={content.custom_order_cta_label}
+        />
       </aside>
       {status === 'success' && categoriesStatus === 'success' && (
         <Footer content={content} />

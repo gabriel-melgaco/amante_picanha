@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { carouselPosition, wrapIndex } from '../lib/carousel.js'
 import { DEFAULT_HOME_CONTENT } from '../lib/homeContent.js'
+import EditableText from './EditableText.jsx'
 import ProductCard from './ProductCard.jsx'
 
 const DRAG_START_PX = 7
@@ -17,6 +18,7 @@ export default function Collection({
   products,
   searchHit,
   content = DEFAULT_HOME_CONTENT,
+  titleField = null,
 }) {
   const total = products.length
   const carousel = total >= 2
@@ -131,10 +133,19 @@ export default function Collection({
       onKeyDown={handleKeyDown}
     >
       <header>
-        <h2>{title}</h2>
+        <h2>
+          {titleField
+            ? <EditableText field={titleField} value={title} />
+            : title}
+        </h2>
         <p>
           {products.some(product => product.listing)
-            ? content.collection_note
+            ? (
+                <EditableText
+                  field="collection_note"
+                  value={content.collection_note}
+                />
+              )
             : 'Catálogo demonstrativo · Preços ilustrativos'}
         </p>
       </header>

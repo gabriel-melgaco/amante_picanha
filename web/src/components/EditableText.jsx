@@ -42,6 +42,7 @@ export default function EditableText({
       {...props}
       className={className ? `home-editable ${className}` : 'home-editable'}
       data-home-edit-field={field}
+      data-home-edit-related={related.length > 0 ? related.join(' ') : undefined}
       tabIndex={0}
       title="Duplo clique ou Enter para editar"
       onClickCapture={handleClickCapture}

@@ -49,6 +49,7 @@ export default function HomePage({
         <Collection
           slug="destaques"
           title={homeContent.featured_title}
+          titleField="featured_title"
           products={featured}
           searchHit={catalogHit}
           content={homeContent}
