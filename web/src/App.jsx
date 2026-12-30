@@ -31,6 +31,14 @@ import AccountPanel from './components/AccountPanel.jsx'
 import Orders from './pages/Orders.jsx'
 import OrderDetail from './pages/OrderDetail.jsx'
 
+const HOME_ACCESS_ERROR_KINDS = new Set([
+  'anonymous',
+  'denied',
+  'forbidden',
+  'verification_required',
+  'inactive',
+])
+
 function HomeRoute({
   products,
   status,
@@ -40,18 +48,24 @@ function HomeRoute({
   categoriesStatus,
   retryCategories,
 }) {
-  const { status: authStatus, capabilities, refresh } = useAuth()
+  const {
+    status: authStatus,
+    user,
+    capabilities,
+    refresh,
+  } = useAuth()
   const canEdit = (
     authStatus === 'authenticated'
     && capabilities?.can_access_admin === true
   )
-  const home = useHomeContent('home', { canEdit })
+  const identity = authStatus === 'authenticated' ? user?.id ?? null : null
+  const home = useHomeContent('home', { canEdit, identity })
   const onSessionExpired = useCallback(() => {
     refresh({ quiet: true })
   }, [refresh])
 
   useEffect(() => {
-    if (canEdit && home.errorKind === 'anonymous') {
+    if (canEdit && HOME_ACCESS_ERROR_KINDS.has(home.errorKind)) {
       refresh({ quiet: true })
     }
   }, [canEdit, home.errorKind, refresh])
@@ -63,6 +77,7 @@ function HomeRoute({
       status={home.status}
       errorKind={home.errorKind}
       saving={home.saving}
+      identity={identity}
       content={home.content}
       saveFields={home.saveFields}
       reload={home.reload}

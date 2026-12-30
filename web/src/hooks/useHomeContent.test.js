@@ -297,6 +297,128 @@ describe('useHomeContent', () => {
     expect(result.current.saving).toBe(false)
   })
 
+  it('reloads managed content when the administrator identity changes', async () => {
+    fetchManagedHomeContent
+      .mockResolvedValueOnce(ok(managed({ hero_eyebrow: 'Admin A', version: 1 })))
+      .mockResolvedValueOnce(ok(managed({ hero_eyebrow: 'Admin B', version: 2 })))
+
+    const { result, rerender } = renderHook(
+      ({ identity }) => useHomeContent('home', { canEdit: true, identity }),
+      { initialProps: { identity: 'admin-a' } },
+    )
+    await waitFor(() => {
+      expect(result.current.content.hero_eyebrow).toBe('Admin A')
+    })
+    expect(result.current.version).toBe(1)
+
+    rerender({ identity: 'admin-b' })
+    await waitFor(() => {
+      expect(result.current.content.hero_eyebrow).toBe('Admin B')
+    })
+    expect(result.current.version).toBe(2)
+    expect(fetchManagedHomeContent).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['anonymous', 'denied'])(
+    'keeps content and version after a %s save failure',
+    async kind => {
+      fetchManagedHomeContent.mockResolvedValueOnce(ok(managed({
+        hero_eyebrow: 'Inicial',
+        version: 2,
+      })))
+      updateManagedHomeContent.mockResolvedValue({ kind, status: 403 })
+
+      const { result } = renderHook(
+        () => useHomeContent('home', { canEdit: true }),
+      )
+      await waitFor(() => expect(result.current.status).toBe('success'))
+
+      let saved
+      await act(async () => {
+        saved = await result.current.saveFields({ hero_eyebrow: 'Tentativa' })
+      })
+
+      expect(saved.kind).toBe(kind)
+      expect(fetchManagedHomeContent).toHaveBeenCalledTimes(1)
+      expect(result.current.version).toBe(2)
+      expect(result.current.content.hero_eyebrow).toBe('Inicial')
+      expect(result.current.saving).toBe(false)
+    },
+  )
+
+  it('uses the reloaded version for the next save after a conflict', async () => {
+    fetchManagedHomeContent
+      .mockResolvedValueOnce(ok(managed({ hero_eyebrow: 'Inicial', version: 0 })))
+      .mockResolvedValueOnce(ok(managed({
+        hero_eyebrow: 'Do servidor',
+        version: 1,
+        updated_at: '2026-12-29T12:00:00+00:00',
+      })))
+    updateManagedHomeContent
+      .mockResolvedValueOnce({ kind: 'version_conflict', status: 409 })
+      .mockResolvedValueOnce(ok(managed({
+        hero_eyebrow: 'Segundo',
+        version: 2,
+        updated_at: '2026-12-29T12:01:00+00:00',
+      })))
+
+    const { result } = renderHook(
+      () => useHomeContent('home', { canEdit: true }),
+    )
+    await waitFor(() => expect(result.current.status).toBe('success'))
+
+    let first
+    await act(async () => {
+      first = await result.current.saveFields({ hero_eyebrow: 'Primeiro' })
+    })
+    expect(first.kind).toBe('version_conflict')
+    await waitFor(() => {
+      expect(result.current.content.hero_eyebrow).toBe('Do servidor')
+    })
+    expect(result.current.version).toBe(1)
+
+    let second
+    await act(async () => {
+      second = await result.current.saveFields({ hero_eyebrow: 'Segundo' })
+    })
+    expect(second.kind).toBe('ok')
+    expect(updateManagedHomeContent).toHaveBeenNthCalledWith(2, {
+      expected_version: 1,
+      hero_eyebrow: 'Segundo',
+    })
+    expect(result.current.content.hero_eyebrow).toBe('Segundo')
+    expect(result.current.version).toBe(2)
+  })
+
+  it('resolves a pending save without updating state after unmount', async () => {
+    fetchManagedHomeContent.mockResolvedValueOnce(ok(managed()))
+    const pending = deferred()
+    updateManagedHomeContent.mockReturnValue(pending.promise)
+    const { result, unmount } = renderHook(
+      () => useHomeContent('home', { canEdit: true }),
+    )
+    await waitFor(() => expect(result.current.status).toBe('success'))
+
+    let saving
+    act(() => {
+      saving = result.current.saveFields({ hero_eyebrow: 'Novo' })
+    })
+    await waitFor(() => {
+      expect(updateManagedHomeContent).toHaveBeenCalledTimes(1)
+    })
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    unmount()
+    let saved
+    await act(async () => {
+      pending.resolve(ok(managed({ hero_eyebrow: 'Novo', version: 1 })))
+      saved = await saving
+    })
+
+    expect(saved.kind).toBe('ok')
+    expect(errorSpy).not.toHaveBeenCalled()
+    errorSpy.mockRestore()
+  })
+
   it('does not reload or change version on a validation save result', async () => {
     fetchManagedHomeContent.mockResolvedValueOnce(ok(managed({
       hero_eyebrow: 'Inicial',

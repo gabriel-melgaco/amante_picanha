@@ -1,9 +1,15 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import EditableText from './EditableText.jsx'
 import { HomeContentEditorProvider } from './HomeContentEditor.jsx'
 import { DEFAULT_HOME_CONTENT } from '../lib/homeContent.js'
+
+function deferred() {
+  let resolve
+  const promise = new Promise(resolveFn => { resolve = resolveFn })
+  return { promise, resolve }
+}
 
 function Harness({
   canEdit = true,
@@ -11,6 +17,7 @@ function Harness({
   status = 'success',
   errorKind = null,
   saving = false,
+  identity = 'admin-a',
   content = DEFAULT_HOME_CONTENT,
   saveFields = vi.fn(),
   reload = vi.fn(),
@@ -24,6 +31,7 @@ function Harness({
       status={status}
       errorKind={errorKind}
       saving={saving}
+      identity={identity}
       content={content}
       saveFields={saveFields}
       reload={reload}
@@ -358,5 +366,150 @@ describe('HomeContentEditor', () => {
     expect(input.tagName).toBe('TEXTAREA')
     expect(input).toHaveAttribute('maxlength', '600')
     expect(input).toHaveAttribute('rows', '3')
+  })
+
+  it('closes the editor when the authenticated identity changes', async () => {
+    const saveFields = vi.fn()
+    const reload = vi.fn()
+    const onSessionExpired = vi.fn()
+    const props = { saveFields, reload, onSessionExpired }
+    const user = userEvent.setup()
+    const { rerender } = render(<Harness {...props} identity="admin-a" />)
+
+    await user.dblClick(screen.getByText(DEFAULT_HOME_CONTENT.hero_eyebrow))
+    expect(screen.getByLabelText('Topo — linha de apoio')).toBeInTheDocument()
+
+    rerender(<Harness {...props} identity="admin-b" />)
+    await waitFor(() => {
+      expect(screen.queryByLabelText('Topo — linha de apoio')).toBeNull()
+    })
+    expect(saveFields).not.toHaveBeenCalled()
+  })
+
+  it('closes the editor when editing permission is revoked', async () => {
+    const saveFields = vi.fn()
+    const reload = vi.fn()
+    const onSessionExpired = vi.fn()
+    const props = { saveFields, reload, onSessionExpired }
+    const user = userEvent.setup()
+    const { rerender } = render(<Harness {...props} />)
+    const target = screen.getByText(DEFAULT_HOME_CONTENT.hero_eyebrow)
+
+    await user.dblClick(target)
+    expect(screen.getByLabelText('Topo — linha de apoio')).toBeInTheDocument()
+
+    rerender(<Harness {...props} canEdit={false} version={null} />)
+    await waitFor(() => {
+      expect(screen.queryByLabelText('Topo — linha de apoio')).toBeNull()
+    })
+    fireEvent.doubleClick(screen.getByText(DEFAULT_HOME_CONTENT.hero_eyebrow))
+    expect(screen.queryByLabelText('Topo — linha de apoio')).toBeNull()
+    expect(saveFields).not.toHaveBeenCalled()
+  })
+
+  it('ignores a pending save after permission is revoked', async () => {
+    const pending = deferred()
+    const saveFields = vi.fn().mockReturnValue(pending.promise)
+    const reload = vi.fn()
+    const onSessionExpired = vi.fn()
+    const props = { saveFields, reload, onSessionExpired }
+    const user = userEvent.setup()
+    const { rerender } = render(<Harness {...props} />)
+
+    await user.dblClick(screen.getByText(DEFAULT_HOME_CONTENT.hero_eyebrow))
+    await user.click(screen.getByRole('button', { name: 'Salvar' }))
+    expect(saveFields).toHaveBeenCalledTimes(1)
+
+    rerender(<Harness {...props} canEdit={false} version={null} />)
+    expect(screen.queryByLabelText('Topo — linha de apoio')).toBeNull()
+
+    await act(async () => {
+      pending.resolve({ kind: 'ok', status: 200 })
+      await Promise.resolve()
+    })
+    rerender(<Harness {...props} />)
+    expect(
+      screen.getByText('Duplo clique em um texto para editar.'),
+    ).toBeInTheDocument()
+    expect(screen.queryByText('Texto atualizado.')).toBeNull()
+  })
+
+  it('ignores a pending save after unmount', async () => {
+    const pending = deferred()
+    const saveFields = vi.fn().mockReturnValue(pending.promise)
+    const onSessionExpired = vi.fn()
+    const { user, unmount } = renderHarness({
+      saveFields,
+      onSessionExpired,
+    })
+
+    await user.dblClick(screen.getByText(DEFAULT_HOME_CONTENT.hero_eyebrow))
+    await user.click(screen.getByRole('button', { name: 'Salvar' }))
+    expect(saveFields).toHaveBeenCalledTimes(1)
+    unmount()
+
+    await act(async () => {
+      pending.resolve({ kind: 'anonymous', status: 401 })
+      await Promise.resolve()
+    })
+    expect(onSessionExpired).not.toHaveBeenCalled()
+  })
+
+  it('repositions the panel when validation grows it and clamps it to a narrow viewport', async () => {
+    const saveFields = vi.fn().mockResolvedValue({
+      kind: 'validation',
+      status: 400,
+      fields: { hero_eyebrow: ['Este campo é obrigatório.'] },
+    })
+    const { user } = renderHarness({ saveFields })
+    const target = screen.getByText(DEFAULT_HOME_CONTENT.hero_eyebrow)
+    const originalRect = HTMLElement.prototype.getBoundingClientRect
+    const originalWidth = Object.getOwnPropertyDescriptor(window, 'innerWidth')
+    const originalHeight = Object.getOwnPropertyDescriptor(window, 'innerHeight')
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 360 })
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 640 })
+    HTMLElement.prototype.getBoundingClientRect = function getRect() {
+      if (this === target) {
+        return {
+          left: 300, top: 500, right: 350, bottom: 530,
+          width: 50, height: 30, x: 300, y: 500, toJSON() {},
+        }
+      }
+      if (this.classList?.contains('home-content-editor')) {
+        const height = this.querySelector('.field-error') ? 320 : 160
+        return {
+          left: 8, top: 0, right: 352, bottom: height,
+          width: 344, height, x: 8, y: 0, toJSON() {},
+        }
+      }
+      return originalRect.call(this)
+    }
+
+    try {
+      await user.dblClick(target)
+      const panel = document.querySelector('.home-content-editor')
+      expect(panel).toHaveStyle({ top: '332px', left: '8px', width: '344px' })
+
+      await user.click(screen.getByRole('button', { name: 'Salvar' }))
+      await waitFor(() => {
+        expect(panel).toHaveStyle({ top: '172px' })
+      })
+
+      await user.click(screen.getByRole('button', { name: 'Cancelar' }))
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: 150 })
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: 400 })
+      target.getBoundingClientRect = () => ({
+        left: 100, top: 50, right: 130, bottom: 80,
+        width: 30, height: 30, x: 100, y: 50, toJSON() {},
+      })
+      await user.dblClick(target)
+      const narrowPanel = document.querySelector('.home-content-editor')
+      expect(narrowPanel).toHaveStyle({ left: '8px', width: '134px' })
+      expect(narrowPanel.style.top).not.toBe('')
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = originalRect
+      if (originalWidth) Object.defineProperty(window, 'innerWidth', originalWidth)
+      if (originalHeight) Object.defineProperty(window, 'innerHeight', originalHeight)
+    }
   })
 })

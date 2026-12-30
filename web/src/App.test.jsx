@@ -227,6 +227,134 @@ describe('App routes', () => {
     })
   })
 
+  it('refreshes auth and falls back to public home when admin content returns 401', async () => {
+    let meCalls = 0
+    fetch.mockImplementation(async (url) => {
+      if (url === '/api/categories/') return jsonResponse(categoriesResponse)
+      if (url === '/api/accounts/me/') {
+        meCalls += 1
+        if (meCalls === 1) {
+          return jsonResponse({
+            user: { id: 1, email: 'admin@example.com', display_name: 'Admin' },
+            capabilities: { can_access_admin: true },
+          })
+        }
+        return jsonResponse({
+          detail: 'Autenticação necessária.',
+          code: 'authentication_required',
+        }, 401)
+      }
+      if (url === '/api/management/content/home/') {
+        return jsonResponse({
+          detail: 'Autenticação necessária.',
+          code: 'authentication_required',
+        }, 401)
+      }
+      if (url === '/api/content/home/') {
+        return jsonResponse({
+          content: { ...DEFAULT_HOME_CONTENT, hero_eyebrow: 'Topo público' },
+        })
+      }
+      return jsonResponse({
+        detail: 'Autenticação necessária.',
+        code: 'authentication_required',
+      }, 401)
+    })
+
+    renderApp('/')
+
+    expect(await screen.findByText('Topo público')).toBeInTheDocument()
+    await waitFor(() => expect(meCalls).toBeGreaterThanOrEqual(2))
+    await waitFor(() => {
+      expect(document.querySelector('.home-edit-bar')).toBeNull()
+    })
+  })
+
+  it('refreshes auth and falls back to public home when admin content is denied', async () => {
+    let meCalls = 0
+    fetch.mockImplementation(async (url) => {
+      if (url === '/api/categories/') return jsonResponse(categoriesResponse)
+      if (url === '/api/accounts/me/') {
+        meCalls += 1
+        return jsonResponse({
+          user: { id: 1, email: 'admin@example.com', display_name: 'Admin' },
+          capabilities: meCalls === 1 ? { can_access_admin: true } : {},
+        })
+      }
+      if (url === '/api/management/content/home/') {
+        return jsonResponse({
+          detail: 'Acesso administrativo negado.',
+          code: 'admin_access_denied',
+        }, 403)
+      }
+      if (url === '/api/content/home/') {
+        return jsonResponse({
+          content: { ...DEFAULT_HOME_CONTENT, hero_eyebrow: 'Topo público' },
+        })
+      }
+      return jsonResponse({
+        detail: 'Autenticação necessária.',
+        code: 'authentication_required',
+      }, 401)
+    })
+
+    renderApp('/')
+
+    expect(await screen.findByText('Topo público')).toBeInTheDocument()
+    await waitFor(() => expect(meCalls).toBeGreaterThanOrEqual(2))
+    await waitFor(() => {
+      expect(document.querySelector('.home-edit-bar')).toBeNull()
+    })
+  })
+
+  it('closes the open editor when admin capability is revoked', async () => {
+    let meCalls = 0
+    fetch.mockImplementation(async (url) => {
+      if (url === '/api/categories/') return jsonResponse(categoriesResponse)
+      if (url === '/api/accounts/me/') {
+        meCalls += 1
+        return jsonResponse({
+          user: { id: 1, email: 'admin@example.com', display_name: 'Admin' },
+          capabilities: meCalls === 1 ? { can_access_admin: true } : {},
+        })
+      }
+      if (url === '/api/content/home/') {
+        return jsonResponse({
+          content: { ...DEFAULT_HOME_CONTENT, hero_eyebrow: 'Topo público' },
+        })
+      }
+      if (url === '/api/management/content/home/') {
+        return jsonResponse({
+          content: {
+            ...DEFAULT_HOME_CONTENT,
+            hero_eyebrow: 'Topo admin',
+            version: 2,
+            updated_at: null,
+          },
+        })
+      }
+      return jsonResponse({
+        detail: 'Autenticação necessária.',
+        code: 'authentication_required',
+      }, 401)
+    })
+    const user = userEvent.setup()
+    renderApp('/')
+
+    expect(await screen.findByText('Topo admin')).toBeInTheDocument()
+    await user.dblClick(screen.getByText('Topo admin'))
+    expect(screen.getByLabelText('Topo — linha de apoio')).toBeInTheDocument()
+
+    document.dispatchEvent(new Event('visibilitychange'))
+
+    await waitFor(() => expect(meCalls).toBeGreaterThanOrEqual(2))
+    expect(await screen.findByText('Topo público')).toBeInTheDocument()
+    await waitFor(() => {
+      expect(screen.queryByLabelText('Topo — linha de apoio')).toBeNull()
+    })
+    expect(document.querySelector('.home-edit-bar')).toBeNull()
+  })
+
   it('renders the protected /account/orders login prompt without order data', async () => {
     renderApp('/account/orders')
 

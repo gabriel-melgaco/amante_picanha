@@ -331,6 +331,29 @@ describe('HomePage', () => {
     ).toBeGreaterThan(0)
   })
 
+  it('edits only the clicked collection note occurrence with one field', async () => {
+    const saveFields = vi.fn().mockResolvedValue({ kind: 'ok', status: 200 })
+    const { user, container } = renderEditableHome(undefined, {
+      canEdit: true,
+      version: 0,
+      saveFields,
+    })
+
+    const notes = [...container.querySelectorAll(
+      '[data-home-edit-field="collection_note"]',
+    )]
+    expect(notes).toHaveLength(2)
+    await user.dblClick(notes[1])
+    const inputs = screen.getAllByLabelText('Nota de preços do catálogo')
+    expect(inputs).toHaveLength(1)
+    await user.clear(inputs[0])
+    await user.type(inputs[0], 'Nota única')
+    await user.click(screen.getByRole('button', { name: 'Salvar' }))
+
+    expect(saveFields).toHaveBeenCalledTimes(1)
+    expect(saveFields).toHaveBeenCalledWith({ collection_note: 'Nota única' })
+  })
+
   it('edits the CTA label and URL from the home link', async () => {
     const saveFields = vi.fn().mockResolvedValue({ kind: 'ok', status: 200 })
     const { user } = renderEditableHome(undefined, {

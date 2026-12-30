@@ -102,14 +102,18 @@ function HomeEditorPanel({
     function place() {
       if (!anchor) return
       const rect = anchor.getBoundingClientRect()
-      const width = Math.min(352, Math.max(200, window.innerWidth - 16))
-      const height = panelRef.current?.getBoundingClientRect().height || 240
+      const width = Math.min(352, Math.max(0, window.innerWidth - 16))
+      const height = Math.min(
+        panelRef.current?.getBoundingClientRect().height || 240,
+        Math.max(0, window.innerHeight - 16),
+      )
       const maxLeft = Math.max(8, window.innerWidth - width - 8)
       const left = Math.min(Math.max(8, rect.left), maxLeft)
       let top = rect.bottom + 8
       if (top + height > window.innerHeight - 8) {
         top = Math.max(8, rect.top - height - 8)
       }
+      top = Math.min(top, Math.max(8, window.innerHeight - height - 8))
       setPosition(current => (
         current.left === left
         && current.top === top
@@ -121,11 +125,17 @@ function HomeEditorPanel({
     place()
     window.addEventListener('scroll', place, true)
     window.addEventListener('resize', place)
+    let observer
+    if (panelRef.current && typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(place)
+      observer.observe(panelRef.current)
+    }
     return () => {
       window.removeEventListener('scroll', place, true)
       window.removeEventListener('resize', place)
+      observer?.disconnect()
     }
-  }, [anchor, session.id])
+  }, [anchor, session.id, fieldErrors])
 
   useEffect(() => {
     panelRef.current?.querySelector('input, textarea')?.focus()
@@ -227,6 +237,7 @@ export function HomeContentEditorProvider({
   version,
   status,
   saving = false,
+  identity = null,
   content,
   saveFields,
   reload,
@@ -238,14 +249,34 @@ export function HomeContentEditorProvider({
   const [notice, setNotice] = useState(null)
   const [fieldErrors, setFieldErrors] = useState({})
   const nextId = useRef(0)
+  const activeSessionId = useRef(null)
+  const mounted = useRef(true)
+  const authRef = useRef({ canEdit, identity })
+  const previousIdentity = useRef(identity)
 
   useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
+
+  useEffect(() => {
+    authRef.current = { canEdit, identity }
+    if (previousIdentity.current !== identity) {
+      previousIdentity.current = identity
+      activeSessionId.current = null
+      setSession(null)
+      setFieldErrors({})
+      setNotice(null)
+    }
     if (!canEdit) setNotice(null)
     if (!canEditReady) {
+      activeSessionId.current = null
       setSession(null)
       setFieldErrors({})
     }
-  }, [canEdit, canEditReady])
+  }, [canEdit, canEditReady, identity])
 
   const openEditor = useCallback(({ field, related = [], anchor }) => {
     if (!canEditReady || saving) return
@@ -253,6 +284,7 @@ export function HomeContentEditorProvider({
       key => Boolean(HOME_CONTENT_FIELD_MAP[key]),
     )
     nextId.current += 1
+    activeSessionId.current = nextId.current
     setNotice(null)
     setFieldErrors({})
     setSession({
@@ -264,11 +296,14 @@ export function HomeContentEditorProvider({
   }, [canEditReady, saving])
 
   const closeEditor = useCallback(() => {
+    activeSessionId.current = null
     setSession(null)
     setFieldErrors({})
   }, [])
 
   const saveValues = useCallback(async values => {
+    const authAtStart = { ...authRef.current }
+    const sessionId = activeSessionId.current
     let result
     try {
       result = await saveFields(values)
@@ -276,11 +311,22 @@ export function HomeContentEditorProvider({
       result = { kind: 'uncertain', status: 0 }
     }
 
+    if (!mounted.current) return result
+    const currentAuth = authRef.current
+    if (
+      !currentAuth.canEdit
+      || currentAuth.identity !== authAtStart.identity
+    ) {
+      return result
+    }
     if (result.kind === 'validation') {
-      setFieldErrors(result.fields ?? {})
+      if (activeSessionId.current === sessionId) {
+        setFieldErrors(result.fields ?? {})
+      }
       return result
     }
 
+    activeSessionId.current = null
     setSession(null)
     setFieldErrors({})
     if (result.kind === 'ok') {

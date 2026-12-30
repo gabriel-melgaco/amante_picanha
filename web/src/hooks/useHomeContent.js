@@ -22,7 +22,10 @@ function contentFrom(source) {
   )
 }
 
-export function useHomeContent(refreshKey, { canEdit = false } = {}) {
+export function useHomeContent(
+  refreshKey,
+  { canEdit = false, identity = null } = {},
+) {
   const [state, setState] = useState({
     content: DEFAULT_HOME_CONTENT,
     status: 'idle',
@@ -87,7 +90,7 @@ export function useHomeContent(refreshKey, { canEdit = false } = {}) {
       active = false
       controller.abort()
     }
-  }, [refreshKey, canEdit, attempt])
+  }, [refreshKey, canEdit, identity, attempt])
 
   const { version } = state
   const saveFields = useCallback(async changes => {
