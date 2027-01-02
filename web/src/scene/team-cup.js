@@ -13,12 +13,12 @@ export function createTeamCup(T, renderer, team) {
   const lathe = (points, material) => add(new T.LatheGeometry(points.map(([r, y]) => new T.Vector2(r, y)), 96), material)
 
   // Tapered open cup with a metal foot, inner wall and rolled rim.
-  lathe([[.59, -1.01], [.62, -.94], [.65, 1.04]], body)
-  lathe([[0, -1.28], [.55, -1.28], [.61, -1.25], [.62, -1.2], [.62, -1.01], [.59, -1.01]], steel)
-  lathe([[.65, 1.04], [.67, 1.06], [.67, 1.28], [.64, 1.3], [.59, 1.3], [.58, 1.26], [.58, -.96], [.54, -1.04], [0, -1.04]], steel)
+  lathe([[.48, -1.01], [.74, 1.04]], body)
+  lathe([[0, -1.28], [.42, -1.28], [.47, -1.25], [.48, -1.2], [.48, -1.01]], steel)
+  lathe([[.74, 1.04], [.76, 1.06], [.76, 1.28], [.73, 1.3], [.68, 1.3], [.67, 1.26], [.42, -.96], [.38, -1.04], [0, -1.04]], steel)
 
-  const wrap = add(new T.CylinderGeometry(.657, .626, 2.03, 128, 1, true), wrapMaterial)
-  wrap.position.y = .025
+  const wrap = add(new T.CylinderGeometry(.746, .486, 2.05, 128, 1, true), wrapMaterial)
+  wrap.position.y = .015
   wrap.rotation.y = Math.PI
   wrap.visible = false
 

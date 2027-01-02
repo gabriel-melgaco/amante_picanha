@@ -75,7 +75,7 @@ await until(`Number(document.querySelector('.cup-chapter[data-c="0.3333"]').styl
 let previousCup
 for (const [name, id] of teams) {
   if (id !== 'cruzeiro') await evaluate(`document.querySelector('button[aria-label=${JSON.stringify(name)}]').click()`)
-  await until(`document.querySelector('.knife-selection-status').textContent === ${JSON.stringify(`Faca do ${name}`)} && window.teamCups[${JSON.stringify(`${id}-cup`)}]?.children.at(-1).visible`)
+  await until(`document.querySelector('.knife-selection-status').textContent === ${JSON.stringify(`Faca do ${name}`)} && window.teamCups[${JSON.stringify(`${id}-cup`)}]?.visible && window.teamCups[${JSON.stringify(`${id}-cup`)}]?.children.at(-1).visible`)
   const state = await evaluate(`(() => {
     const cup = window.teamCups[${JSON.stringify(`${id}-cup`)}]
     return { visible: cup.visible, inScene: cup.parent?.isScene, art: cup.children.at(-1).material.map?.image?.width, label: document.querySelector('#gl').getAttribute('aria-label') }
